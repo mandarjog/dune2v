@@ -824,8 +824,32 @@
     if (D.Game && D.Game.pushMessage) D.Game.pushMessage(game, stuckMessage(u));
   }
 
+  function isIdleWorker(u) {
+    if (!u || u.hp <= 0) return false;
+    if (u.type === 'harvester') {
+      if (u.stuck) return true;
+      const h = u.harvest;
+      return !h || h.state === 'idle';
+    }
+    if (u.type === 'mcv') {
+      const o = u.order;
+      return !o || o.type === 'stop';
+    }
+    return false;
+  }
+
+  function isIdleArmy(u) {
+    if (!u || u.hp <= 0) return false;
+    if (u.type === 'harvester' || u.type === 'mcv') return false;
+    if (u.stuck) return true;
+    const o = u.order;
+    return !o || o.type === 'stop';
+  }
+
   D.Orders = {
     stuckMessage,
+    isIdleWorker,
+    isIdleArmy,
 
     /** Client: toast when local units become / stay stuck (MP snapshots). */
     announceStuckFromNet(game, localOwner, prevById) {

@@ -247,6 +247,12 @@
       swallowRadiusTiles: 1.6,
       /** Instant gulp radius on breach (rumble → surface). */
       emergeRadiusTiles: 2.2,
+      /** Chew-then-swallow: damage ticks before a gulp if the unit stays in the maw. */
+      biteDamage: 70,
+      biteDamageInfantry: 50,
+      bitesToSwallow: 2,
+      bitesToSwallowInfantry: 1,
+      biteIntervalSec: 0.8,
       cooldownSec: 75,
       equalOpportunity: true,
     },

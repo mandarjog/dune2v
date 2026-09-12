@@ -11,7 +11,10 @@
   let dragStart = null;
   let panKeys = { left: false, right: false, up: false, down: false };
   let lastClick = { t: 0, id: null };
+  let lastGroupTap = { n: null, t: 0 };
+  let idleCycle = { worker: 0, army: 0 };
   const PAN_SPEED = 480; // px/sec
+  const GROUP_DOUBLE_MS = 450;
 
   function me(game) {
     return D.Game.me(game);
@@ -53,6 +56,83 @@
     if (D.Net) return D.Net.command(game, { op: 'stop', ids });
     D.Orders.stop(game, ids);
     return { ok: true };
+  }
+
+  function centerCameraOn(game, wx, wy) {
+    if (!game || !D.Renderer) return;
+    const view = D.Renderer.viewSize();
+    const t = D.config.TILE_SIZE;
+    game.camera.x = wx * t - view.w / 2;
+    game.camera.y = wy * t - view.h / 2;
+    D.Renderer.clampCamera(game);
+  }
+
+  function centerOnIds(game, ids) {
+    if (!ids || !ids.length || !D.Entities) return false;
+    let sx = 0;
+    let sy = 0;
+    let n = 0;
+    for (const id of ids) {
+      const ent = D.Entities.getById(game, id);
+      if (!ent || ent.hp <= 0) continue;
+      if (ent.tileW != null) {
+        sx += ent.tileX + ent.tileW / 2;
+        sy += ent.tileY + ent.tileH / 2;
+      } else {
+        sx += ent.x;
+        sy += ent.y;
+      }
+      n++;
+    }
+    if (!n) return false;
+    centerCameraOn(game, sx / n, sy / n);
+    return true;
+  }
+
+  function listIdle(game, kind) {
+    const o = me(game);
+    const fn =
+      kind === 'army'
+        ? D.Orders && D.Orders.isIdleArmy
+        : D.Orders && D.Orders.isIdleWorker;
+    if (!fn) return [];
+    return game.units
+      .filter((u) => u.owner === o && u.hp > 0 && fn(u))
+      .sort((a, b) => a.id - b.id);
+  }
+
+  function cycleIdle(game, kind, selectAll) {
+    const list = listIdle(game, kind);
+    const label = kind === 'army' ? 'idle units' : 'idle harvesters';
+    if (!list.length) {
+      D.Game.pushMessage(game, 'No ' + label + '.');
+      return;
+    }
+    if (selectAll) {
+      game.selection.ids = list.map((u) => u.id);
+      idleCycle[kind] = list[list.length - 1].id;
+      centerOnIds(game, game.selection.ids);
+      D.Game.pushMessage(game, list.length + ' ' + label + '.');
+    } else {
+      const lastId = idleCycle[kind] || 0;
+      let idx = list.findIndex((u) => u.id > lastId);
+      if (idx < 0) idx = 0;
+      const u = list[idx];
+      idleCycle[kind] = u.id;
+      game.selection.ids = [u.id];
+      centerCameraOn(game, u.x, u.y);
+      const extra =
+        u.type === 'harvester' && u.stuck
+          ? ' (stuck)'
+          : u.type === 'harvester' && u.harvest && u.harvest.state === 'idle'
+            ? ' (idle)'
+            : '';
+      D.Game.pushMessage(game, 'Next ' + (u.type || 'unit') + extra + '.');
+    }
+    if (D.UI) {
+      D.UI.invalidateSelection();
+      D.UI.refresh(game);
+    }
   }
 
   function pickAt(game, wx, wy) {
@@ -157,11 +237,30 @@
       )
         return;
       const speed = PAN_SPEED * dt;
-      // Only panKeys (not raw keys.KeyA/S) so A/S unit orders never slide the camera
-      if (panKeys.left || keys.ArrowLeft) game.camera.x -= speed;
-      if (panKeys.right || keys.ArrowRight) game.camera.x += speed;
-      if (panKeys.up || keys.ArrowUp) game.camera.y -= speed;
-      if (panKeys.down || keys.ArrowDown) game.camera.y += speed;
+      // Only panKeys (not raw keys.KeyA) so A attack-move never slides the camera
+      const panned =
+        panKeys.left ||
+        panKeys.right ||
+        panKeys.up ||
+        panKeys.down ||
+        keys.ArrowLeft ||
+        keys.ArrowRight ||
+        keys.ArrowUp ||
+        keys.ArrowDown;
+      if (panned) {
+        game.cameraFollowId = null;
+        if (panKeys.left || keys.ArrowLeft) game.camera.x -= speed;
+        if (panKeys.right || keys.ArrowRight) game.camera.x += speed;
+        if (panKeys.up || keys.ArrowUp) game.camera.y -= speed;
+        if (panKeys.down || keys.ArrowDown) game.camera.y += speed;
+      } else if (game.cameraFollowId && D.Entities) {
+        const u = D.Entities.getById(game, game.cameraFollowId);
+        if (!u || u.hp <= 0) {
+          game.cameraFollowId = null;
+        } else {
+          centerCameraOn(game, u.x, u.y);
+        }
+      }
       if (D.Renderer) D.Renderer.clampCamera(game);
     },
 
@@ -196,8 +295,7 @@
         return;
       }
 
-      // Camera: arrows always. WASD pans only when not used as RTS unit keys.
-      // Standard RTS: A=attack-move, S=stop — those win when units are selected.
+      // Camera: arrows + WASD always pan. A is attack-move when units are selected.
       const unitCmd = D.Input.wantsUnitCommand(game);
       if (e.code === 'ArrowLeft') panKeys.left = true;
       if (e.code === 'ArrowRight') panKeys.right = true;
@@ -206,7 +304,8 @@
       if (e.code === 'KeyA' && !unitCmd) panKeys.left = true;
       if (e.code === 'KeyD') panKeys.right = true;
       if (e.code === 'KeyW') panKeys.up = true;
-      if (e.code === 'KeyS' && !unitCmd) panKeys.down = true;
+      // S always pans (WASD camera). Stop is X so selection does not eat scroll-down.
+      if (e.code === 'KeyS') panKeys.down = true;
 
       // Live spectate: camera + leave only (no orders / build)
       if (game.spectator && !game.replay) {
@@ -452,17 +551,45 @@
         }
       }
 
-      // S / . — stop (classic RTS S; period as extra; no pan when units selected)
-      if (e.code === 'KeyS' || e.code === 'Period') {
-        if (e.code === 'KeyS' && !D.Input.wantsUnitCommand(game)) {
-          // no selection: let S pan (already set panKeys above)
-          return;
-        }
+      // X — stop (S is camera-down so selection does not steal scroll)
+      if (e.code === 'KeyX') {
         issueStop(
           game,
           selectedUnits(game).map((u) => u.id)
         );
-        panKeys.down = false; // cancel accidental pan if set
+        e.preventDefault();
+        return;
+      }
+
+      // . / , — Age of Empires: next idle worker / next idle army (Shift = all)
+      if (e.code === 'Period') {
+        cycleIdle(game, 'worker', !!e.shiftKey);
+        e.preventDefault();
+        return;
+      }
+      if (e.code === 'Comma') {
+        cycleIdle(game, 'army', !!e.shiftKey);
+        e.preventDefault();
+        return;
+      }
+
+      // C — lock camera to first selected unit (again or pan to unlock)
+      if (e.code === 'KeyC') {
+        const units = selectedUnits(game);
+        if (!units.length) {
+          D.Game.pushMessage(game, 'Select a unit, then C to attach the camera.');
+          e.preventDefault();
+          return;
+        }
+        const id = units[0].id;
+        if (game.cameraFollowId === id) {
+          game.cameraFollowId = null;
+          D.Game.pushMessage(game, 'Camera unlocked.');
+        } else {
+          game.cameraFollowId = id;
+          centerCameraOn(game, units[0].x, units[0].y);
+          D.Game.pushMessage(game, 'Camera following ' + (units[0].type || 'unit') + '.');
+        }
         e.preventDefault();
         return;
       }
@@ -656,7 +783,18 @@
             const ent = D.Entities.getById(game, id);
             return ent && ent.hp > 0 && ent.owner === o;
           });
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          const already =
+            ids.length &&
+            ids.length === game.selection.ids.length &&
+            ids.every((id) => game.selection.ids.indexOf(id) >= 0);
+          const doubleTap =
+            lastGroupTap.n === n && now - lastGroupTap.t < GROUP_DOUBLE_MS;
           game.selection.ids = ids;
+          if ((doubleTap || already) && ids.length) {
+            centerOnIds(game, ids);
+          }
+          lastGroupTap = { n, t: now };
           if (D.UI) {
             D.UI.invalidateSelection();
             D.UI.refresh(game);
@@ -987,6 +1125,7 @@
       const ty = (pos.y / minimap.clientHeight) * map.height;
       const view = D.Renderer.viewSize();
       const t = D.config.TILE_SIZE;
+      game.cameraFollowId = null;
       game.camera.x = tx * t - view.w / 2;
       game.camera.y = ty * t - view.h / 2;
       D.Renderer.clampCamera(game);

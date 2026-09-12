@@ -81,7 +81,7 @@ describe('sandworms', () => {
     assert.equal(Dune2.Worms.isDangerTerrain(game, 5, 5), false);
   });
 
-  it('swallows tank on sand after surface; harvester and saboteur safe', () => {
+  it('chews a tank then swallows if it stays; harvester and saboteur safe', () => {
     const game = Dune2.Game.create();
     Dune2.Game.startSkirmish(game, sandMap(), {
       owners: ['player', 'enemy'],
@@ -96,6 +96,7 @@ describe('sandworms', () => {
     const harv = Dune2.Entities.createUnit(game, 'harvester', 'player', 9.5, 8.5);
     const sab = Dune2.Entities.createUnit(game, 'saboteur', 'player', 8.5, 9.5);
     assert.ok(tank && harv && sab);
+    const hp0 = tank.hp;
 
     assert.equal(Dune2.Worms.isEdible(game, tank), true);
     assert.equal(Dune2.Worms.isEdible(game, harv), false);
@@ -104,26 +105,29 @@ describe('sandworms', () => {
     const worm = Dune2.Worms.forceEmerge(game, 8.5, 8.5);
     assert.equal(worm.phase, 'rumble');
 
-    // Skip rumble
     worm.phase = 'surface';
     worm.phaseT = 0;
     worm.warned = true;
 
     const dt = Dune2.config.DT_SEC;
-    for (let i = 0; i < 5; i++) {
-      Dune2.Worms.tick(game, dt);
-    }
+    Dune2.Worms.tick(game, dt);
+    assert.ok(game.units.find((u) => u.id === tank.id), 'tank survives first chew');
+    assert.ok(tank.hp < hp0, 'first chew deals damage');
+    assert.equal(worm.swallows, 0);
+
+    const need = Math.ceil((Dune2.config.worms.biteIntervalSec || 0.8) / dt) + 2;
+    for (let i = 0; i < need; i++) Dune2.Worms.tick(game, dt);
 
     assert.ok(
       !game.units.find((u) => u.id === tank.id),
-      'tank swallowed on sand'
+      'tank swallowed after enough chews'
     );
     assert.ok(game.units.find((u) => u.id === harv.id), 'harvester safe');
     assert.ok(game.units.find((u) => u.id === sab.id), 'saboteur safe');
     assert.ok(worm.swallows >= 1);
   });
 
-  it('gulps edible units on the rumble→surface breach, not only after chase', () => {
+  it('breach chews a tank instead of instantly swallowing', () => {
     const game = Dune2.Game.create();
     Dune2.Game.startSkirmish(game, sandMap(), {
       owners: ['player', 'enemy'],
@@ -134,18 +138,41 @@ describe('sandworms', () => {
     game.buildings = [];
     const tank = Dune2.Entities.createUnit(game, 'combatTank', 'player', 8.5, 8.5);
     const tankId = tank.id;
+    const hp0 = tank.hp;
     const worm = Dune2.Worms.forceEmerge(game, 8.5, 8.5);
     worm.warned = true;
-    // One frame before breach
     worm.phase = 'rumble';
     worm.phaseT = (Dune2.config.worms.rumbleSec || 2) - 0.001;
     Dune2.Worms.tick(game, Dune2.config.DT_SEC);
     assert.equal(worm.phase, 'surface');
-    assert.ok(
-      !game.units.find((u) => u.id === tankId),
-      'tank swallowed on breach gulp'
-    );
-    assert.ok(worm.swallows >= 1);
+    const still = game.units.find((u) => u.id === tankId);
+    assert.ok(still, 'tank still on the field after breach chew');
+    assert.ok(still.hp < hp0, 'breach chew deals damage');
+    assert.equal(worm.swallows, 0);
+  });
+
+  it('lets a chewed tank escape onto rock', () => {
+    const game = Dune2.Game.create();
+    Dune2.Game.startSkirmish(game, sandMap(), {
+      owners: ['player', 'enemy'],
+      startMode: 'mcv',
+      generateMap: false,
+    });
+    game.units = [];
+    game.buildings = [];
+    const tank = Dune2.Entities.createUnit(game, 'combatTank', 'player', 8.5, 8.5);
+    const worm = Dune2.Worms.forceEmerge(game, 8.5, 8.5);
+    worm.phase = 'surface';
+    worm.phaseT = 0;
+    worm.warned = true;
+    Dune2.Worms.tick(game, Dune2.config.DT_SEC);
+    assert.ok(tank.hp < tank.hpMax || tank.hp < 220);
+    tank.x = 0.5;
+    tank.y = 5.5;
+    const need = Math.ceil((Dune2.config.worms.biteIntervalSec || 0.8) / Dune2.config.DT_SEC) + 4;
+    for (let i = 0; i < need; i++) Dune2.Worms.tick(game, Dune2.config.DT_SEC);
+    assert.ok(game.units.find((u) => u.id === tank.id), 'escaped to rock');
+    assert.equal(worm.swallows, 0);
   });
 
   it('does not eat units on rock', () => {

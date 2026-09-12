@@ -1,6 +1,6 @@
 /* global Dune2 */
 /**
- * Sandworms: wormsign rumble → surface → swallow units on soft sand.
+ * Sandworms: wormsign rumble → surface → chew (damage) → swallow if they stay.
  * Safe terrain: rock, concrete pads.
  * Safe units: harvester, saboteur (never swallowed).
  */
@@ -212,6 +212,7 @@
       phaseT: 0,
       warned: false,
       swallows: 0,
+      chew: {},
     };
     game.worms.push(worm);
     st.heat = 0;
@@ -240,53 +241,114 @@
     return emerge ? Math.max(base, emergeR) : base;
   }
 
+  function unitKind(u) {
+    const def = D.config.units && u && D.config.units[u.type];
+    return (def && def.kind) || 'vehicle';
+  }
+
+  function biteDamageFor(u) {
+    const c = cfg();
+    if (unitKind(u) === 'infantry') {
+      return c.biteDamageInfantry != null ? c.biteDamageInfantry : 50;
+    }
+    return c.biteDamage != null ? c.biteDamage : 70;
+  }
+
+  function bitesToSwallow(u) {
+    const c = cfg();
+    if (unitKind(u) === 'infantry') {
+      return Math.max(1, c.bitesToSwallowInfantry != null ? c.bitesToSwallowInfantry : 1);
+    }
+    return Math.max(1, c.bitesToSwallow != null ? c.bitesToSwallow : 2);
+  }
+
+  function gulpUnit(game, worm, u) {
+    const owner = u.owner;
+    const type = u.type;
+    const ux = u.x;
+    const uy = u.y;
+    u.hp = 0;
+    D.Entities.removeUnit(game, u);
+    worm.swallows++;
+    if (worm.chew) delete worm.chew[u.id];
+    if (!game.fx) game.fx = [];
+    game.fx.push({
+      type: 'explode',
+      x: ux,
+      y: uy,
+      r: 0.9,
+      life: 0.45,
+      color: '#c2a05a',
+    });
+    game.fx.push({
+      type: 'worm_gulp',
+      x: worm.x,
+      y: worm.y,
+      r: 1.2,
+      life: 0.5,
+    });
+    D.Game.pushAlert(game, {
+      seat: owner,
+      kind: 'worm_eat',
+      text: 'A sandworm swallowed your ' + type + '!',
+      x: worm.x,
+      y: worm.y,
+    });
+    if (owner === (game.localOwner || 'player')) {
+      D.Game.pushMessage(game, 'Sandworm! Your ' + type + ' was swallowed.');
+    }
+  }
+
+  /** Damage in the maw; swallow after enough bites (or if the bite kills). */
   function swallowNear(game, worm, opts) {
     opts = opts || {};
     const r = swallowRadius(!!opts.emerge);
     const r2 = r * r;
+    const interval = cfg().biteIntervalSec != null ? cfg().biteIntervalSec : 0.8;
+    const clock = worm.phaseT || 0;
+    if (!worm.chew) worm.chew = {};
     const victims = [];
     for (const u of game.units) {
       if (!isEdible(game, u)) continue;
       const d2 = (u.x - worm.x) * (u.x - worm.x) + (u.y - worm.y) * (u.y - worm.y);
       if (d2 <= r2) victims.push(u);
     }
+    let n = 0;
     for (const u of victims) {
-      const owner = u.owner;
-      const type = u.type;
-      const ux = u.x;
-      const uy = u.y;
-      // Kill first so hp<=0 and nothing can re-select a "ghost"
-      u.hp = 0;
-      D.Entities.removeUnit(game, u);
-      worm.swallows++;
+      const rec = worm.chew[u.id] || { n: 0, nextT: 0 };
+      if (clock < (rec.nextT || 0)) continue;
+      const dmg = biteDamageFor(u);
+      u.hp -= dmg;
+      rec.n = (rec.n | 0) + 1;
+      rec.nextT = clock + interval;
+      worm.chew[u.id] = rec;
+      n++;
       if (!game.fx) game.fx = [];
       game.fx.push({
         type: 'explode',
-        x: ux,
-        y: uy,
-        r: 0.9,
-        life: 0.45,
+        x: u.x,
+        y: u.y,
+        r: 0.55,
+        life: 0.28,
         color: '#c2a05a',
       });
-      game.fx.push({
-        type: 'worm_gulp',
-        x: worm.x,
-        y: worm.y,
-        r: 1.2,
-        life: 0.5,
-      });
-      D.Game.pushAlert(game, {
-        seat: owner,
-        kind: 'worm_eat',
-        text: 'A sandworm swallowed your ' + type + '!',
-        x: worm.x,
-        y: worm.y,
-      });
-      if (owner === (game.localOwner || 'player')) {
-        D.Game.pushMessage(game, 'Sandworm! Your ' + type + ' was swallowed.');
+      if (rec.n === 1) {
+        D.Game.pushAlert(game, {
+          seat: u.owner,
+          kind: 'worm_chew',
+          text: 'A sandworm is chewing your ' + u.type + '!',
+          x: worm.x,
+          y: worm.y,
+        });
+        if (u.owner === (game.localOwner || 'player')) {
+          D.Game.pushMessage(game, 'Sandworm! Get off the sand!');
+        }
+      }
+      if (u.hp <= 0 || rec.n >= bitesToSwallow(u)) {
+        gulpUnit(game, worm, u);
       }
     }
-    return victims.length;
+    return n;
   }
 
   function updateWorm(game, worm, dt) {
@@ -316,8 +378,7 @@
         worm.phase = 'surface';
         worm.phaseT = 0;
         D.Game.pushMessage(game, 'A sandworm breaches!');
-        // Instant gulp on breach — was only hunting after move, so units under
-        // the emerge FX looked "gone" then reappeared when the worm dived.
+        // First chew on breach (not an instant swallow).
         swallowNear(game, worm, { emerge: true });
       }
       return;
@@ -399,6 +460,7 @@
         phaseT: 0,
         warned: false,
         swallows: 0,
+        chew: {},
       };
       game.worms.push(worm);
       return worm;
@@ -443,6 +505,7 @@
           phaseT: w.phaseT,
           warned: !!w.warned,
           swallows: w.swallows | 0,
+          chew: w.chew || {},
         })),
         wormState: st
           ? {
@@ -468,6 +531,7 @@
           phaseT: w.phaseT || 0,
           warned: !!w.warned,
           swallows: w.swallows | 0,
+          chew: w.chew || {},
         }));
       } else if (data && Array.isArray(data)) {
         // raw worms array

@@ -56,13 +56,28 @@
     setSpice(map, tx, ty, amount) {
       if (!inBounds(map, tx, ty)) return;
       const i = idx(map, tx, ty);
-      map.spiceAmount[i] = Math.max(0, amount);
-      if (map.spiceAmount[i] <= 0) {
-        const t = map.tiles[i];
-        if (t === T().SPICE || t === T().SPICE_HEAVY) {
-          map.tiles[i] = T().SAND;
-          map.terrainDirty = true;
-        }
+      const prevAmt = map.spiceAmount[i];
+      const nextAmt = Math.max(0, amount);
+      map.spiceAmount[i] = nextAmt;
+      const terr = T();
+      const prevTile = map.tiles[i];
+      let nextTile = prevTile;
+      if (nextAmt <= 0) {
+        if (prevTile === terr.SPICE || prevTile === terr.SPICE_HEAVY) nextTile = terr.SAND;
+      } else if (nextAmt < 280 && prevTile === terr.SPICE_HEAVY) {
+        nextTile = terr.SPICE;
+      }
+      if (nextTile !== prevTile) {
+        map.tiles[i] = nextTile;
+        map.terrainDirty = true;
+      }
+      if (
+        nextAmt !== prevAmt &&
+        D.Renderer &&
+        D.Renderer.paintSpiceTile &&
+        !map.terrainDirty
+      ) {
+        D.Renderer.paintSpiceTile(map, tx, ty);
       }
     },
 

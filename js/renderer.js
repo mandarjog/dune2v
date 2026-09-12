@@ -94,6 +94,22 @@
       };
     },
 
+    /** Cheap one-tile spice fade without rebuilding the whole cache. */
+    paintSpiceTile(map, tx, ty) {
+      if (!tctx || !map || !terrainCanvas || !terrainCanvas.width) return;
+      if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) return;
+      const t = ts();
+      const i = ty * map.width + tx;
+      const id = map.tiles[i];
+      tctx.fillStyle = terrainColor(id, map.spiceAmount[i]);
+      tctx.fillRect(tx * t, ty * t, t, t);
+      if (id === D.config.terrain.SPICE || id === D.config.terrain.SPICE_HEAVY) {
+        const a = Math.min(0.35, map.spiceAmount[i] / 1500);
+        tctx.fillStyle = `rgba(255,120,0,${a})`;
+        tctx.fillRect(tx * t, ty * t, t, t);
+      }
+    },
+
     rebuildTerrain(game) {
       if (!game.map) return;
       const map = game.map;

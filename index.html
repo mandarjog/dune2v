@@ -185,10 +185,10 @@
             <label
               class="start-mode-row"
               for="opt-worms"
-              title="Sandworms on open sand (heat from traffic). Applies to skirmish and Mass armies."
+              title="Wormsign: sandworms hunt traffic on open sand. They chew, then swallow if you stay. Applies to skirmish and Mass armies."
             >
               <input type="checkbox" id="opt-worms" checked />
-              <span>Sandworms <span class="meta">(open sand)</span></span>
+              <span>Wormsign <span class="meta">(sandworms)</span></span>
             </label>
             <div class="house-pick-label">Your house</div>
             <div
@@ -338,14 +338,17 @@
           <table class="help-table">
             <tr><td><b>A</b></td><td>Attack-move (or attack enemy under cursor). With units selected, does <b>not</b> pan.</td></tr>
             <tr><td><b>T</b></td><td>Attack-ground: fire at that tile (empty or not) — good for testing <b>Recharge</b> magazines.</td></tr>
-            <tr><td><b>S</b> / <b>.</b></td><td>Stop. With units selected, does <b>not</b> pan.</td></tr>
+            <tr><td><b>X</b></td><td>Stop selected units</td></tr>
+            <tr><td><b>.</b></td><td>Next idle harvester / MCV (Shift+. = all idle workers)</td></tr>
+            <tr><td><b>,</b></td><td>Next idle combat unit (Shift+, = all idle army)</td></tr>
+            <tr><td><b>C</b></td><td>Attach camera to selected unit (again or WASD/arrows to unlock)</td></tr>
             <tr><td><b>M</b> / <b>G</b></td><td>Move to tile under cursor (great on trackpad)</td></tr>
             <tr><td><b>F</b></td><td>Follow unit under cursor (own or <b>visible</b> enemy). With units selected. During build placement, F still confirms place.</td></tr>
             <tr><td><b>H</b></td><td>Harvest (selected harvesters → nearest spice)</td></tr>
             <tr><td><b>E</b></td><td>Deploy selected MCV</td></tr>
-            <tr><td><b>Ctrl+1–9</b> / <b>1–9</b></td><td>Assign / recall control group</td></tr>
+            <tr><td><b>Ctrl+1–9</b> / <b>1–9</b></td><td>Assign / recall control group. Press the group key <b>twice</b> to center the camera.</td></tr>
             <tr><td><b>Arrows</b></td><td>Pan camera (always)</td></tr>
-            <tr><td><b>WASD</b></td><td>Pan when <b>nothing</b> selected; A/S become orders when units are selected</td></tr>
+            <tr><td><b>WASD</b></td><td>Pan camera (always). <b>A</b> is attack-move when units are selected; <b>S</b> still pans down.</td></tr>
             <tr><td><b>Enter</b></td><td>Focus multiplayer chat</td></tr>
             <tr><td><b>Space</b> / <b>F</b></td><td>Confirm building placement under cursor (when placing)</td></tr>
             <tr><td><b>Esc</b></td><td>Close help / unit info / cancel placement / pause (SP)</td></tr>
@@ -357,7 +360,8 @@
             Select units → hover destination → <b>A</b> attack-move or <b>M</b> move.
             Hover a unit → <b>F</b> to follow (or right-click a friendly).
             Or <b>Ctrl/⌘+click</b> to move, <b>Alt+click</b> to attack-move.
-            Pan with <b>arrow keys</b> or minimap while an army is selected.
+            Pan with <b>WASD</b>, <b>arrow keys</b>, or the minimap while an army is selected.
+            <b>.</b> jumps to the next idle harvester (they auto-seek another spice field when a patch runs out; idle means stuck, no spice left, or waiting).
           </p>
           <h3>Repair Yard</h3>
           <p>
@@ -370,6 +374,13 @@
             A powered <b>Radar</b> shows <b>enemy units and buildings on the minimap</b>
             anywhere you have already explored (not only in current vision).
             It does not remove fog on the main map — scout to explore first.
+          </p>
+          <h3>Wormsign</h3>
+          <p>
+            Optional at start (menu checkbox). Worms rumble, then chew units on
+            open sand — vehicles take two bites, then a swallow if they stay.
+            Infantry usually die on the first bite. Harvesters and saboteurs are
+            safe. Get onto rock or concrete after wormsign.
           </p>
           <h3>Radio</h3>
           <p>

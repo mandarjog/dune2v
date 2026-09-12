@@ -75,6 +75,7 @@
         selection: { ids: [], box: null },
         controlGroups: { 1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: [], 8: [], 9: [] },
         camera: { x: 0, y: 0 },
+        cameraFollowId: null,
         fog: null,
         players: {
           player: { house: 'atreides', color: D.config.colors.player },
