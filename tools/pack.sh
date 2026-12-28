@@ -14,6 +14,7 @@ SCRIPTS=(
   "$ROOT/js/config.js"
   "$ROOT/js/seats.js"
   "$ROOT/js/rng.js"
+  "$ROOT/js/topview.js"
   "$ROOT/js/sprites.js"
   "$ROOT/js/map.js"
   "$ROOT/js/pathfinding.js"

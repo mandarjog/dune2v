@@ -16,7 +16,8 @@
   /** Ensure ammo fields exist when feature is on and weapon uses recharge. */
   function ensureMagazine(entity, wdef) {
     if (!entity || !entity.weapon || !wdef || !wdef.recharge) return false;
-    if (!rechargeEnabled()) return false;
+    // The commander's magazine is always in use.
+    if (!rechargeEnabled() && !entity.pilot) return false;
     if (entity.weapon.ammoMax == null || entity.weapon.ammoMax <= 0) {
       const max =
         wdef.magazine != null
@@ -338,7 +339,9 @@
     },
 
     manualCooldown(w) {
-      return w.cooldown * D.config.pilot.cooldownScale;
+      const c = w.cooldown * D.config.pilot.cooldownScale;
+      // Magazine weapons can empty their shells in one quick burst.
+      return w.recharge ? Math.min(c, D.config.pilot.shotInterval) : c;
     },
 
     /** One player-triggered shot with the commander's faster weapon. */
@@ -355,6 +358,7 @@
       else fireHitscanGround(game, u, x, y, w);
       u.weapon.cooldownLeft = D.Combat.manualCooldown(w);
       expendShot(u, w);
+      if (u.pilot) u.pilot.regenWait = D.config.pilot.regenDelay;
       return { ok: true, targetId: target ? target.id : null, x, y };
     },
 
@@ -471,7 +475,8 @@
 
         // Piloted vehicles fire only through fireManual.
         if (u.pilot) {
-          tickMagazine(u, def.weapon, dt);
+          if (u.pilot.regenWait > 0) u.pilot.regenWait = Math.max(0, u.pilot.regenWait - dt);
+          else tickMagazine(u, def.weapon, dt);
           continue;
         }
 

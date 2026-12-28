@@ -259,6 +259,57 @@
       burst(master, t, 0.15, 'bandpass', 900, 400, g * 0.5);
     },
 
+    /** Soft hiss of sand thrown up by the tracks. */
+    sand(k, p) {
+      if (!allow('sand', p || null, 0.15)) return;
+      const dest = out(p);
+      const t = ctx.currentTime;
+      const dur = 0.35 + Math.random() * 0.3;
+      const s = noise();
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.Q.value = 0.8;
+      f.frequency.setValueAtTime(1800 + Math.random() * 800, t);
+      f.frequency.exponentialRampToValueAtTime(900, t + dur);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.05 + k * 0.06, t + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      s.connect(f).connect(g).connect(dest);
+      voices++;
+      s.onended = () => voices--;
+      s.start(t, Math.random());
+      s.stop(t + dur + 0.05);
+    },
+
+    /** Crunch and rattle of gravel under the tracks. */
+    gravel(k, p) {
+      if (!allow('gravel', p || null, 0.15)) return;
+      const dest = out(p);
+      const t = ctx.currentTime;
+      const n = 3 + Math.floor(Math.random() * 4);
+      for (let i = 0; i < n; i++) {
+        const f = 1200 + Math.random() * 2200;
+        burst(dest, t + Math.random() * 0.25, 0.025 + Math.random() * 0.03, 'bandpass', f, f * 0.6, 0.08 + k * 0.1);
+      }
+      burst(dest, t, 0.18, 'lowpass', 700, 250, 0.06 + k * 0.06);
+    },
+
+    /** A pebble striking the hull. */
+    clink(p) {
+      if (!allow('clink', p || null, 0.1)) return;
+      const t = ctx.currentTime;
+      if (!p && lastAt.clinkMe && t - lastAt.clinkMe < 0.06) return;
+      if (!p) lastAt.clinkMe = t;
+      const dest = out(p);
+      const f = 1400 + Math.random() * 1800;
+      const g = 0.025 + Math.random() * 0.03;
+      thump(dest, t, f, f * 0.98, 0.12 + Math.random() * 0.1, g, 'sine');
+      thump(dest, t, f * 2.76, f * 2.7, 0.07, g * 0.5, 'sine');
+      thump(dest, t, f * 5.4, f * 5.3, 0.04, g * 0.25, 'triangle');
+      burst(dest, t, 0.02, 'highpass', 3000, 2500, 0.06);
+    },
+
     dry() {
       if (!allow('dry', null, 0)) return;
       burst(master, ctx.currentTime, 0.04, 'highpass', 3000, 2500, 0.2);

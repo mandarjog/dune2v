@@ -132,6 +132,8 @@ In single player, click **Enter vehicle** and then one of your vehicles, or sele
 | M | Toggle voice callouts |
 | Esc | Exit vehicle |
 
+Each game picks a **Sunset** or **Overcast** sky at random. In **Mass armies (test)**, or with `?debug=1`, the **Sky** button and the **L** key switch between them. `?mood=sunset` or `?mood=overcast` starts with that sky and also enables the switch.
+
 ### Ornithopter reconnaissance (single player)
 
 Click **Ornithopter** or press **O** to take off from your base. Steer with the mouse, **W/S** change speed, **Shift** boosts, **A/D** bank, **Space/C** climb and descend, **V** switches to the cockpit, and **Esc** lands.

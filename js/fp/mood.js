@@ -1,0 +1,234 @@
+/* global Dune2 */
+/** Lighting moods for the 3D view, plus the sky dome and mountain horizon that show them. */
+(function (global) {
+  'use strict';
+  const D = (global.Dune2 = global.Dune2 || {});
+
+  const MOODS = {
+    sunset: {
+      label: 'Sunset',
+      elevation: 15,
+      azimuth: 215,
+      sun: [1.0, 0.66, 0.38],
+      sunIntensity: 3.4,
+      hemiSky: [0.72, 0.74, 0.82],
+      hemiGround: [0.42, 0.28, 0.16],
+      hemiIntensity: 0.55,
+      env: 1.0,
+      exposure: 1.0,
+      skyGain: 0.85,
+      skyTint: [1.08, 0.98, 0.9],
+      glow: [1.0, 0.62, 0.3],
+      glowStrength: 1.0,
+      fog: [0.42, 0.34, 0.28],
+      fogDensity: 0.0013,
+      horizonTint: [1.05, 0.78, 0.62],
+      horizonGain: 0.62,
+      horizonHaze: 0.35,
+      dust: [0.72, 0.5, 0.32],
+      shadowTint: [0.93, 0.97, 1.07],
+      lightTint: [1.07, 1.0, 0.9],
+      saturation: 1.1,
+      contrast: 1.08,
+    },
+    overcast: {
+      label: 'Overcast',
+      elevation: 48,
+      azimuth: 140,
+      sun: [0.86, 0.88, 0.92],
+      sunIntensity: 1.2,
+      hemiSky: [0.62, 0.68, 0.78],
+      hemiGround: [0.36, 0.28, 0.2],
+      hemiIntensity: 0.8,
+      env: 1.1,
+      exposure: 0.95,
+      skyGain: 0.95,
+      skyTint: [0.95, 0.98, 1.04],
+      glow: [0.8, 0.82, 0.85],
+      glowStrength: 0.0,
+      fog: [0.3, 0.31, 0.33],
+      fogDensity: 0.0018,
+      horizonTint: [0.8, 0.78, 0.78],
+      horizonGain: 0.5,
+      horizonHaze: 0.5,
+      dust: [0.5, 0.4, 0.3],
+      shadowTint: [0.94, 0.97, 1.04],
+      lightTint: [1.06, 1.0, 0.92],
+      saturation: 1.1,
+      contrast: 1.15,
+    },
+  };
+  const NAMES = Object.keys(MOODS);
+  const chosen = new WeakMap();
+
+  function param() {
+    if (typeof location === 'undefined') return null;
+    const m = (new URLSearchParams(location.search).get('mood') || '').toLowerCase();
+    return MOODS[m] ? m : null;
+  }
+
+  const SKY_VERT = `varying vec3 vDir;
+    void main(){ vDir = position; vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = p.xyww; }`;
+  const SKY_FRAG = `uniform sampler2D map; uniform float gain; uniform vec3 tint; uniform vec3 sunDir; uniform vec3 glow; uniform float glowK; uniform vec3 fogCol;
+    varying vec3 vDir;
+    void main(){
+      vec3 d = normalize(vDir);
+      vec2 uv = vec2(atan(d.z, d.x) / 6.2831853 + 0.5, asin(clamp(d.y, -1.0, 1.0)) / 3.1415927 + 0.5);
+      vec3 c = texture2D(map, uv).rgb;
+      c = pow(c / 0.3, vec3(1.25)) * 0.3 * gain * tint;
+      float s = max(dot(d, sunDir), 0.0);
+      c += glow * glowK * (pow(s, 5.0) * 0.2 + pow(s, 40.0) * 0.5 + pow(s, 400.0) * 1.2 + smoothstep(0.9997, 0.99985, s) * 8.0);
+      c = mix(c, fogCol, (1.0 - smoothstep(-0.02, 0.06, d.y)) * 0.85);
+      gl_FragColor = vec4(c, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`;
+
+  const HOR_VERT = `varying vec2 vUv; varying vec3 vW;
+    void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
+  // horizon.jpg holds the mountains in its top half and their coverage mask in the bottom half.
+  const HOR_FRAG = `uniform sampler2D map; uniform vec3 tint; uniform float gain; uniform float haze; uniform vec3 fogCol; uniform vec3 sunDir; uniform vec3 glow; uniform float glowK;
+    varying vec2 vUv; varying vec3 vW;
+    void main(){
+      float v = clamp(vUv.y, 0.01, 0.99) * 0.5;
+      vec3 c = texture2D(map, vec2(vUv.x, 0.5 + v)).rgb;
+      float a = texture2D(map, vec2(vUv.x, v)).r;
+      a = smoothstep(0.1, 0.6, a);
+      float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      vec3 col = mix(vec3(l), c, 0.35) * tint * gain;
+      vec3 d = normalize(vW - cameraPosition);
+      float s = max(dot(normalize(vec3(d.x, 0.0, d.z)), normalize(vec3(sunDir.x, 0.0, sunDir.z))), 0.0);
+      col += glow * glowK * pow(s, 8.0) * 0.25;
+      float base = 1.0 - smoothstep(0.30, 0.48, vUv.y);
+      col = mix(col, fogCol, clamp(haze + base * (1.0 - haze), 0.0, 1.0));
+      gl_FragColor = vec4(col, a);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`;
+
+  D.FPMood = {
+    names: NAMES,
+    get(name) {
+      return MOODS[name] || MOODS.sunset;
+    },
+
+    /** Testing sessions may pick the mood by hand. */
+    selectable(game) {
+      return !!game && (game.scenario === 'mass' || !!(D.config.features && D.config.features.debugCheats) || !!param());
+    },
+
+    /** One mood per game, picked at random unless testing chose one. */
+    forGame(game) {
+      const key = game.map;
+      if (!chosen.has(key)) chosen.set(key, param() || NAMES[Math.floor(Math.random() * NAMES.length)]);
+      return chosen.get(key);
+    },
+
+    set(game, name) {
+      if (game && game.map && MOODS[name]) chosen.set(game.map, name);
+    },
+
+    next(game) {
+      const cur = D.FPMood.forGame(game);
+      const n = NAMES[(NAMES.indexOf(cur) + 1) % NAMES.length];
+      D.FPMood.set(game, n);
+      return n;
+    },
+
+    sunDir(THREE, m) {
+      const el = (m.elevation * Math.PI) / 180;
+      const az = (m.azimuth * Math.PI) / 180;
+      return new THREE.Vector3(Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az)).normalize();
+    },
+
+    /** Sky dome and the panorama horizon ring. */
+    create(THREE, scene) {
+      const v3 = () => ({ value: new THREE.Vector3() });
+      const skyMat = new THREE.ShaderMaterial({
+        uniforms: { map: { value: null }, gain: { value: 1 }, tint: v3(), sunDir: v3(), glow: v3(), glowK: { value: 0 }, fogCol: v3() },
+        vertexShader: SKY_VERT,
+        fragmentShader: SKY_FRAG,
+        side: THREE.BackSide,
+        depthWrite: false,
+        depthTest: false,
+      });
+      const sky = new THREE.Mesh(new THREE.SphereGeometry(100, 48, 24), skyMat);
+      sky.name = 'sky';
+      sky.frustumCulled = false;
+      sky.renderOrder = -10;
+
+      const R = 3000;
+      // The panorama spans half the circle and is mirrored across the other half.
+      const H = ((Math.PI * R) / 4096) * 192 * 1.8;
+      const geo = new THREE.CylinderGeometry(R, R, H, 128, 1, true);
+      const uv = geo.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setX(i, -uv.getX(i) * 2);
+      geo.translate(0, H * (0.5 - 64 / 192), 0);
+      const horMat = new THREE.ShaderMaterial({
+        uniforms: {
+          map: { value: D.FPAssets.horizon },
+          tint: v3(),
+          gain: { value: 1 },
+          haze: { value: 0.4 },
+          fogCol: v3(),
+          sunDir: v3(),
+          glow: v3(),
+          glowK: { value: 0 },
+        },
+        vertexShader: HOR_VERT,
+        fragmentShader: HOR_FRAG,
+        side: THREE.BackSide,
+        transparent: true,
+        depthWrite: false,
+      });
+      const horizon = new THREE.Mesh(geo, horMat);
+      horizon.name = 'horizon';
+      horizon.frustumCulled = false;
+      horizon.renderOrder = -5;
+      scene.add(sky, horizon);
+
+      const envs = {};
+      return {
+        sky,
+        horizon,
+        apply(name, renderer) {
+          const m = D.FPMood.get(name);
+          const dir = D.FPMood.sunDir(THREE, m);
+          const su = skyMat.uniforms;
+          su.map.value = D.FPAssets.skies[name];
+          su.gain.value = m.skyGain;
+          su.tint.value.fromArray(m.skyTint);
+          su.sunDir.value.copy(dir);
+          su.glow.value.fromArray(m.glow);
+          su.glowK.value = m.glowStrength;
+          su.fogCol.value.fromArray(m.fog);
+          const hu = horMat.uniforms;
+          hu.tint.value.fromArray(m.horizonTint);
+          hu.gain.value = m.horizonGain;
+          hu.haze.value = m.horizonHaze;
+          hu.fogCol.value.fromArray(m.fog);
+          hu.sunDir.value.copy(dir);
+          hu.glow.value.fromArray(m.glow);
+          hu.glowK.value = m.glowStrength;
+          if (!envs[name]) {
+            const envScene = new THREE.Scene();
+            const envMat = skyMat.clone();
+            envMat.uniforms.glowK.value = m.glowStrength * 0.3;
+            envMat.uniforms.fogCol.value.set(0.3, 0.22, 0.15);
+            const dome = new THREE.Mesh(sky.geometry, envMat);
+            envScene.add(dome);
+            const pmrem = new THREE.PMREMGenerator(renderer);
+            envs[name] = pmrem.fromScene(envScene, 0.02).texture;
+            pmrem.dispose();
+            envMat.dispose();
+          }
+          return { mood: m, sunDir: dir, env: envs[name] };
+        },
+        follow(cam) {
+          sky.position.copy(cam);
+          horizon.position.set(cam.x, cam.y * 0.6 - 20, cam.z);
+        },
+      };
+    },
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

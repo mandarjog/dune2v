@@ -86,6 +86,20 @@ describe('Pilot', () => {
     assert.ok(foe.hp < foe.hpMax);
   });
 
+  it('can fire all eight shells in one burst, even with recharge off', () => {
+    D.config.features.recharge = false;
+    D.Pilot.enter(game, tank);
+    for (let i = 0; i < 8; i++) {
+      assert.equal(D.Pilot.fire(game, tank, { x: 52, y: 48.5 }).ok, true, 'shot ' + i);
+      assert.equal(Math.floor(tank.weapon.ammo), 7 - i);
+      run(game, Math.ceil(D.config.pilot.shotInterval / D.config.DT_SEC) + 1);
+    }
+    assert.equal(D.Pilot.fire(game, tank, { x: 52, y: 48.5 }).reason, 'ammo');
+    run(game, Math.ceil((D.config.pilot.regenDelay + 1.1) / D.config.DT_SEC));
+    assert.ok(tank.weapon.ammo >= 1);
+    D.config.features.recharge = true;
+  });
+
   it('recharges faster while piloted and restores the normal magazine on exit', () => {
     D.Pilot.enter(game, tank);
     tank.weapon.ammo = 0;
@@ -238,5 +252,22 @@ describe('Ornithopter recon fog', () => {
     assert.equal(game.fog.player.visible[i], 0);
     assert.equal(game.fog.player.explored[i], 0);
     assert.equal(game.reconTrail, null);
+  });
+});
+
+describe('FPMood', () => {
+  it('keeps one mood per game and is selectable only in testing', () => {
+    const game = D.Game.create();
+    D.Game.startSkirmish(game, D.MAPS.skirmish_large);
+    assert.equal(D.FPMood.selectable(game), false);
+    const m = D.FPMood.forGame(game);
+    assert.ok(D.FPMood.names.includes(m));
+    assert.equal(D.FPMood.forGame(game), m);
+    D.Scenario.startMassArmies(game, { perSide: 2, ai: false, sandworms: false });
+    assert.equal(D.FPMood.selectable(game), true);
+    const a = D.FPMood.forGame(game);
+    const b = D.FPMood.next(game);
+    assert.notEqual(a, b);
+    assert.equal(D.FPMood.forGame(game), b);
   });
 });

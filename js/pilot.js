@@ -7,7 +7,7 @@
   'use strict';
   const D = (global.Dune2 = global.Dune2 || {});
 
-  D.config.pilot = Object.assign({ magazine: 8, regenSec: 8, cooldownScale: 0.4, hpScale: 3 }, D.config.pilot || {});
+  D.config.pilot = Object.assign({ magazine: 8, regenSec: 8, cooldownScale: 0.4, shotInterval: 0.35, regenDelay: 1.2, hpScale: 3 }, D.config.pilot || {});
 
   const SQUAD_RADIUS = 6;
   const ESCORT_LEASH = 12;
@@ -156,6 +156,8 @@
         u.pilot.baseMagazine = base;
         u.weapon.ammoMax = boost;
         u.weapon.ammo = Math.max(0, boost - spent);
+        u.weapon.cooldownLeft = Math.min(u.weapon.cooldownLeft || 0, D.config.pilot.shotInterval);
+        u.pilot.regenWait = 0;
       }
       return true;
     },

@@ -196,6 +196,29 @@
         s.peak = peak;
       }
 
+      // Pebbles thrown up by vehicles on rocky ground.
+      const PEBBLES = 160;
+      const pebbleMesh = new THREE.InstancedMesh(
+        new THREE.DodecahedronGeometry(1, 0),
+        new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true }),
+        PEBBLES
+      );
+      pebbleMesh.frustumCulled = false;
+      pebbleMesh.count = 0;
+      pebbleMesh.name = 'pebbles';
+      const pc = new THREE.Color();
+      for (let i = 0; i < PEBBLES; i++) {
+        const l = 0.12 + Math.random() * 0.14;
+        pebbleMesh.setColorAt(i, pc.setRGB(l, l * 0.72, l * 0.45));
+      }
+      scene.add(pebbleMesh);
+      const pebbles = [];
+      const pm = new THREE.Matrix4();
+      const pq = new THREE.Quaternion();
+      const pe = new THREE.Euler();
+      const pp = new THREE.Vector3();
+      const ps = new THREE.Vector3();
+
       function puff(P, x, y, z, o) {
         P.spawn(Object.assign({ x, y, z, vx: 0, vy: 0, vz: 0, a: 0.6, s0: 1, s1: 3, life: 1, c0: DUST }, o));
       }
@@ -212,6 +235,53 @@
             vx: rnd(1) + 0.8, vy: 0.6 + Math.random(), vz: rnd(1) + 0.3,
             drag: 1.2, life: 1.6 + Math.random(), s0: 1.2, s1: 4 + strength * 3, a: 0.22 * strength,
           });
+        },
+
+        /** A spray of sand thrown from a track or wheel. */
+        sandKick(x, y, z, vx, vz, k) {
+          const n = 3 + Math.floor(Math.random() * 3 * k + 1);
+          for (let i = 0; i < n; i++) {
+            puff(smoke, x + rnd(0.3), y + 0.3, z + rnd(0.3), {
+              vx: vx + rnd(1.5), vy: 4 + Math.random() * 4 * k, vz: vz + rnd(1.5),
+              drag: 0.8, grav: 5, life: 0.8 + Math.random() * 0.6, s0: 0.6, s1: 2 + k, a: 0.6, c0: [DUST[0] * 1.15, DUST[1] * 1.15, DUST[2] * 1.15],
+            });
+          }
+          for (let i = 0; i < 6; i++) {
+            puff(smoke, x + rnd(0.3), y + 0.2, z + rnd(0.3), {
+              vx: vx + rnd(2.5), vy: 5 + Math.random() * 5, vz: vz + rnd(2.5),
+              grav: 14, life: 0.8, s0: 0.25, s1: 0.15, a: 0.9, c0: [DUST[0] * 0.8, DUST[1] * 0.8, DUST[2] * 0.8],
+            });
+          }
+        },
+
+        /**
+         * Pebbles thrown from a track. Some arc back onto the hull and bounce off it;
+         * onHit is called when one strikes the vehicle.
+         */
+        pebbles(x, y, z, vx, vz, k, hull, onHit) {
+          const n = 3 + Math.floor(Math.random() * 5 * k + 1);
+          for (let i = 0; i < n; i++) {
+            if (pebbles.length >= PEBBLES) pebbles.shift();
+            const b = {
+              x: x + rnd(0.3), y: y + 0.3, z: z + rnd(0.3),
+              vx: vx + rnd(2), vy: 5 + Math.random() * 4 * k, vz: vz + rnd(2),
+              s: 0.04 + Math.random() * 0.05, life: 1.2, rot: Math.random() * 6, ground: y,
+            };
+            if (hull && i < 2 && Math.random() < 0.6) {
+              // Aim this one at the hull so it lands on the armor.
+              const t = 0.35 + Math.random() * 0.2;
+              const tx = hull.x + rnd(1.2) + hull.vx * t;
+              const tz = hull.z + rnd(1.2) + hull.vz * t;
+              const ty = hull.y + 1.7 + Math.random() * 0.6;
+              b.vx = (tx - b.x) / t;
+              b.vz = (tz - b.z) / t;
+              b.vy = (ty - b.y) / t + 0.5 * 18 * t;
+              b.hitAt = t;
+              b.onHit = onHit;
+            }
+            pebbles.push(b);
+          }
+          puff(smoke, x, y + 0.3, z, { vx, vy: 2.5, vz, drag: 1, life: 0.8, s0: 0.5, s1: 1.6, a: 0.25, c0: DUST });
         },
 
         muzzle(p, dir, kind) {
@@ -355,9 +425,53 @@
           }
         },
 
+        setDust(c) {
+          DUST[0] = c[0];
+          DUST[1] = c[1];
+          DUST[2] = c[2];
+        },
+
         update(dt) {
+          if (scene.fog) {
+            smoke.mat.uniforms.fogCol.value.copy(scene.fog.color);
+            smoke.mat.uniforms.fogDen.value = scene.fog.density;
+          }
           smoke.update(dt);
           glow.update(dt);
+          let pn = 0;
+          for (let i = 0; i < pebbles.length; i++) {
+            const b = pebbles[i];
+            b.life -= dt;
+            if (b.life <= 0) continue;
+            if (b.hitAt != null) {
+              b.hitAt -= dt;
+              if (b.hitAt <= 0) {
+                b.hitAt = null;
+                b.vx = -b.vx * 0.3 + rnd(2);
+                b.vz = -b.vz * 0.3 + rnd(2);
+                b.vy = 2 + Math.random() * 2;
+                if (b.onHit) b.onHit(b);
+              }
+            }
+            b.vy -= 18 * dt;
+            b.x += b.vx * dt;
+            b.y += b.vy * dt;
+            b.z += b.vz * dt;
+            if (b.y < b.ground) {
+              b.y = b.ground;
+              b.vy *= -0.3;
+              b.vx *= 0.5;
+              b.vz *= 0.5;
+            }
+            b.rot += dt * 12;
+            pq.setFromEuler(pe.set(b.rot, b.rot * 0.7, 0));
+            pm.compose(pp.set(b.x, b.y, b.z), pq, ps.setScalar(b.s * Math.min(1, b.life * 4)));
+            pebbleMesh.setMatrixAt(pn, pm);
+            pebbles[pn++] = b;
+          }
+          pebbles.length = pn;
+          pebbleMesh.count = pn;
+          pebbleMesh.instanceMatrix.needsUpdate = true;
           for (let i = tracers.length - 1; i >= 0; i--) {
             const tr = tracers[i];
             tr.t += dt;
@@ -399,6 +513,8 @@
         clear() {
           smoke.clear();
           glow.clear();
+          pebbles.length = 0;
+          pebbleMesh.count = 0;
           for (const tr of tracers) scene.remove(tr.m);
           tracers.length = 0;
           for (const s of shells.values()) scene.remove(s.m);

@@ -16,7 +16,9 @@
   let camera = null;
   let sun = null;
   let sunDir = null;
-  let sunGlow = null;
+  let hemi = null;
+  let backdrop = null;
+  let moodName = null;
   let composer = null;
   let ao = null;
   let grade = null;
@@ -97,6 +99,16 @@
       D.FP.fly();
     });
 
+    els.mood = el('button', 'corner-btn fp-mood hidden', 'Sky');
+    els.mood.type = 'button';
+    els.mood.id = 'btn-fp-mood';
+    els.mood.title = 'Switch the 3D lighting mood (test)';
+    corner.prepend(els.mood);
+    els.mood.addEventListener('click', () => {
+      els.mood.blur();
+      cycleMood();
+    });
+
     els.hint = el('div', 'fp-hint hidden', 'Click one of your vehicles to enter it · Esc to cancel');
     wrap.appendChild(els.hint);
 
@@ -131,7 +143,8 @@
          <b>Mouse</b> steer · <b>W/S</b> speed · <b>Shift</b> boost · <b>A/D</b> bank<br>
          <b>Space/C</b> climb/descend · <b>V</b> cockpit · <b>Tab</b> free mouse · <b>M</b> voice · <b>Esc</b> land
        </div>
-       <button type="button" class="corner-btn fp-exit" id="btn-fp-exit">Exit vehicle</button>`
+       <button type="button" class="corner-btn fp-exit" id="btn-fp-exit">Exit vehicle</button>
+       <button type="button" class="corner-btn fp-mood-in hidden" id="btn-fp-mood-in">Sky</button>`
     );
     els.view.appendChild(els.hud);
     wrap.appendChild(els.view);
@@ -159,6 +172,11 @@
     els.squad = q('.fp-squad');
     els.exit = q('.fp-exit');
     els.exit.addEventListener('click', () => D.FP.exit());
+    els.moodIn = q('.fp-mood-in');
+    els.moodIn.addEventListener('click', () => {
+      els.moodIn.blur();
+      cycleMood();
+    });
 
     const top = document.querySelector('#sidebar .sidebar-top');
     els.tac = el('div', 'fp-tactical hidden');
@@ -203,10 +221,21 @@
   }
 
   const GRADE = {
-    uniforms: { tDiffuse: { value: null }, time: { value: 0 }, hurt: { value: 0 }, texel: { value: null }, sharpen: { value: 0.6 } },
+    uniforms: {
+      tDiffuse: { value: null },
+      time: { value: 0 },
+      hurt: { value: 0 },
+      texel: { value: null },
+      sharpen: { value: 0.6 },
+      shadowTint: { value: [0.94, 0.98, 1.06] },
+      lightTint: { value: [1.05, 1.0, 0.93] },
+      sat: { value: 1.08 },
+      contrast: { value: 1.06 },
+    },
     vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
     fragmentShader: `
       uniform sampler2D tDiffuse; uniform float time; uniform float hurt; uniform vec2 texel; uniform float sharpen; varying vec2 vUv;
+      uniform vec3 shadowTint; uniform vec3 lightTint; uniform float sat; uniform float contrast;
       void main(){
         vec2 c = vUv - 0.5;
         float r = dot(c, c);
@@ -227,9 +256,9 @@
           col.b = texture2D(tDiffuse, vUv - off).b;
         }
         float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        col = mix(vec3(l), col, 1.08);
-        col = (col - 0.5) * 1.06 + 0.5;
-        col *= mix(vec3(0.94, 0.98, 1.06), vec3(1.05, 1.0, 0.93), smoothstep(0.15, 0.8, l));
+        col = mix(vec3(l), col, sat);
+        col = (col - 0.5) * contrast + 0.5;
+        col *= mix(shadowTint, lightTint, smoothstep(0.15, 0.8, l));
         col *= 1.0 - smoothstep(0.12, 0.55, r) * 0.45;
         float g = fract(sin(dot(vUv * 1000.0 + time, vec2(12.9898, 78.233))) * 43758.5453);
         col += (g - 0.5) * 0.008;
@@ -250,29 +279,9 @@
     camera = new THREE.PerspectiveCamera(70, 1, 0.15, 4000);
     camera.rotation.order = 'YXZ';
 
-    const sky = D.FPAssets.sky;
-    scene.background = sky;
-    scene.backgroundIntensity = 0.7;
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromEquirectangular(sky).texture;
-    scene.environmentIntensity = 0.7;
-    pmrem.dispose();
-    sunDir = D.FPAssets.sunDir.clone();
-    const sc2 = document.createElement('canvas');
-    sc2.width = sc2.height = 128;
-    const sg = sc2.getContext('2d');
-    const grd = sg.createRadialGradient(64, 64, 0, 64, 64, 64);
-    grd.addColorStop(0, 'rgba(255,250,235,1)');
-    grd.addColorStop(0.08, 'rgba(255,240,210,1)');
-    grd.addColorStop(0.15, 'rgba(255,210,150,0.35)');
-    grd.addColorStop(1, 'rgba(255,180,110,0)');
-    sg.fillStyle = grd;
-    sg.fillRect(0, 0, 128, 128);
-    sunGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(sc2), color: new THREE.Color(3, 2.6, 2.2), blending: THREE.AdditiveBlending, depthWrite: false, fog: false, transparent: true }));
-    sunGlow.scale.setScalar(900);
-    scene.add(sunGlow);
-
-    scene.add(new THREE.HemisphereLight(0xffe6c4, 0x7a5434, 0.35));
+    backdrop = D.FPMood.create(THREE, scene);
+    hemi = new THREE.HemisphereLight(0xffffff, 0x000000, 0.5);
+    scene.add(hemi);
     sun = new THREE.DirectionalLight(0xffdcb0, 3.2);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
@@ -294,6 +303,17 @@
     ao = new A.GTAOPass(scene, camera, 1, 1);
     ao.updateGtaoMaterial({ radius: 1.6, distanceExponent: 1.5, thickness: 1.5, scale: 1.1, samples: 12 });
     ao.blendIntensity = 0.85;
+    // Keep the sky and horizon out of the ambient occlusion depth pass.
+    const hide = ao.overrideVisibility.bind(ao);
+    ao.overrideVisibility = () => {
+      hide();
+      backdrop.sky.visible = backdrop.horizon.visible = false;
+    };
+    const restore = ao.restoreVisibility.bind(ao);
+    ao.restoreVisibility = () => {
+      restore();
+      backdrop.sky.visible = backdrop.horizon.visible = true;
+    };
     composer.addPass(ao);
     composer.addPass(new A.UnrealBloomPass(new THREE.Vector2(256, 256), 0.4, 0.45, 2.2));
     composer.addPass(new A.OutputPass());
@@ -307,6 +327,46 @@
     els.targetRing = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0xff5040, transparent: true, opacity: 0.8, depthWrite: false }));
     els.targetRing.visible = false;
     scene.add(els.targetRing);
+  }
+
+  function fogDensity() {
+    const d = D.FPMood.get(moodName).fogDensity;
+    return st.flight ? d * 0.56 : d;
+  }
+
+  function applyMood() {
+    const name = D.FPMood.forGame(game);
+    if (renderer && name !== moodName) {
+      moodName = name;
+      const { mood: m, sunDir: dir, env } = backdrop.apply(name, renderer);
+      sunDir = dir;
+      scene.environment = env;
+      scene.environmentIntensity = m.env;
+      renderer.toneMappingExposure = m.exposure;
+      sun.color.setRGB(...m.sun);
+      sun.intensity = m.sunIntensity;
+      hemi.color.setRGB(...m.hemiSky);
+      hemi.groundColor.setRGB(...m.hemiGround);
+      hemi.intensity = m.hemiIntensity;
+      scene.fog.color.setRGB(...m.fog);
+      scene.fog.density = fogDensity();
+      fx.setDust(m.dust);
+      const g = grade.uniforms;
+      g.shadowTint.value = new THREE.Vector3(...m.shadowTint);
+      g.lightTint.value = new THREE.Vector3(...m.lightTint);
+      g.sat.value = m.saturation;
+      g.contrast.value = m.contrast;
+    }
+    const label = 'Sky: ' + D.FPMood.get(name).label;
+    els.mood.textContent = label;
+    els.moodIn.textContent = label + ' (L)';
+  }
+
+  function cycleMood() {
+    if (!D.FPMood.selectable(game)) return;
+    D.FPMood.next(game);
+    applyMood();
+    if (st.active) toast('Sky: ' + D.FPMood.get(moodName).label);
   }
 
   function clearEntities() {
@@ -446,6 +506,7 @@
       const kind = D.config.units[u.type].weapon.kind;
       st.recoil = kind === 'shell' ? 1 : 0.25;
       st.shake = Math.max(st.shake, kind === 'shell' ? 0.5 : 0.08);
+      st.hudAt = 0;
       consumeFx();
     } else if (fresh) {
       D.FPAudio.dry();
@@ -555,6 +616,48 @@
 
   // ---------- entities ----------
 
+  function groundKind(u) {
+    const tx = Math.floor(u.x);
+    const ty = Math.floor(u.y);
+    const T = D.config.terrain;
+    const t = D.Map.tileAt(game.map, tx, ty);
+    if (t !== T.ROCK && t !== T.CLIFF) return 'sand';
+    for (const b of game.buildings) {
+      if (b.type === 'concrete' && tx >= b.tileX && ty >= b.tileY && tx < b.tileX + b.tileW && ty < b.tileY + b.tileH) return 'paved';
+    }
+    return 'rock';
+  }
+
+  /** Random spray of sand or pebbles from one of a moving vehicle's tracks. */
+  function kickUp(v, ground, x, y, z, dirSign, k, mps, isMe) {
+    const d = F().dir(v.hull);
+    const fx0 = d.x * dirSign;
+    const fz0 = d.z * dirSign;
+    // Right-hand side of the travel direction.
+    const rx = -fz0;
+    const rz = fx0;
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const half = v.info.radius * 0.6;
+    // Mostly from the leading end, where the driver can see it.
+    const along = v.info.len * (0.35 + Math.random() * 0.2);
+    const px = x + fx0 * along + rx * side * half;
+    const pz = z + fz0 * along + rz * side * half;
+    const py = terrain.heightAt(px, pz);
+    const fwd = mps + 2 + Math.random() * 3;
+    const out = 1 + Math.random() * 2.5;
+    const vx = fx0 * fwd + rx * side * out;
+    const vz = fz0 * fwd + rz * side * out;
+    const at = isMe ? null : { x: px, y: py, z: pz };
+    if (ground === 'sand') {
+      fx.sandKick(px, py, pz, vx, vz, k);
+      D.FPAudio.sand(k, at);
+    } else {
+      const hull = { x: x + fx0 * v.info.len * 0.3 + rx * side * half * 0.5, y, z: z + fz0 * v.info.len * 0.3 + rz * side * half * 0.5, vx: fx0 * mps, vz: fz0 * mps };
+      fx.pebbles(px, py, pz, vx, vz, k, hull, (b) => D.FPAudio.clink(isMe ? null : b));
+      D.FPAudio.gravel(k, at);
+    }
+  }
+
   function unitView(u) {
     let v = units.get(u.id);
     if (v) return v;
@@ -581,7 +684,15 @@
     const c = D.Entities.buildingCenter(b);
     const x = F().toWorldX(c.x);
     const z = F().toWorldZ(c.y);
-    obj.position.set(x, terrain.heightAt(x, z), z);
+    // Rest on the highest ground under the footprint so swells never bury the floor.
+    const hx = (b.tileW * F().TILE) / 2;
+    const hz = (b.tileH * F().TILE) / 2;
+    let top = -Infinity;
+    for (let i = -2; i <= 2; i++) {
+      for (let j = -2; j <= 2; j++) top = Math.max(top, terrain.heightAt(x + (i / 2) * hx * 0.95, z + (j / 2) * hz * 0.95));
+    }
+    obj.position.set(x, b.type === 'concrete' ? top - 0.1 : top - 0.3, z);
+    terrain.clearStones(x, z, hx, hz);
     const parts = D.FPModels.parts(obj);
     v = { obj, parts, info: obj.userData, aim: 0, shadow: true };
     scene.add(obj);
@@ -703,12 +814,17 @@
       v.ring.visible = squadIds.has(u.id) && (st.squad.length <= 12 || dist < 25);
 
       if (!v.info.infantry && speed01 > 0.2 && dist < 120) {
+        const ground = groundKind(u);
         v.dust -= dt;
         if (v.dust <= 0) {
           v.dust = 0.12 + Math.random() * 0.1;
           const d = F().dir(v.hull);
           const back = v.info.len / 2;
-          fx.dust(x - d.x * back, y, z - d.z * back, Math.min(1, speed01) * (isMe ? 0.6 : 1));
+          const k = Math.min(1, speed01) * (isMe ? 0.6 : 1) * (ground === 'sand' ? 1 : 0.35);
+          fx.dust(x - d.x * back, y, z - d.z * back, k);
+        }
+        if (ground !== 'paved' && (isMe || dist < 60) && Math.random() < dt * (isMe ? 2.5 : 1.2) * (0.4 + speed01)) {
+          kickUp(v, ground, x, y, z, dirSign, speed01, (moved / D.config.DT_SEC) * F().TILE, isMe);
         }
       }
       if (!v.info.infantry && u.hp < u.hpMax * 0.35 && dist < 150 && Math.random() < dt * 6) {
@@ -916,12 +1032,14 @@
       els.reload.style.width = '0%';
     } else {
       const ws = u.weapon;
-      const mag = D.config.features.recharge && w.recharge && ws.ammoMax;
+      const mag = w.recharge && ws.ammoMax;
       els.ammo.textContent = mag ? 'Shells ' + Math.floor(ws.ammo) + '/' + ws.ammoMax : w.kind === 'shell' ? 'Cannon' : 'Machine gun';
       const ready = D.Combat.weaponReady(u);
-      els.ready.textContent = ready ? 'READY' : ws.cooldownLeft > 0 ? 'RELOADING' : 'RECHARGING';
+      const charging = mag && ws.ammo < ws.ammoMax;
+      els.ready.textContent = ready ? (charging ? 'READY · CHARGING' : 'READY') : mag && ws.ammo < 1 ? 'RECHARGING' : 'RELOADING';
       els.ready.classList.toggle('ok', ready);
-      els.reload.style.width = (Math.max(0, 1 - ws.cooldownLeft / D.Combat.manualCooldown(w)) * 100).toFixed(1) + '%';
+      const bar = mag ? ws.ammo / ws.ammoMax : 1 - ws.cooldownLeft / D.Combat.manualCooldown(w);
+      els.reload.style.width = (Math.max(0, Math.min(1, bar)) * 100).toFixed(1) + '%';
     }
     const a = st.aim;
     const inRange = !!(w && a && a.entity && D.Combat.inWeaponRange(w, a.dist));
@@ -1019,6 +1137,13 @@
     const ok = D.Pilot.available(game) && game.phase === 'playing';
     els.toggle.classList.toggle('hidden', !ok || st.active);
     els.fly.classList.toggle('hidden', !ok || st.active);
+    const pick = ok && D.FPMood.selectable(game);
+    els.mood.classList.toggle('hidden', !pick || st.active);
+    els.moodIn.classList.toggle('hidden', !pick);
+    if (pick && els.moodMap !== game.map) {
+      els.moodMap = game.map;
+      applyMood();
+    }
     if (!ok && st.armed) D.FP.setArmed(false);
   }
 
@@ -1055,6 +1180,7 @@
     }
     if (st.active) D.FP.exit();
     ensureTerrain();
+    applyMood();
     return null;
   }
 
@@ -1221,7 +1347,7 @@
     }
     sun.target.position.set(Math.round(sx / texel) * texel, 0, Math.round(sz / texel) * texel);
     sun.position.copy(sun.target.position).addScaledVector(sunDir, 250);
-    sunGlow.position.copy(camera.position).addScaledVector(sunDir, 3500);
+    backdrop.follow(camera.position);
 
     if (st.time >= st.spiceAt) {
       terrain.refreshSpice();
@@ -1349,7 +1475,7 @@
       openView('ornithopter');
       els.hud.classList.add('flying');
       els.exit.textContent = 'Land';
-      scene.fog.density = 0.0009;
+      scene.fog.density = fogDensity();
       camera.position.set(st.flight.x, st.flight.y + 6, st.flight.z);
       toast('Ornithopter launched');
       D.FPVoice.say('takeoff', true);
@@ -1372,7 +1498,7 @@
         game.recon = null;
         els.hud.classList.remove('flying');
         els.exit.textContent = 'Exit vehicle';
-        scene.fog.density = 0.0016;
+        scene.fog.density = fogDensity();
         camera.fov = 70;
         camera.updateProjectionMatrix();
       }
@@ -1442,7 +1568,7 @@
           st.cockpit = !st.cockpit;
           st.camPos = null;
         }
-        if (!['Escape', 'Tab', 'KeyM', 'Slash'].includes(e.code)) {
+        if (!['Escape', 'Tab', 'KeyM', 'KeyL', 'Slash'].includes(e.code)) {
           e.preventDefault();
           return true;
         }
@@ -1465,6 +1591,9 @@
           break;
         case 'KeyM':
           if (!e.repeat) toast(D.FPVoice.toggle() ? 'Voice on' : 'Voice off');
+          break;
+        case 'KeyL':
+          if (!e.repeat) cycleMood();
           break;
         case 'KeyX':
           if (!e.repeat) command('hold');
@@ -1599,7 +1728,7 @@
 
     /** Debug handle for inspection and control self-tests. */
     debug() {
-      return { THREE, scene, camera, renderer, composer, ao, sunDir, units, buildings, terrain, craft, state: st };
+      return { THREE, scene, camera, renderer, composer, ao, sunDir, sun, hemi, grade, backdrop, mood: moodName, units, buildings, terrain, craft, state: st };
     },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -46,6 +46,13 @@
     }
   }
 
+  let lastConcrete = -1;
+  function concreteCount(game) {
+    let n = 0;
+    for (const b of game.buildings) if (b.type === 'concrete' && b.buildProgress >= 1) n++;
+    return n;
+  }
+
   function me(game) {
     return D.Game.me(game);
   }
@@ -58,6 +65,7 @@
       mctx = minimap.getContext('2d');
       terrainCanvas = document.createElement('canvas');
       tctx = terrainCanvas.getContext('2d');
+      if (D.TopView) D.TopView.load();
       D.Renderer.resize();
     },
 
@@ -98,6 +106,10 @@
     paintSpiceTile(map, tx, ty) {
       if (!tctx || !map || !terrainCanvas || !terrainCanvas.width) return;
       if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) return;
+      if (D.TopView && D.TopView.ready) {
+        D.TopView.markSpice();
+        return;
+      }
       const t = ts();
       const i = ty * map.width + tx;
       const id = map.tiles[i];
@@ -114,9 +126,12 @@
       if (!game.map) return;
       const map = game.map;
       const t = ts();
-      terrainCanvas.width = map.width * t;
-      terrainCanvas.height = map.height * t;
-      for (let ty = 0; ty < map.height; ty++) {
+      if (terrainCanvas.width !== map.width * t || terrainCanvas.height !== map.height * t) {
+        terrainCanvas.width = map.width * t;
+        terrainCanvas.height = map.height * t;
+      }
+      const textured = D.TopView && D.TopView.paintTerrain(tctx, game);
+      for (let ty = 0; !textured && ty < map.height; ty++) {
         for (let tx = 0; tx < map.width; tx++) {
           const i = ty * map.width + tx;
           const id = map.tiles[i];
@@ -149,6 +164,8 @@
         );
       }
       map.terrainDirty = false;
+      lastConcrete = concreteCount(game);
+      D.Renderer._mmCache = null;
     },
 
     clampCamera(game) {
@@ -162,7 +179,9 @@
 
     draw(game) {
       if (!ctx || !game.map) return;
-      if (game.map.terrainDirty) D.Renderer.rebuildTerrain(game);
+      const map = game.map;
+      if (map.terrainDirty && D.TopView && concreteCount(game) === lastConcrete && D.TopView.deferSpice(map)) map.terrainDirty = false;
+      if (map.terrainDirty || (D.TopView && D.TopView.spiceDue())) D.Renderer.rebuildTerrain(game);
       D.Renderer.clampCamera(game);
 
       ctx.fillStyle = '#000';
@@ -406,13 +425,26 @@
             d[p + 3] = 0;
           }
         }
+        // Soften the mask so fog edges are not square.
+        const al = new Float32Array(w * h);
+        for (let i = 0; i < w * h; i++) al[i] = d[i * 4 + 3];
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            let sum = 0;
+            for (let j = -1; j <= 1; j++) {
+              const yy = Math.max(0, Math.min(h - 1, y + j));
+              for (let i = -1; i <= 1; i++) sum += al[yy * w + Math.max(0, Math.min(w - 1, x + i))];
+            }
+            d[(y * w + x) * 4 + 3] = sum / 9;
+          }
+        }
         fctx.putImageData(img, 0, 0);
         fogCacheOwner = owner;
         game._fogDrawDirty = false;
       }
 
       // Scale mask to world pixels and align with camera
-      ctx.imageSmoothingEnabled = false;
+      ctx.imageSmoothingEnabled = true;
       ctx.drawImage(
         fogCanvas,
         0,
@@ -467,9 +499,10 @@
       const s = D.Renderer.worldToScreen(game, b.tileX, b.tileY);
       const w = b.tileW * t;
       const h = b.tileH * t;
+      if (s.x > viewW + 40 || s.y > viewH + 40 || s.x + w < -40 || s.y + h < -40) return;
       const col = ownerColor(b.owner);
       const alpha = b.buildProgress < 1 ? 0.4 + 0.6 * b.buildProgress : 1;
-      const time = game.tick * D.config.DT_SEC;
+      const time = performance.now() / 1000;
 
       // scaffolding under construction
       if (b.buildProgress < 1) {
@@ -487,8 +520,10 @@
         ownerColor: col,
         alpha,
         time,
-        powered: game.power[b.owner]?.ratio >= 0.5,
+        powered: b.buildProgress >= 1 && game.power[b.owner]?.ratio >= 0.5,
         facing: b._aimFacing || -Math.PI / 2,
+        seed: b.id,
+        damage: b.buildProgress >= 1 ? 1 - b.hp / b.hpMax : 0,
       });
 
       if (b.buildProgress < 1) {
@@ -590,6 +625,7 @@
     drawUnit(game, u) {
       const t = ts();
       const s = D.Renderer.worldToScreen(game, u.x, u.y);
+      if (s.x < -t * 2 || s.y < -t * 2 || s.x > viewW + t * 2 || s.y > viewH + t * 2) return;
       const col = ownerColor(u.owner);
       const def = D.config.units[u.type];
       const size =
@@ -730,36 +766,22 @@
       const sx = mw / map.width;
       const sy = mh / map.height;
 
-      // terrain sample
-      if (!D.Renderer._mmCache || game.map.terrainDirty) {
-        // draw live each frame is fine at 64x64
+      if (!D.Renderer._mmCache) {
+        const c = document.createElement('canvas');
+        c.width = mw;
+        c.height = mh;
+        const g = c.getContext('2d');
+        g.imageSmoothingEnabled = true;
+        g.imageSmoothingQuality = 'high';
+        g.drawImage(terrainCanvas, 0, 0, mw, mh);
+        D.Renderer._mmCache = c;
       }
       mctx.fillStyle = '#000';
       mctx.fillRect(0, 0, mw, mh);
-
-      for (let ty = 0; ty < map.height; ty++) {
-        for (let tx = 0; tx < map.width; tx++) {
-          const i = ty * map.width + tx;
-          if (D.Map.fogVisible(game) && game.fog && !game.fog[me(game)].explored[i]) {
-            mctx.fillStyle = '#000';
-          } else {
-            mctx.fillStyle = terrainColor(map.tiles[i]);
-          }
-          mctx.fillRect(tx * sx, ty * sy, Math.ceil(sx), Math.ceil(sy));
-        }
-      }
-
-      // dim unexplored overlay already black; dim explored not visible
-      if (D.Map.fogVisible(game) && game.fog) {
-        mctx.fillStyle = 'rgba(0,0,0,0.35)';
-        for (let ty = 0; ty < map.height; ty++) {
-          for (let tx = 0; tx < map.width; tx++) {
-            const i = ty * map.width + tx;
-            if (game.fog[me(game)].explored[i] && !game.fog[me(game)].visible[i]) {
-              mctx.fillRect(tx * sx, ty * sy, Math.ceil(sx), Math.ceil(sy));
-            }
-          }
-        }
+      mctx.drawImage(D.Renderer._mmCache, 0, 0);
+      if (D.Map.fogVisible(game) && game.fog && fogCanvas && fogCacheOwner === me(game)) {
+        mctx.imageSmoothingEnabled = true;
+        mctx.drawImage(fogCanvas, 0, 0, mw, mh);
       }
 
       const o = me(game);

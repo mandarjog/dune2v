@@ -39,6 +39,9 @@
       magazine: 8,
       regenSec: 8,
       cooldownScale: 0.4,
+      // Seconds between shells in a burst, and how long recharge waits after a shot.
+      shotInterval: 0.35,
+      regenDelay: 1.2,
       hpScale: 3,
     },
 

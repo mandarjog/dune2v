@@ -1,31 +1,58 @@
 /* global Dune2 */
 /**
- * Procedural geometric sprites for buildings & units.
- * No external assets — drawn with Canvas 2D paths.
- * draw*(ctx, x, y, w, h, opts) — top-left box in pixel space.
+ * Top-down sprites for buildings and units.
+ * Static art is textured and cached; moving parts are drawn each frame.
+ * draw*(ctx, type, x, y, w, h, opts) — top-left box in pixel space.
  */
 (function (global) {
   'use strict';
   const D = (global.Dune2 = global.Dune2 || {});
 
   const iconCache = new Map();
+  const spriteCache = new Map();
+  const TAU = Math.PI * 2;
 
-  function shade(hex, amt) {
-    // amt -1..1
+  function rgb(hex) {
     const n = hex.replace('#', '');
     const full = n.length === 3 ? n.split('').map((c) => c + c).join('') : n;
-    const num = parseInt(full, 16);
-    let r = (num >> 16) & 255;
-    let g = (num >> 8) & 255;
-    let b = num & 255;
-    r = Math.max(0, Math.min(255, r + Math.round(255 * amt)));
-    g = Math.max(0, Math.min(255, g + Math.round(255 * amt)));
-    b = Math.max(0, Math.min(255, b + Math.round(255 * amt)));
-    return `rgb(${r},${g},${b})`;
+    const v = parseInt(full, 16);
+    return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+  }
+  function css(c, a) {
+    const r = Math.round(Math.max(0, Math.min(255, c[0])));
+    const g = Math.round(Math.max(0, Math.min(255, c[1])));
+    const b = Math.round(Math.max(0, Math.min(255, c[2])));
+    return a == null ? `rgb(${r},${g},${b})` : `rgba(${r},${g},${b},${a})`;
+  }
+  function mix(a, b, t) {
+    const A = typeof a === 'string' ? rgb(a) : a;
+    const B = typeof b === 'string' ? rgb(b) : b;
+    return [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, A[2] + (B[2] - A[2]) * t];
+  }
+  function shade(c, amt) {
+    const C = typeof c === 'string' ? rgb(c) : c;
+    return amt >= 0 ? mix(C, [255, 255, 255], amt) : mix(C, [0, 0, 0], -amt);
+  }
+
+  function palette(col) {
+    const base = rgb(col);
+    return {
+      house: base,
+      hull: mix(base, [120, 108, 90], 0.42),
+      hull2: shade(mix(base, [90, 82, 70], 0.5), -0.15),
+      trim: shade(base, 0.08),
+      concrete: [150, 136, 114],
+      concrete2: [118, 106, 90],
+      steel: [112, 108, 100],
+      dark: [44, 40, 36],
+      spice: [196, 104, 36],
+      hazard: [206, 160, 52],
+      canvas: [132, 116, 86],
+    };
   }
 
   function roundRect(ctx, x, y, w, h, r) {
-    const rr = Math.min(r, w / 2, h / 2);
+    const rr = Math.max(0, Math.min(r, w / 2, h / 2));
     ctx.beginPath();
     ctx.moveTo(x + rr, y);
     ctx.arcTo(x + w, y, x + w, y + h, rr);
@@ -34,762 +61,887 @@
     ctx.arcTo(x, y, x + w, y, rr);
     ctx.closePath();
   }
+  function circle(ctx, x, y, r) {
+    ctx.beginPath();
+    ctx.arc(x, y, Math.max(0.1, r), 0, TAU);
+  }
+  function poly(ctx, pts) {
+    ctx.beginPath();
+    pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+    ctx.closePath();
+  }
 
-  function basePad(ctx, x, y, w, h, col, opts) {
-    const pad = opts.pad != null ? opts.pad : 0.06;
-    const px = w * pad;
-    const py = h * pad;
-    // foundation slab
-    ctx.fillStyle = 'rgba(30,28,24,0.85)';
+  /** Overlays a grayscale texture on the current path. */
+  function texture(ctx, name, x, y, w, h, strength) {
+    const T = D.TopView && D.TopView.tile(name);
+    if (!T) return;
+    ctx.save();
+    ctx.clip();
+    ctx.globalCompositeOperation = 'overlay';
+    ctx.globalAlpha = strength == null ? 0.8 : strength;
+    ctx.fillStyle = D.TopView.pattern(ctx, T, Math.floor(x * 7) % 64, Math.floor(y * 13) % 64);
     ctx.fillRect(x, y, w, h);
-    // main body
-    const bx = x + px;
-    const by = y + py;
-    const bw = w - px * 2;
-    const bh = h - py * 2;
-    const grad = ctx.createLinearGradient(bx, by, bx, by + bh);
-    grad.addColorStop(0, shade(col, 0.18));
-    grad.addColorStop(0.5, col);
-    grad.addColorStop(1, shade(col, -0.28));
-    ctx.fillStyle = grad;
-    roundRect(ctx, bx, by, bw, bh, Math.min(bw, bh) * 0.08);
+    ctx.restore();
+  }
+
+  /** A raised, textured block with a drop shadow and lit top edge. */
+  function block(ctx, x, y, w, h, c, tex, o) {
+    o = o || {};
+    const r = o.r != null ? o.r : Math.min(w, h) * 0.08;
+    const lift = o.lift != null ? o.lift : Math.max(1.5, Math.min(w, h) * 0.12);
+    if (lift > 0) {
+      ctx.fillStyle = 'rgba(20,12,4,0.4)';
+      roundRect(ctx, x + lift, y + lift, w, h, r);
+      ctx.fill();
+    }
+    const g = ctx.createLinearGradient(x, y, x + w, y + h);
+    g.addColorStop(0, css(shade(c, 0.18)));
+    g.addColorStop(1, css(shade(c, -0.22)));
+    ctx.fillStyle = g;
+    roundRect(ctx, x, y, w, h, r);
     ctx.fill();
-    ctx.strokeStyle = shade(col, -0.45);
-    ctx.lineWidth = Math.max(1, Math.min(w, h) * 0.04);
+    texture(ctx, tex || 'dPanel', x, y, w, h, o.strength);
+    roundRect(ctx, x, y, w, h, r);
+    ctx.strokeStyle = css(shade(c, -0.6), 0.9);
+    ctx.lineWidth = 1;
     ctx.stroke();
-    // top highlight edge
-    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    ctx.strokeStyle = 'rgba(255,240,215,0.28)';
+    ctx.beginPath();
+    ctx.moveTo(x + r, y + 1);
+    ctx.lineTo(x + w - r, y + 1);
+    ctx.moveTo(x + 1, y + r);
+    ctx.lineTo(x + 1, y + h - r);
+    ctx.stroke();
+  }
+
+  /** A domed cylinder seen from above. */
+  function dome(ctx, x, y, r, c, tex, lift) {
+    const l = lift != null ? lift : r * 0.3;
+    ctx.fillStyle = 'rgba(20,12,4,0.4)';
+    circle(ctx, x + l, y + l, r);
+    ctx.fill();
+    const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.35, r * 0.05, x, y, r);
+    g.addColorStop(0, css(shade(c, 0.35)));
+    g.addColorStop(0.6, css(c));
+    g.addColorStop(1, css(shade(c, -0.45)));
+    ctx.fillStyle = g;
+    circle(ctx, x, y, r);
+    ctx.fill();
+    texture(ctx, tex || 'dArmor', x - r, y - r, r * 2, r * 2, 0.6);
+    circle(ctx, x, y, r);
+    ctx.strokeStyle = css(shade(c, -0.65), 0.9);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  function pad(ctx, w, h, P) {
+    const m = Math.max(1, Math.min(w, h) * 0.03);
+    ctx.fillStyle = 'rgba(20,12,4,0.35)';
+    roundRect(ctx, m + 1.5, m + 1.5, w - m * 2, h - m * 2, 3);
+    ctx.fill();
+    ctx.fillStyle = css(P.concrete2);
+    roundRect(ctx, m, m, w - m * 2, h - m * 2, 3);
+    ctx.fill();
+    texture(ctx, 'dConcrete', m, m, w - m * 2, h - m * 2, 0.9);
+    ctx.strokeStyle = 'rgba(30,24,18,0.25)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(bx + 2, by + 2);
-    ctx.lineTo(bx + bw - 2, by + 2);
+    for (let x = 16; x < w - 4; x += 16) {
+      ctx.moveTo(x + 0.5, m);
+      ctx.lineTo(x + 0.5, h - m);
+    }
+    for (let y = 16; y < h - 4; y += 16) {
+      ctx.moveTo(m, y + 0.5);
+      ctx.lineTo(w - m, y + 0.5);
+    }
     ctx.stroke();
-    return { bx, by, bw, bh, m: Math.min(bw, bh) };
+    roundRect(ctx, m, m, w - m * 2, h - m * 2, 3);
+    ctx.strokeStyle = 'rgba(30,24,18,0.7)';
+    ctx.stroke();
   }
 
-  function accent(ctx, col) {
-    return shade(col, 0.35);
-  }
-
-  function metal(ctx, x, y, w, h) {
-    const g = ctx.createLinearGradient(x, y, x + w, y + h);
-    g.addColorStop(0, '#9a9a9a');
-    g.addColorStop(0.5, '#6a6a6a');
-    g.addColorStop(1, '#3a3a3a');
-    ctx.fillStyle = g;
+  function stripe(ctx, x, y, w, h, P) {
+    ctx.fillStyle = css(P.trim);
     ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = '#222';
-    ctx.strokeRect(x, y, w, h);
+    ctx.fillStyle = 'rgba(255,255,255,0.2)';
+    ctx.fillRect(x, y, w, Math.max(0.6, h * 0.3));
   }
 
-  function sandTone() {
-    return '#c2a05a';
-  }
-
-  // ─── Buildings ───────────────────────────────────────────
-
-  function drawConcrete(ctx, x, y, w, h) {
-    ctx.fillStyle = '#7a7a7a';
-    ctx.fillRect(x + 1, y + 1, w - 2, h - 2);
-    ctx.strokeStyle = '#555';
-    ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
-    // tile seams
-    ctx.strokeStyle = 'rgba(0,0,0,0.25)';
-    ctx.beginPath();
-    ctx.moveTo(x + w / 2, y + 2);
-    ctx.lineTo(x + w / 2, y + h - 2);
-    ctx.moveTo(x + 2, y + h / 2);
-    ctx.lineTo(x + w - 2, y + h / 2);
-    ctx.stroke();
-  }
-
-  function drawConstructionYard(ctx, x, y, w, h, col) {
-    const b = basePad(ctx, x, y, w, h, col, {});
-    // crane arm
-    ctx.strokeStyle = '#ddd';
-    ctx.lineWidth = Math.max(2, b.m * 0.08);
-    ctx.beginPath();
-    ctx.moveTo(b.bx + b.bw * 0.2, b.by + b.bh * 0.75);
-    ctx.lineTo(b.bx + b.bw * 0.2, b.by + b.bh * 0.15);
-    ctx.lineTo(b.bx + b.bw * 0.75, b.by + b.bh * 0.2);
-    ctx.stroke();
-    // hook
-    ctx.beginPath();
-    ctx.moveTo(b.bx + b.bw * 0.75, b.by + b.bh * 0.2);
-    ctx.lineTo(b.bx + b.bw * 0.75, b.by + b.bh * 0.45);
-    ctx.stroke();
-    ctx.fillStyle = '#f0c040';
-    ctx.fillRect(b.bx + b.bw * 0.7, b.by + b.bh * 0.45, b.bw * 0.1, b.bh * 0.12);
-    // cabin
-    metal(ctx, b.bx + b.bw * 0.35, b.by + b.bh * 0.5, b.bw * 0.35, b.bh * 0.35);
-    ctx.fillStyle = accent(ctx, col);
-    ctx.fillRect(b.bx + b.bw * 0.4, b.by + b.bh * 0.55, b.bw * 0.12, b.bh * 0.1);
-  }
-
-  function drawWindtrap(ctx, x, y, w, h, col, opts) {
-    const b = basePad(ctx, x, y, w, h, col, {});
-    const cx = b.bx + b.bw * 0.5;
-    const cy = b.by + b.bh * 0.48;
-    const r = b.m * 0.32;
-    // tower
-    metal(ctx, cx - b.bw * 0.08, b.by + b.bh * 0.55, b.bw * 0.16, b.bh * 0.35);
-    // rotor hub
-    ctx.fillStyle = '#eee';
-    ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.22, 0, Math.PI * 2);
-    ctx.fill();
-    // blades (animate with time if provided)
-    const ang = opts.time != null ? opts.time * 2.5 : 0;
+  function hazard(ctx, x, y, w, h) {
     ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(ang);
-    ctx.fillStyle = 'rgba(230,230,240,0.92)';
-    for (let i = 0; i < 3; i++) {
-      ctx.rotate((Math.PI * 2) / 3);
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(r * 0.15, -r * 0.15);
-      ctx.lineTo(0, -r);
-      ctx.lineTo(-r * 0.15, -r * 0.15);
-      ctx.closePath();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    ctx.fillStyle = '#c9a034';
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = '#2a2620';
+    for (let i = -h; i < w; i += 5) {
+      poly(ctx, [[x + i, y + h], [x + i + h, y], [x + i + h + 2.5, y], [x + i + 2.5, y + h]]);
       ctx.fill();
     }
     ctx.restore();
-    // glow ring when powered
-    if (opts.powered !== false) {
-      ctx.strokeStyle = 'rgba(120,200,255,0.55)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * 1.05, 0, Math.PI * 2);
-      ctx.stroke();
-    }
   }
 
-  function drawRefinery(ctx, x, y, w, h, col) {
-    const b = basePad(ctx, x, y, w, h, col, {});
-    // spice tanks
-    for (let i = 0; i < 2; i++) {
-      const tx = b.bx + b.bw * (0.12 + i * 0.28);
-      const ty = b.by + b.bh * 0.2;
-      const tw = b.bw * 0.22;
-      const th = b.bh * 0.55;
-      const g = ctx.createLinearGradient(tx, ty, tx + tw, ty);
-      g.addColorStop(0, '#e09020');
-      g.addColorStop(0.5, '#c06000');
-      g.addColorStop(1, '#8a4000');
-      ctx.fillStyle = g;
-      roundRect(ctx, tx, ty, tw, th, tw * 0.2);
+  function vent(ctx, x, y, s, P) {
+    block(ctx, x - s / 2, y - s / 2, s, s, P.steel, 'dClad', { lift: 1.5, r: 1 });
+    ctx.fillStyle = css(P.dark);
+    circle(ctx, x, y, s * 0.34);
+    ctx.fill();
+  }
+
+  function pipe(ctx, x0, y0, x1, y1, wd, c) {
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(20,12,4,0.35)';
+    ctx.lineWidth = wd;
+    ctx.beginPath();
+    ctx.moveTo(x0 + 1.2, y0 + 1.2);
+    ctx.lineTo(x1 + 1.2, y1 + 1.2);
+    ctx.stroke();
+    ctx.strokeStyle = css(c);
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+    ctx.lineWidth = Math.max(0.5, wd * 0.3);
+    ctx.beginPath();
+    ctx.moveTo(x0 - wd * 0.2, y0 - wd * 0.2);
+    ctx.lineTo(x1 - wd * 0.2, y1 - wd * 0.2);
+    ctx.stroke();
+    ctx.lineCap = 'butt';
+  }
+
+  function roof(ctx, x, y, w, h, P, tex) {
+    block(ctx, x, y, w, h, P.concrete, 'dPanel', { lift: Math.max(2, Math.min(w, h) * 0.14) });
+    const i = Math.max(2, Math.min(w, h) * 0.1);
+    block(ctx, x + i, y + i, w - i * 2, h - i * 2, P.hull, tex || 'dClad', { lift: 0, r: 2 });
+    stripe(ctx, x + i, y + i, w - i * 2, Math.max(1.5, h * 0.07), P);
+  }
+
+  function stack(ctx, x, y, r, P) {
+    dome(ctx, x, y, r, P.steel, 'dClad', r * 0.8);
+    ctx.fillStyle = '#15120f';
+    circle(ctx, x, y, r * 0.6);
+    ctx.fill();
+  }
+
+  function crates(ctx, x, y, s, P) {
+    block(ctx, x, y, s, s, P.canvas, 'dClad', { lift: 1, r: 0.5 });
+    block(ctx, x + s + 1, y + 1, s * 0.8, s * 0.8, shade(P.canvas, -0.15), 'dClad', { lift: 1, r: 0.5 });
+  }
+
+  // ─── Animated parts ──────────────────────────────────────
+
+  function fan(ctx, x, y, r, t, blades) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(t);
+    ctx.fillStyle = '#b8b2a6';
+    for (let i = 0; i < (blades || 4); i++) {
+      ctx.rotate(TAU / (blades || 4));
+      poly(ctx, [[0, 0], [r, -r * 0.25], [r * 0.9, r * 0.2]]);
       ctx.fill();
-      ctx.strokeStyle = '#4a2000';
-      ctx.stroke();
-      // band
-      ctx.fillStyle = 'rgba(0,0,0,0.25)';
-      ctx.fillRect(tx, ty + th * 0.4, tw, th * 0.12);
     }
-    // dock bay
-    metal(ctx, b.bx + b.bw * 0.62, b.by + b.bh * 0.35, b.bw * 0.3, b.bh * 0.5);
-    ctx.fillStyle = '#222';
-    ctx.fillRect(b.bx + b.bw * 0.68, b.by + b.bh * 0.55, b.bw * 0.18, b.bh * 0.28);
-    // chimney
-    ctx.fillStyle = '#444';
-    ctx.fillRect(b.bx + b.bw * 0.72, b.by + b.bh * 0.1, b.bw * 0.08, b.bh * 0.28);
-  }
-
-  function drawSilo(ctx, x, y, w, h, col) {
-    const b = basePad(ctx, x, y, w, h, col, {});
-    const cx = b.bx + b.bw * 0.5;
-    const top = b.by + b.bh * 0.12;
-    const bot = b.by + b.bh * 0.88;
-    const rad = b.bw * 0.32;
-    // cylinder
-    const g = ctx.createLinearGradient(cx - rad, 0, cx + rad, 0);
-    g.addColorStop(0, '#d4881a');
-    g.addColorStop(0.45, '#f0b040');
-    g.addColorStop(1, '#8a5010');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.moveTo(cx - rad, top + rad * 0.4);
-    ctx.lineTo(cx - rad, bot - rad * 0.2);
-    ctx.quadraticCurveTo(cx - rad, bot, cx, bot);
-    ctx.quadraticCurveTo(cx + rad, bot, cx + rad, bot - rad * 0.2);
-    ctx.lineTo(cx + rad, top + rad * 0.4);
-    ctx.ellipse(cx, top + rad * 0.4, rad, rad * 0.35, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#3a3632';
+    circle(ctx, 0, 0, r * 0.22);
     ctx.fill();
-    ctx.fillStyle = shade('#e0a030', 0.2);
-    ctx.beginPath();
-    ctx.ellipse(cx, top + rad * 0.4, rad, rad * 0.35, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // house stripe
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(cx - rad * 0.7, (top + bot) / 2);
-    ctx.lineTo(cx + rad * 0.7, (top + bot) / 2);
-    ctx.stroke();
-  }
-
-  function drawBarracks(ctx, x, y, w, h, col) {
-    const b = basePad(ctx, x, y, w, h, col, {});
-    // pitched roof
-    ctx.fillStyle = shade(col, -0.35);
-    ctx.beginPath();
-    ctx.moveTo(b.bx + b.bw * 0.08, b.by + b.bh * 0.42);
-    ctx.lineTo(b.bx + b.bw * 0.5, b.by + b.bh * 0.12);
-    ctx.lineTo(b.bx + b.bw * 0.92, b.by + b.bh * 0.42);
-    ctx.closePath();
-    ctx.fill();
-    // body
-    ctx.fillStyle = shade(col, -0.1);
-    ctx.fillRect(b.bx + b.bw * 0.12, b.by + b.bh * 0.42, b.bw * 0.76, b.bh * 0.45);
-    // door
-    ctx.fillStyle = '#2a2018';
-    ctx.fillRect(b.bx + b.bw * 0.4, b.by + b.bh * 0.55, b.bw * 0.2, b.bh * 0.32);
-    // windows
-    ctx.fillStyle = '#f0e080';
-    ctx.fillRect(b.bx + b.bw * 0.2, b.by + b.bh * 0.55, b.bw * 0.12, b.bh * 0.12);
-    ctx.fillRect(b.bx + b.bw * 0.68, b.by + b.bh * 0.55, b.bw * 0.12, b.bh * 0.12);
-    // flag
-    ctx.strokeStyle = '#ccc';
-    ctx.beginPath();
-    ctx.moveTo(b.bx + b.bw * 0.5, b.by + b.bh * 0.12);
-    ctx.lineTo(b.bx + b.bw * 0.5, b.by + b.bh * 0.02);
-    ctx.stroke();
-    ctx.fillStyle = col;
-    ctx.fillRect(b.bx + b.bw * 0.5, b.by + b.bh * 0.02, b.bw * 0.18, b.bh * 0.08);
-  }
-
-  function drawLightFactory(ctx, x, y, w, h, col) {
-    const b = basePad(ctx, x, y, w, h, col, {});
-    metal(ctx, b.bx + b.bw * 0.1, b.by + b.bh * 0.2, b.bw * 0.8, b.bh * 0.55);
-    // garage door
-    ctx.fillStyle = '#1a1a1a';
-    ctx.fillRect(b.bx + b.bw * 0.22, b.by + b.bh * 0.4, b.bw * 0.56, b.bh * 0.32);
-    ctx.strokeStyle = '#555';
-    for (let i = 1; i < 4; i++) {
-      const yy = b.by + b.bh * 0.4 + (b.bh * 0.32 * i) / 4;
-      ctx.beginPath();
-      ctx.moveTo(b.bx + b.bw * 0.22, yy);
-      ctx.lineTo(b.bx + b.bw * 0.78, yy);
-      ctx.stroke();
-    }
-    // sign: light vehicle
-    ctx.fillStyle = accent(ctx, col);
-    ctx.beginPath();
-    ctx.moveTo(b.bx + b.bw * 0.35, b.by + b.bh * 0.28);
-    ctx.lineTo(b.bx + b.bw * 0.65, b.by + b.bh * 0.28);
-    ctx.lineTo(b.bx + b.bw * 0.58, b.by + b.bh * 0.36);
-    ctx.lineTo(b.bx + b.bw * 0.42, b.by + b.bh * 0.36);
-    ctx.closePath();
-    ctx.fill();
-    // smokestack
-    ctx.fillStyle = '#333';
-    ctx.fillRect(b.bx + b.bw * 0.78, b.by + b.bh * 0.08, b.bw * 0.1, b.bh * 0.2);
-  }
-
-  function drawHeavyFactory(ctx, x, y, w, h, col) {
-    const b = basePad(ctx, x, y, w, h, col, {});
-    metal(ctx, b.bx + b.bw * 0.06, b.by + b.bh * 0.18, b.bw * 0.88, b.bh * 0.6);
-    // big bay
-    ctx.fillStyle = '#111';
-    ctx.fillRect(b.bx + b.bw * 0.15, b.by + b.bh * 0.38, b.bw * 0.7, b.bh * 0.35);
-    // tank silhouette inside
-    ctx.fillStyle = shade(col, 0.1);
-    ctx.beginPath();
-    ctx.moveTo(b.bx + b.bw * 0.28, b.by + b.bh * 0.58);
-    ctx.lineTo(b.bx + b.bw * 0.35, b.by + b.bh * 0.48);
-    ctx.lineTo(b.bx + b.bw * 0.65, b.by + b.bh * 0.48);
-    ctx.lineTo(b.bx + b.bw * 0.72, b.by + b.bh * 0.58);
-    ctx.closePath();
-    ctx.fill();
-    // dual stacks
-    ctx.fillStyle = '#2a2a2a';
-    ctx.fillRect(b.bx + b.bw * 0.2, b.by + b.bh * 0.05, b.bw * 0.1, b.bh * 0.2);
-    ctx.fillRect(b.bx + b.bw * 0.35, b.by + b.bh * 0.08, b.bw * 0.1, b.bh * 0.17);
-    // hazard stripe
-    ctx.fillStyle = '#e0c040';
-    ctx.fillRect(b.bx + b.bw * 0.15, b.by + b.bh * 0.72, b.bw * 0.7, b.bh * 0.06);
-    ctx.fillStyle = '#222';
-    for (let i = 0; i < 6; i++) {
-      ctx.fillRect(
-        b.bx + b.bw * 0.15 + i * b.bw * 0.12,
-        b.by + b.bh * 0.72,
-        b.bw * 0.06,
-        b.bh * 0.06
-      );
-    }
-  }
-
-  function drawRepairYard(ctx, x, y, w, h, col) {
-    const b = basePad(ctx, x, y, w, h, col, {});
-    metal(ctx, b.bx + b.bw * 0.06, b.by + b.bh * 0.22, b.bw * 0.88, b.bh * 0.62);
-    // service bays
-    ctx.fillStyle = '#151515';
-    ctx.fillRect(b.bx + b.bw * 0.1, b.by + b.bh * 0.4, b.bw * 0.36, b.bh * 0.38);
-    ctx.fillRect(b.bx + b.bw * 0.54, b.by + b.bh * 0.4, b.bw * 0.36, b.bh * 0.38);
-    // lift arms
-    ctx.fillStyle = '#e0c040';
-    ctx.fillRect(b.bx + b.bw * 0.12, b.by + b.bh * 0.52, b.bw * 0.32, b.bh * 0.06);
-    ctx.fillRect(b.bx + b.bw * 0.56, b.by + b.bh * 0.52, b.bw * 0.32, b.bh * 0.06);
-    // plus / wrench mark
-    ctx.fillStyle = shade(col, 0.35);
-    const cx = b.bx + b.bw * 0.5;
-    const cy = b.by + b.bh * 0.22;
-    const arm = b.m * 0.12;
-    ctx.fillRect(cx - arm * 0.28, cy - arm, arm * 0.56, arm * 2);
-    ctx.fillRect(cx - arm, cy - arm * 0.28, arm * 2, arm * 0.56);
-    // roof bar
-    ctx.fillStyle = '#2a2a2a';
-    ctx.fillRect(b.bx + b.bw * 0.08, b.by + b.bh * 0.06, b.bw * 0.84, b.bh * 0.1);
-  }
-
-  function drawGunTurret(ctx, x, y, w, h, col, opts) {
-    const b = basePad(ctx, x, y, w, h, col, { pad: 0.08 });
-    const cx = b.bx + b.bw / 2;
-    const cy = b.by + b.bh / 2;
-    const r = b.m * 0.38;
-    // base ring
-    ctx.fillStyle = shade(col, -0.2);
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#111';
-    ctx.stroke();
-    // dome
-    const g = ctx.createRadialGradient(cx - r * 0.2, cy - r * 0.2, r * 0.1, cx, cy, r * 0.75);
-    g.addColorStop(0, shade(col, 0.25));
-    g.addColorStop(1, shade(col, -0.35));
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.72, 0, Math.PI * 2);
-    ctx.fill();
-    // barrel
-    const ang = opts.facing != null ? opts.facing : -Math.PI / 2;
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(ang);
-    metal(ctx, r * 0.3, -r * 0.12, r * 0.95, r * 0.24);
-    ctx.fillStyle = '#222';
-    ctx.fillRect(r * 1.1, -r * 0.08, r * 0.2, r * 0.16);
     ctx.restore();
   }
 
-  /** Atreides LRT — taller mast + extended barrel. */
-  function drawLongRangeTower(ctx, x, y, w, h, col, opts) {
-    const b = basePad(ctx, x, y, w, h, col, { pad: 0.06 });
-    const cx = b.bx + b.bw / 2;
-    const cy = b.by + b.bh / 2;
-    const r = b.m * 0.32;
-    // pedestal
-    ctx.fillStyle = shade(col, -0.25);
-    ctx.fillRect(cx - r * 0.55, cy - r * 0.1, r * 1.1, r * 1.05);
-    ctx.strokeStyle = '#111';
-    ctx.strokeRect(cx - r * 0.55, cy - r * 0.1, r * 1.1, r * 1.05);
-    // upper ring
-    ctx.fillStyle = shade(col, -0.1);
-    ctx.beginPath();
-    ctx.arc(cx, cy - r * 0.15, r * 0.85, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#111';
-    ctx.stroke();
-    const ang = opts.facing != null ? opts.facing : -Math.PI / 2;
-    ctx.save();
-    ctx.translate(cx, cy - r * 0.15);
-    ctx.rotate(ang);
-    // long thin barrel
-    metal(ctx, r * 0.2, -r * 0.1, r * 1.65, r * 0.2);
-    ctx.fillStyle = '#1a1a1a';
-    ctx.fillRect(r * 1.7, -r * 0.07, r * 0.28, r * 0.14);
-    // muzzle ring
-    ctx.fillStyle = shade(col, 0.15);
-    ctx.fillRect(r * 1.95, -r * 0.1, r * 0.08, r * 0.2);
-    ctx.restore();
-    drawSpecialFlag(ctx, x, y, w, h, col);
-  }
-
-  function drawWall(ctx, x, y, w, h, col) {
-    const g = ctx.createLinearGradient(x, y, x, y + h);
-    g.addColorStop(0, shade(col, 0.15));
-    g.addColorStop(1, shade(col, -0.35));
-    ctx.fillStyle = g;
-    ctx.fillRect(x + w * 0.08, y + h * 0.08, w * 0.84, h * 0.84);
-    ctx.strokeStyle = '#111';
-    ctx.strokeRect(x + w * 0.08, y + h * 0.08, w * 0.84, h * 0.84);
-    // battlements
-    const n = 3;
-    const bw = (w * 0.84) / n;
-    ctx.fillStyle = shade(col, -0.1);
-    for (let i = 0; i < n; i++) {
-      if (i % 2 === 0) {
-        ctx.fillRect(
-          x + w * 0.08 + i * bw + 1,
-          y + h * 0.02,
-          bw - 2,
-          h * 0.14
-        );
-      }
+  function smoke(ctx, x, y, r, t, seed, tint) {
+    for (let i = 0; i < 4; i++) {
+      const k = (t * 0.35 + i / 4 + seed) % 1;
+      const px = x + k * r * 5 + Math.sin(k * 5 + seed * 9) * r * 0.6;
+      const py = y - k * r * 3;
+      const a = (1 - k) * 0.35 * Math.min(1, k * 6);
+      ctx.fillStyle = `rgba(${tint || '70,64,58'},${a.toFixed(3)})`;
+      circle(ctx, px, py, r * (0.7 + k * 1.8));
+      ctx.fill();
     }
   }
 
-  function drawRadar(ctx, x, y, w, h, col, opts) {
-    const b = basePad(ctx, x, y, w, h, col, {});
-    const cx = b.bx + b.bw * 0.5;
-    const cy = b.by + b.bh * 0.42;
-    const r = b.m * 0.28;
-    // dish base
-    metal(ctx, cx - b.bw * 0.06, cy, b.bw * 0.12, b.bh * 0.45);
-    // dish
-    ctx.save();
-    ctx.translate(cx, cy);
-    const spin = opts.time != null ? opts.time * 1.2 : 0;
-    ctx.rotate(Math.sin(spin) * 0.4);
-    ctx.fillStyle = '#d0d8e0';
-    ctx.beginPath();
-    ctx.ellipse(0, 0, r * 1.3, r * 0.55, -0.4, 0, Math.PI * 2);
+  function beacon(ctx, x, y, r, t, col) {
+    const on = 0.35 + 0.65 * Math.max(0, Math.sin(t));
+    const c = typeof col === 'string' ? rgb(col) : col;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r * 3);
+    g.addColorStop(0, css(c, 0.55 * on));
+    g.addColorStop(1, css(c, 0));
+    ctx.fillStyle = g;
+    circle(ctx, x, y, r * 3);
     ctx.fill();
-    ctx.strokeStyle = '#445';
-    ctx.stroke();
-    // sweep glow
-    ctx.fillStyle = 'rgba(100,220,140,0.35)';
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.arc(0, 0, r * 1.1, spin, spin + 0.8);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-    // screen blip box
-    ctx.fillStyle = '#0a2010';
-    ctx.fillRect(b.bx + b.bw * 0.15, b.by + b.bh * 0.72, b.bw * 0.7, b.bh * 0.16);
-    ctx.fillStyle = '#3f8';
-    ctx.beginPath();
-    ctx.arc(
-      b.bx + b.bw * (0.3 + 0.4 * (0.5 + 0.5 * Math.sin((opts.time || 0) * 3))),
-      b.by + b.bh * 0.8,
-      2,
-      0,
-      Math.PI * 2
-    );
+    ctx.fillStyle = css(shade(c, 0.4 * on));
+    circle(ctx, x, y, r);
     ctx.fill();
   }
 
-  /**
-   * House special marker — small pennant so specials are obvious on the map.
-   * Drawn at top-right of the entity box (world / icon).
-   */
-  function drawSpecialFlag(ctx, x, y, w, h, col) {
+  function flag(ctx, x, y, s, t, c) {
+    ctx.fillStyle = 'rgba(20,12,4,0.35)';
+    circle(ctx, x + 1.5, y + 1.5, s * 0.12);
+    ctx.fill();
+    ctx.fillStyle = css(c);
+    ctx.beginPath();
+    ctx.moveTo(x, y - s * 0.25);
+    for (let i = 1; i <= 4; i++) ctx.lineTo(x + (s * i) / 4, y - s * 0.25 + Math.sin(t * 6 - i) * s * 0.08 * i * 0.5);
+    for (let i = 4; i >= 0; i--) ctx.lineTo(x + (s * i) / 4, y + s * 0.25 + Math.sin(t * 6 - i) * s * 0.08 * i * 0.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+    ctx.fillStyle = '#ddd';
+    circle(ctx, x, y, Math.max(1, s * 0.1));
+    ctx.fill();
+  }
+
+  function sparks(ctx, x, y, s, t) {
+    const burst = Math.floor(t * 3);
+    if (burst % 3 === 2) return;
+    ctx.fillStyle = 'rgba(255,220,140,0.9)';
+    for (let i = 0; i < 4; i++) {
+      const a = burst * 1.7 + i * 1.6;
+      const k = (t * 3) % 1;
+      ctx.fillRect(x + Math.cos(a) * s * k, y + Math.sin(a) * s * k, 1.2, 1.2);
+    }
+    ctx.fillStyle = 'rgba(200,230,255,0.8)';
+    circle(ctx, x, y, 1.2);
+    ctx.fill();
+  }
+
+  function specialFlag(ctx, w, h, c, t) {
     const s = Math.min(w, h);
-    const fx = x + w * 0.72;
-    const fy = y + h * 0.08;
-    const poleH = s * 0.42;
-    // pole
+    const fx = w * 0.74;
+    const fy = h * 0.1;
     ctx.strokeStyle = '#1a1a1a';
     ctx.lineWidth = Math.max(1.2, s * 0.05);
     ctx.beginPath();
-    ctx.moveTo(fx, fy + poleH);
+    ctx.moveTo(fx, fy + s * 0.4);
     ctx.lineTo(fx, fy);
     ctx.stroke();
-    // pennant
-    ctx.fillStyle = shade(col, 0.15);
-    ctx.beginPath();
-    ctx.moveTo(fx, fy);
-    ctx.lineTo(fx + s * 0.32, fy + s * 0.1);
-    ctx.lineTo(fx, fy + s * 0.2);
-    ctx.closePath();
+    const wv = Math.sin((t || 0) * 5) * s * 0.04;
+    ctx.fillStyle = css(shade(c, 0.2));
+    poly(ctx, [[fx, fy], [fx + s * 0.3, fy + s * 0.1 + wv], [fx, fy + s * 0.2]]);
     ctx.fill();
     ctx.strokeStyle = '#111';
     ctx.lineWidth = 1;
     ctx.stroke();
-    // gold tip
     ctx.fillStyle = '#e8c547';
-    ctx.beginPath();
-    ctx.arc(fx, fy, Math.max(1.5, s * 0.045), 0, Math.PI * 2);
+    circle(ctx, fx, fy, Math.max(1.5, s * 0.045));
     ctx.fill();
   }
+
+  // ─── Buildings ───────────────────────────────────────────
+  // Each entry has a static `art` and an optional `anim`.
+
+  const B = {};
+
+  B.concrete = {
+    art(ctx, w, h) {
+      const T = D.TopView && D.TopView.tile('concrete');
+      ctx.fillStyle = T ? D.TopView.pattern(ctx, T) : '#8a8070';
+      ctx.fillRect(0.5, 0.5, w - 1, h - 1);
+      ctx.strokeStyle = 'rgba(40,32,24,0.55)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
+      ctx.strokeStyle = 'rgba(40,32,24,0.25)';
+      ctx.beginPath();
+      ctx.moveTo(w / 2, 1);
+      ctx.lineTo(w / 2, h - 1);
+      ctx.moveTo(1, h / 2);
+      ctx.lineTo(w - 1, h / 2);
+      ctx.stroke();
+    },
+  };
+
+  B.constructionYard = {
+    art(ctx, w, h, P) {
+      pad(ctx, w, h, P);
+      roof(ctx, w * 0.1, h * 0.42, w * 0.78, h * 0.46, P);
+      block(ctx, w * 0.1, h * 0.1, w * 0.3, h * 0.28, P.concrete, 'dPanel', { lift: 4 });
+      block(ctx, w * 0.15, h * 0.15, w * 0.2, h * 0.18, P.hull2, 'dArmor', { lift: 0 });
+      stripe(ctx, w * 0.15, h * 0.15, w * 0.2, 2, P);
+      crates(ctx, w * 0.5, h * 0.14, w * 0.1, P);
+      vent(ctx, w * 0.7, h * 0.68, w * 0.14, P);
+      pipe(ctx, w * 0.2, h * 0.78, w * 0.55, h * 0.78, 2, P.steel);
+      block(ctx, w * 0.76, h * 0.12, w * 0.14, h * 0.14, P.concrete2, 'dConcrete', { lift: 2 });
+    },
+    anim(ctx, w, h, P, t, on) {
+      const cx = w * 0.83;
+      const cy = h * 0.19;
+      const a = Math.PI * 0.85 + (on ? Math.sin(t * 0.4) * 0.45 : 0);
+      const len = w * 0.62;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(a);
+      ctx.fillStyle = 'rgba(20,12,4,0.3)';
+      ctx.fillRect(-w * 0.1 + 3, 3, len + w * 0.1, 3);
+      ctx.fillStyle = css(P.hazard);
+      ctx.fillRect(-w * 0.12, -1.8, len + w * 0.12, 3.6);
+      ctx.strokeStyle = 'rgba(60,40,10,0.6)';
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      for (let i = 0; i < len; i += 4) {
+        ctx.moveTo(i, -1.8);
+        ctx.lineTo(i + 4, 1.8);
+      }
+      ctx.stroke();
+      ctx.fillStyle = css(P.dark);
+      ctx.fillRect(-w * 0.14, -3, w * 0.08, 6);
+      const tr = on ? 0.35 + 0.5 * (0.5 + 0.5 * Math.sin(t * 0.7)) : 0.6;
+      ctx.fillStyle = css(P.steel);
+      ctx.fillRect(len * tr - 2, -2.5, 4, 5);
+      ctx.fillStyle = css(P.concrete);
+      ctx.fillRect(len * tr - 3, -3, 6, 6);
+      ctx.restore();
+      ctx.fillStyle = css(P.dark);
+      circle(ctx, cx, cy, 3);
+      ctx.fill();
+      if (on) fan(ctx, w * 0.7, h * 0.68, w * 0.045, t * 6);
+      beacon(ctx, w * 0.25, h * 0.24, 1.5, t * 3, P.trim);
+    },
+  };
+
+  B.windtrap = {
+    art(ctx, w, h, P) {
+      pad(ctx, w, h, P);
+      roof(ctx, w * 0.08, h * 0.1, w * 0.84, h * 0.8, P);
+      for (const fx of [0.3, 0.7]) {
+        const cx = w * fx;
+        const cy = h * 0.5;
+        const r = w * 0.19;
+        dome(ctx, cx, cy, r, P.steel, 'dClad', 3);
+        ctx.strokeStyle = css(P.trim);
+        ctx.lineWidth = 2;
+        circle(ctx, cx, cy, r - 1);
+        ctx.stroke();
+        const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 0.8);
+        g.addColorStop(0, '#0c0b0a');
+        g.addColorStop(1, '#3a3530');
+        ctx.fillStyle = g;
+        circle(ctx, cx, cy, r * 0.78);
+        ctx.fill();
+      }
+    },
+    anim(ctx, w, h, P, t, on) {
+      for (const fx of [0.3, 0.7]) {
+        const cx = w * fx;
+        const cy = h * 0.5;
+        const r = w * 0.19;
+        fan(ctx, cx, cy, r * 0.72, on ? t * 7 + fx : fx, 5);
+        if (on) {
+          ctx.strokeStyle = `rgba(140,210,255,${(0.25 + 0.2 * Math.sin(t * 3 + fx * 4)).toFixed(3)})`;
+          ctx.lineWidth = 1.2;
+          circle(ctx, cx, cy, r * 0.82);
+          ctx.stroke();
+        }
+      }
+    },
+  };
+
+  B.refinery = {
+    art(ctx, w, h, P) {
+      pad(ctx, w, h, P);
+      roof(ctx, w * 0.06, h * 0.12, w * 0.46, h * 0.76, P);
+      // Unloading bay.
+      block(ctx, w * 0.12, h * 0.5, w * 0.3, h * 0.32, P.dark, 'dArmor', { lift: 0 });
+      hazard(ctx, w * 0.12, h * 0.82, w * 0.3, 2.5);
+      pipe(ctx, w * 0.5, h * 0.35, w * 0.72, h * 0.3, 3, P.steel);
+      pipe(ctx, w * 0.5, h * 0.65, w * 0.72, h * 0.7, 3, P.steel);
+      for (const fy of [0.3, 0.7]) {
+        dome(ctx, w * 0.75, h * fy, h * 0.2, P.steel, 'dClad', 3);
+        dome(ctx, w * 0.75, h * fy, h * 0.15, P.spice, 'dArmor', 0);
+        ctx.strokeStyle = css(P.trim);
+        ctx.lineWidth = 1.5;
+        circle(ctx, w * 0.75, h * fy, h * 0.18);
+        ctx.stroke();
+      }
+      stack(ctx, w * 0.16, h * 0.28, h * 0.09, P);
+      vent(ctx, w * 0.38, h * 0.3, h * 0.14, P);
+    },
+    anim(ctx, w, h, P, t, on) {
+      if (!on) return;
+      smoke(ctx, w * 0.16, h * 0.28, h * 0.08, t, 0.1, '120,90,60');
+      fan(ctx, w * 0.38, h * 0.3, h * 0.045, t * 5);
+      // Spice flowing through the pipes.
+      ctx.fillStyle = 'rgba(255,170,60,0.9)';
+      for (let i = 0; i < 3; i++) {
+        const k = (t * 0.8 + i / 3) % 1;
+        circle(ctx, w * (0.5 + 0.18 * k), h * (0.35 - 0.04 * k), 1.1);
+        ctx.fill();
+        circle(ctx, w * (0.5 + 0.18 * k), h * (0.65 + 0.04 * k), 1.1);
+        ctx.fill();
+      }
+      beacon(ctx, w * 0.27, h * 0.66, 1.6, t * 2.5, '#ffb040');
+    },
+  };
+
+  B.silo = {
+    art(ctx, w, h, P) {
+      pad(ctx, w, h, P);
+      pipe(ctx, w * 0.28, h * 0.5, w * 0.72, h * 0.5, 3, P.steel);
+      pipe(ctx, w * 0.5, h * 0.28, w * 0.5, h * 0.72, 3, P.steel);
+      for (const fx of [0.29, 0.71]) {
+        for (const fy of [0.29, 0.71]) {
+          const r = w * 0.19;
+          dome(ctx, w * fx, h * fy, r, P.steel, 'dClad', 3);
+          dome(ctx, w * fx, h * fy, r * 0.75, P.spice, 'dArmor', 0);
+          ctx.strokeStyle = css(P.trim);
+          ctx.lineWidth = 1.8;
+          circle(ctx, w * fx, h * fy, r * 0.88);
+          ctx.stroke();
+          ctx.fillStyle = css(P.dark);
+          circle(ctx, w * fx, h * fy, r * 0.2);
+          ctx.fill();
+        }
+      }
+    },
+    anim(ctx, w, h, P, t, on) {
+      if (!on) return;
+      const i = Math.floor(t * 1.5) % 4;
+      const fx = i % 2 ? 0.71 : 0.29;
+      const fy = i < 2 ? 0.29 : 0.71;
+      beacon(ctx, w * fx, h * fy, 1.4, Math.PI / 2, '#ffc060');
+      ctx.strokeStyle = `rgba(255,190,90,${(0.2 + 0.15 * Math.sin(t * 2)).toFixed(3)})`;
+      ctx.lineWidth = 1;
+      circle(ctx, w * 0.5, h * 0.5, w * 0.06);
+      ctx.stroke();
+    },
+  };
+
+  B.barracks = {
+    art(ctx, w, h, P) {
+      pad(ctx, w, h, P);
+      for (const fy of [0.12, 0.54]) {
+        const x = w * 0.1;
+        const y = h * fy;
+        const bw = w * 0.8;
+        const bh = h * 0.34;
+        ctx.fillStyle = 'rgba(20,12,4,0.4)';
+        roundRect(ctx, x + 3, y + 3, bw, bh, bh * 0.3);
+        ctx.fill();
+        const g = ctx.createLinearGradient(0, y, 0, y + bh);
+        g.addColorStop(0, css(shade(P.hull, 0.25)));
+        g.addColorStop(0.5, css(P.hull));
+        g.addColorStop(1, css(shade(P.hull, -0.4)));
+        ctx.fillStyle = g;
+        roundRect(ctx, x, y, bw, bh, bh * 0.3);
+        ctx.fill();
+        texture(ctx, 'dClad', x, y, bw, bh, 0.8);
+        ctx.strokeStyle = 'rgba(20,16,12,0.45)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let i = 1; i < 8; i++) {
+          ctx.moveTo(x + (bw * i) / 8, y + 1);
+          ctx.lineTo(x + (bw * i) / 8, y + bh - 1);
+        }
+        ctx.stroke();
+        stripe(ctx, x + 3, y + bh / 2 - 1.5, bw - 6, 3, P);
+        roundRect(ctx, x, y, bw, bh, bh * 0.3);
+        ctx.strokeStyle = 'rgba(20,16,12,0.8)';
+        ctx.stroke();
+        ctx.fillStyle = css(P.dark);
+        ctx.fillRect(x + bw - 2, y + bh * 0.3, 3, bh * 0.4);
+      }
+    },
+    anim(ctx, w, h, P, t, on) {
+      flag(ctx, w * 0.16, h * 0.5, w * 0.2, on ? t : 0, P.trim);
+      if (on) {
+        beacon(ctx, w * 0.9, h * 0.29, 1.2, t * 1.7, '#ffd890');
+        beacon(ctx, w * 0.9, h * 0.71, 1.2, t * 1.7 + 2, '#ffd890');
+      }
+    },
+  };
+
+  function factory(heavy) {
+    return {
+      art(ctx, w, h, P) {
+        pad(ctx, w, h, P);
+        roof(ctx, w * 0.07, h * 0.08, w * 0.86, h * 0.7, P);
+        // Sawtooth skylights.
+        const n = heavy ? 4 : 3;
+        for (let i = 0; i < n; i++) {
+          const sx = w * (0.16 + (i * 0.68) / n);
+          block(ctx, sx, h * 0.2, (w * 0.6) / n, h * 0.42, P.hull2, 'dClad', { lift: 1.5, r: 1 });
+          ctx.fillStyle = 'rgba(150,190,210,0.55)';
+          ctx.fillRect(sx + (w * 0.6) / n - 2, h * 0.22, 1.5, h * 0.38);
+        }
+        // Vehicle door.
+        block(ctx, w * 0.3, h * 0.78, w * 0.4, h * 0.14, P.dark, 'dArmor', { lift: 0, r: 1 });
+        hazard(ctx, w * 0.3, h * 0.92, w * 0.4, 2.5);
+        if (heavy) {
+          stack(ctx, w * 0.86, h * 0.16, h * 0.09, P);
+          stack(ctx, w * 0.74, h * 0.14, h * 0.07, P);
+        } else stack(ctx, w * 0.84, h * 0.16, h * 0.08, P);
+      },
+      anim(ctx, w, h, P, t, on) {
+        if (!on) return;
+        if (heavy) {
+          smoke(ctx, w * 0.86, h * 0.16, h * 0.08, t, 0.3);
+          smoke(ctx, w * 0.74, h * 0.14, h * 0.06, t, 0.7);
+        } else smoke(ctx, w * 0.84, h * 0.16, h * 0.07, t, 0.5, '110,104,96');
+        // Light moving along the assembly line.
+        const k = (t * 0.3) % 1;
+        ctx.fillStyle = 'rgba(255,200,120,0.55)';
+        ctx.fillRect(w * (0.16 + 0.66 * k), h * 0.66, w * 0.06, 2);
+        sparks(ctx, w * 0.5, h * 0.85, h * 0.08, t);
+        beacon(ctx, w * 0.27, h * 0.85, 1.3, t * 4, '#ffb040');
+        beacon(ctx, w * 0.73, h * 0.85, 1.3, t * 4 + Math.PI, '#ffb040');
+      },
+    };
+  }
+  B.lightFactory = factory(false);
+  B.heavyFactory = factory(true);
+
+  B.repairYard = {
+    art(ctx, w, h, P) {
+      pad(ctx, w, h, P);
+      block(ctx, w * 0.12, h * 0.14, w * 0.76, h * 0.72, shade(P.steel, -0.35), 'dArmor', { lift: 0 });
+      ctx.strokeStyle = 'rgba(220,190,80,0.5)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.strokeRect(w * 0.3, h * 0.25, w * 0.4, h * 0.5);
+      ctx.setLineDash([]);
+      for (const fy of [0.1, 0.84]) block(ctx, w * 0.08, h * fy, w * 0.84, h * 0.07, P.hull, 'dClad', { lift: 2, r: 1 });
+      block(ctx, w * 0.14, h * 0.2, w * 0.12, h * 0.2, P.hull2, 'dClad', { lift: 2 });
+      ctx.fillStyle = '#5fd08a';
+      const cx = w * 0.2;
+      const cy = h * 0.3;
+      ctx.fillRect(cx - 1, cy - 3.5, 2, 7);
+      ctx.fillRect(cx - 3.5, cy - 1, 7, 2);
+    },
+    anim(ctx, w, h, P, t, on) {
+      const gx = w * (0.35 + 0.3 * (on ? 0.5 + 0.5 * Math.sin(t * 0.6) : 0.5));
+      ctx.fillStyle = 'rgba(20,12,4,0.35)';
+      ctx.fillRect(gx + 1, h * 0.12, 4, h * 0.8);
+      ctx.fillStyle = css(P.hazard);
+      ctx.fillRect(gx - 2, h * 0.08, 4, h * 0.84);
+      const ty = h * (0.3 + 0.4 * (on ? 0.5 + 0.5 * Math.sin(t * 1.1) : 0.5));
+      ctx.fillStyle = css(P.dark);
+      ctx.fillRect(gx - 3.5, ty - 3.5, 7, 7);
+      if (on) sparks(ctx, gx + 4, ty, h * 0.1, t + 0.4);
+    },
+  };
+
+  function turretBase(ctx, w, h, P, r) {
+    pad(ctx, w, h, P);
+    const cx = w / 2;
+    const cy = h / 2;
+    const pts = [];
+    for (let i = 0; i < 8; i++) pts.push([cx + Math.cos((i / 8) * TAU + 0.39) * r, cy + Math.sin((i / 8) * TAU + 0.39) * r]);
+    ctx.fillStyle = 'rgba(20,12,4,0.4)';
+    poly(ctx, pts.map((p) => [p[0] + 2, p[1] + 2]));
+    ctx.fill();
+    ctx.fillStyle = css(P.concrete);
+    poly(ctx, pts);
+    ctx.fill();
+    texture(ctx, 'dPanel', cx - r, cy - r, r * 2, r * 2);
+    poly(ctx, pts);
+    ctx.strokeStyle = 'rgba(30,24,18,0.8)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.strokeStyle = css(P.trim);
+    ctx.lineWidth = 1.5;
+    circle(ctx, cx, cy, r * 0.72);
+    ctx.stroke();
+  }
+
+  function turretHead(ctx, w, h, P, ang, len, twin) {
+    const r = Math.min(w, h) * 0.24;
+    ctx.save();
+    ctx.translate(w / 2, h / 2);
+    ctx.rotate(ang);
+    ctx.fillStyle = css(P.dark);
+    if (twin) {
+      ctx.fillRect(r * 0.4, -r * 0.45, len, r * 0.25);
+      ctx.fillRect(r * 0.4, r * 0.2, len, r * 0.25);
+    } else {
+      ctx.fillRect(r * 0.4, -r * 0.16, len, r * 0.32);
+      ctx.fillStyle = css(P.trim);
+      ctx.fillRect(r * 0.4 + len - 2, -r * 0.22, 2, r * 0.44);
+    }
+    const g = ctx.createLinearGradient(-r, -r, r, r);
+    g.addColorStop(0, css(shade(P.hull, 0.25)));
+    g.addColorStop(1, css(shade(P.hull, -0.3)));
+    ctx.fillStyle = g;
+    poly(ctx, [[r, -r * 0.4], [r * 0.3, -r], [-r, -r * 0.8], [-r, r * 0.8], [r * 0.3, r], [r, r * 0.4]]);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(10,8,6,0.85)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = css(P.trim);
+    ctx.fillRect(-r * 0.6, -r * 0.15, r * 0.9, r * 0.3);
+    ctx.restore();
+  }
+
+  B.gunTurret = {
+    art(ctx, w, h, P) {
+      turretBase(ctx, w, h, P, Math.min(w, h) * 0.42);
+    },
+    anim(ctx, w, h, P, t, on, o) {
+      turretHead(ctx, w, h, P, o.facing != null ? o.facing : -Math.PI / 2, Math.min(w, h) * 0.36, true);
+      if (on) beacon(ctx, w / 2, h / 2, 1, t * 3, P.trim);
+    },
+  };
+
+  B.longRangeTower = {
+    art(ctx, w, h, P) {
+      turretBase(ctx, w, h, P, Math.min(w, h) * 0.44);
+      dome(ctx, w / 2, h / 2, Math.min(w, h) * 0.3, P.concrete2, 'dPanel', 2);
+    },
+    anim(ctx, w, h, P, t, on, o) {
+      turretHead(ctx, w, h, P, o.facing != null ? o.facing : -Math.PI / 2, Math.min(w, h) * 0.6, false);
+      specialFlag(ctx, w, h, P.house, t);
+    },
+  };
+
+  B.wall = {
+    art(ctx, w, h, P) {
+      block(ctx, w * 0.06, h * 0.06, w * 0.88, h * 0.88, P.concrete, 'dPanel', { lift: 2, r: 2 });
+      for (let i = 0; i < 2; i++) {
+        for (let j = 0; j < 2; j++) block(ctx, w * (0.14 + i * 0.4), h * (0.14 + j * 0.4), w * 0.32, h * 0.32, P.concrete2, 'dConcrete', { lift: 1, r: 1 });
+      }
+      stripe(ctx, w * 0.06, h * 0.47, w * 0.88, Math.max(1.5, h * 0.07), P);
+    },
+  };
+
+  B.radar = {
+    art(ctx, w, h, P) {
+      pad(ctx, w, h, P);
+      roof(ctx, w * 0.14, h * 0.14, w * 0.72, h * 0.72, P);
+      block(ctx, w * 0.2, h * 0.7, w * 0.6, h * 0.1, [16, 34, 22], 'dArmor', { lift: 0, r: 1 });
+      dome(ctx, w / 2, h * 0.45, w * 0.1, P.steel, 'dArmor', 2);
+    },
+    anim(ctx, w, h, P, t, on) {
+      const cx = w / 2;
+      const cy = h * 0.45;
+      const r = w * 0.3;
+      const a = on ? t * 1.2 : 0.6;
+      if (on) {
+        ctx.fillStyle = 'rgba(100,230,140,0.22)';
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, r * 1.25, a - 0.9, a);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(a);
+      ctx.fillStyle = 'rgba(20,12,4,0.35)';
+      ctx.beginPath();
+      ctx.ellipse(4, 3, r * 0.45, r, 0, 0, TAU);
+      ctx.fill();
+      const g = ctx.createLinearGradient(-r * 0.4, 0, r * 0.4, 0);
+      g.addColorStop(0, '#8a8e92');
+      g.addColorStop(1, '#e2e4e6');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, r * 0.42, r, 0, 0, TAU);
+      ctx.fill();
+      ctx.strokeStyle = '#3a3c40';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.strokeStyle = '#2a2a2a';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(r * 0.7, 0);
+      ctx.stroke();
+      ctx.restore();
+      beacon(ctx, cx + Math.cos(a) * r * 0.7, cy + Math.sin(a) * r * 0.7, 1.3, t * 5, '#ff5040');
+      if (on) {
+        ctx.fillStyle = '#3f8';
+        circle(ctx, w * (0.25 + 0.5 * (0.5 + 0.5 * Math.sin(t * 3))), h * 0.75, 1.3);
+        ctx.fill();
+      }
+    },
+  };
+
+  B.fallback = {
+    art(ctx, w, h, P) {
+      pad(ctx, w, h, P);
+      roof(ctx, w * 0.1, h * 0.1, w * 0.8, h * 0.8, P);
+    },
+  };
 
   // ─── Units ───────────────────────────────────────────────
+  // Drawn facing +x around the origin, in a box of size s.
 
-  function drawInfantry(ctx, x, y, w, h, col) {
-    const cx = x + w / 2;
-    const cy = y + h / 2;
-    const s = Math.min(w, h);
-    // body
-    ctx.fillStyle = col;
-    ctx.beginPath();
-    ctx.arc(cx, cy + s * 0.08, s * 0.28, 0, Math.PI * 2);
+  function hullShape(ctx, pts, c, s) {
+    const g = ctx.createLinearGradient(0, -s * 0.3, 0, s * 0.3);
+    g.addColorStop(0, css(shade(c, 0.2)));
+    g.addColorStop(1, css(shade(c, -0.3)));
+    ctx.fillStyle = g;
+    poly(ctx, pts.map((p) => [p[0] * s, p[1] * s]));
     ctx.fill();
-    // head
-    ctx.fillStyle = shade(col, 0.2);
-    ctx.beginPath();
-    ctx.arc(cx, cy - s * 0.22, s * 0.16, 0, Math.PI * 2);
-    ctx.fill();
-    // rifle
-    ctx.strokeStyle = '#222';
-    ctx.lineWidth = Math.max(2, s * 0.08);
-    ctx.beginPath();
-    ctx.moveTo(cx + s * 0.1, cy);
-    ctx.lineTo(cx + s * 0.42, cy - s * 0.05);
+    texture(ctx, 'dArmor', -s / 2, -s / 2, s, s, 0.7);
+    poly(ctx, pts.map((p) => [p[0] * s, p[1] * s]));
+    ctx.strokeStyle = 'rgba(12,10,8,0.9)';
+    ctx.lineWidth = 1;
     ctx.stroke();
   }
-
-  function drawTrooper(ctx, x, y, w, h, col) {
-    drawInfantry(ctx, x, y, w, h, col);
-    const cx = x + w / 2;
-    const cy = y + h / 2;
-    const s = Math.min(w, h);
-    // rocket tube on shoulder
-    ctx.fillStyle = '#333';
-    ctx.fillRect(cx - s * 0.35, cy - s * 0.15, s * 0.2, s * 0.35);
-    ctx.fillStyle = '#555';
-    ctx.fillRect(cx - s * 0.38, cy - s * 0.2, s * 0.26, s * 0.1);
+  function rect(x0, y0, x1, y1, c) {
+    c = c || 0.05;
+    return [[x0 + c, y0], [x1 - c, y0], [x1, y0 + c], [x1, y1 - c], [x1 - c, y1], [x0 + c, y1], [x0, y1 - c], [x0, y0 + c]];
   }
-
-  /** Ordos saboteur — lean infantry with pack / blade. */
-  function drawSaboteur(ctx, x, y, w, h, col) {
-    const cx = x + w / 2;
-    const cy = y + h / 2;
-    const s = Math.min(w, h);
-    // cloaked body (darker)
-    ctx.fillStyle = shade(col, -0.25);
-    ctx.beginPath();
-    ctx.arc(cx, cy + s * 0.08, s * 0.26, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = shade(col, 0.05);
-    ctx.beginPath();
-    ctx.arc(cx, cy - s * 0.2, s * 0.14, 0, Math.PI * 2);
-    ctx.fill();
-    // satchel
-    ctx.fillStyle = '#2a2218';
-    ctx.fillRect(cx - s * 0.32, cy + s * 0.02, s * 0.18, s * 0.22);
-    // blade
-    ctx.strokeStyle = '#c8c8c8';
-    ctx.lineWidth = Math.max(1.5, s * 0.07);
-    ctx.beginPath();
-    ctx.moveTo(cx + s * 0.12, cy + s * 0.05);
-    ctx.lineTo(cx + s * 0.4, cy - s * 0.12);
-    ctx.stroke();
-    drawSpecialFlag(ctx, x, y, w, h, col);
-  }
-
-  function drawTrike(ctx, x, y, w, h, col, opts) {
-    const cx = x + w / 2;
-    const cy = y + h / 2;
-    const s = Math.min(w, h);
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(opts.facing || 0);
-    // body
-    ctx.fillStyle = col;
-    ctx.beginPath();
-    ctx.moveTo(s * 0.4, 0);
-    ctx.lineTo(s * 0.1, -s * 0.28);
-    ctx.lineTo(-s * 0.35, -s * 0.22);
-    ctx.lineTo(-s * 0.35, s * 0.22);
-    ctx.lineTo(s * 0.1, s * 0.28);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = '#111';
-    ctx.stroke();
-    // wheels
-    ctx.fillStyle = '#222';
-    [[-0.2, -0.3], [-0.2, 0.3], [0.2, 0]].forEach(([wx, wy]) => {
-      ctx.beginPath();
-      ctx.arc(s * wx, s * wy, s * 0.1, 0, Math.PI * 2);
+  function treads(ctx, s, len, off, wd) {
+    for (const k of [-1, 1]) {
+      ctx.fillStyle = '#26221e';
+      roundRect(ctx, -len * s, (k * off - wd / 2) * s, len * 2 * s, wd * s, wd * s * 0.3);
       ctx.fill();
-    });
-    ctx.restore();
+      ctx.fillStyle = 'rgba(140,130,115,0.35)';
+      for (let x = -len + 0.04; x < len; x += 0.08) ctx.fillRect(x * s, (k * off - wd / 2) * s, 0.8, wd * s);
+    }
+  }
+  function wheel(ctx, x, y, s, l, wd) {
+    ctx.fillStyle = '#1e1b18';
+    roundRect(ctx, (x - l / 2) * s, (y - wd / 2) * s, l * s, wd * s, 1);
+    ctx.fill();
+  }
+  function barrel(ctx, x0, x1, y, wd, s) {
+    ctx.fillStyle = '#3a3632';
+    ctx.fillRect(x0 * s, (y - wd / 2) * s, (x1 - x0) * s, wd * s);
+    ctx.fillStyle = 'rgba(255,255,255,0.25)';
+    ctx.fillRect(x0 * s, (y - wd / 2) * s, (x1 - x0) * s, Math.max(0.5, wd * s * 0.3));
+    ctx.fillStyle = '#1c1a18';
+    ctx.fillRect((x1 - 0.06) * s, (y - wd * 0.7) * s, 0.06 * s, wd * 1.4 * s);
+  }
+  const SHADOWS = { trike: [0.4, 0.28], quad: [0.42, 0.34], combatTank: [0.46, 0.36], siegeTank: [0.5, 0.42], harvester: [0.5, 0.38], mcv: [0.5, 0.4] };
+  function soldier(ctx, x, y, s, c, P, kind) {
+    ctx.fillStyle = 'rgba(20,12,4,0.35)';
+    circle(ctx, x + s * 0.05, y + s * 0.05, s * 0.16);
+    ctx.fill();
+    ctx.fillStyle = css(c);
+    ctx.beginPath();
+    ctx.ellipse(x, y, s * 0.1, s * 0.17, 0, 0, TAU);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(10,8,6,0.8)';
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+    ctx.fillStyle = css(shade(c, 0.25));
+    circle(ctx, x + s * 0.01, y, s * 0.08);
+    ctx.fill();
+    ctx.strokeStyle = kind === 'blade' ? '#d0d0d0' : '#1e1b18';
+    ctx.lineWidth = kind === 'rocket' ? s * 0.08 : Math.max(1, s * 0.04);
+    ctx.beginPath();
+    ctx.moveTo(x - (kind === 'rocket' ? s * 0.15 : 0), y + s * 0.1);
+    ctx.lineTo(x + s * 0.28, y + s * 0.1);
+    ctx.stroke();
   }
 
-  function drawQuad(ctx, x, y, w, h, col, opts) {
-    const cx = x + w / 2;
-    const cy = y + h / 2;
-    const s = Math.min(w, h);
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(opts.facing || 0);
-    ctx.fillStyle = col;
-    roundRect(ctx, -s * 0.4, -s * 0.28, s * 0.8, s * 0.56, s * 0.08);
-    ctx.fill();
-    ctx.strokeStyle = '#111';
-    ctx.stroke();
-    // turret
-    ctx.fillStyle = shade(col, -0.15);
-    ctx.beginPath();
-    ctx.arc(0, 0, s * 0.16, 0, Math.PI * 2);
-    ctx.fill();
-    metal(ctx, s * 0.1, -s * 0.05, s * 0.35, s * 0.1);
-    // 4 wheels
-    ctx.fillStyle = '#1a1a1a';
-    [
-      [-0.28, -0.32],
-      [-0.28, 0.32],
-      [0.22, -0.32],
-      [0.22, 0.32],
-    ].forEach(([wx, wy]) => {
-      ctx.beginPath();
-      ctx.arc(s * wx, s * wy, s * 0.1, 0, Math.PI * 2);
+  const U = {
+    infantry(ctx, s, P) {
+      soldier(ctx, s * 0.12, -s * 0.2, s * 1.3, P.hull, P);
+      soldier(ctx, -s * 0.14, s * 0.2, s * 1.3, P.hull, P);
+    },
+    trooper(ctx, s, P) {
+      soldier(ctx, s * 0.1, -s * 0.2, s * 1.4, P.hull2, P, 'rocket');
+      soldier(ctx, -s * 0.14, s * 0.2, s * 1.4, P.hull2, P, 'rocket');
+    },
+    saboteur(ctx, s, P) {
+      soldier(ctx, 0, 0, s * 1.7, shade(P.hull, -0.35), P, 'blade');
+    },
+    trike(ctx, s, P) {
+      wheel(ctx, 0.28, 0, s, 0.18, 0.1);
+      wheel(ctx, -0.24, -0.26, s, 0.2, 0.12);
+      wheel(ctx, -0.24, 0.26, s, 0.2, 0.12);
+      hullShape(ctx, [[0.36, 0], [0.05, -0.14], [-0.34, -0.2], [-0.34, 0.2], [0.05, 0.14]], P.hull, s);
+      ctx.fillStyle = css(P.canvas);
+      circle(ctx, -s * 0.08, 0, s * 0.08);
       ctx.fill();
-    });
-    ctx.restore();
-  }
-
-  function drawCombatTank(ctx, x, y, w, h, col, opts) {
-    const cx = x + w / 2;
-    const cy = y + h / 2;
-    const s = Math.min(w, h);
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(opts.facing || 0);
-    // treads
-    ctx.fillStyle = '#2a2a2a';
-    ctx.fillRect(-s * 0.42, -s * 0.34, s * 0.84, s * 0.16);
-    ctx.fillRect(-s * 0.42, s * 0.18, s * 0.84, s * 0.16);
-    // hull
-    ctx.fillStyle = col;
-    roundRect(ctx, -s * 0.38, -s * 0.22, s * 0.76, s * 0.44, s * 0.06);
-    ctx.fill();
-    ctx.strokeStyle = '#111';
-    ctx.stroke();
-    // turret
-    ctx.fillStyle = shade(col, -0.12);
-    ctx.beginPath();
-    ctx.arc(-s * 0.05, 0, s * 0.18, 0, Math.PI * 2);
-    ctx.fill();
-    // cannon
-    metal(ctx, s * 0.05, -s * 0.06, s * 0.48, s * 0.12);
-    ctx.restore();
-  }
-
-  /** Harkonnen siege tank — wider hull, stubby heavy gun. */
-  function drawSiegeTank(ctx, x, y, w, h, col, opts) {
-    const cx = x + w / 2;
-    const cy = y + h / 2;
-    const s = Math.min(w, h);
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(opts.facing || 0);
-    // heavy treads
-    ctx.fillStyle = '#1a1a1a';
-    ctx.fillRect(-s * 0.48, -s * 0.38, s * 0.96, s * 0.2);
-    ctx.fillRect(-s * 0.48, s * 0.18, s * 0.96, s * 0.2);
-    // bulky hull
-    ctx.fillStyle = shade(col, -0.08);
-    roundRect(ctx, -s * 0.44, -s * 0.26, s * 0.88, s * 0.52, s * 0.05);
-    ctx.fill();
-    ctx.strokeStyle = '#0a0a0a';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-    // block turret
-    ctx.fillStyle = shade(col, -0.2);
-    roundRect(ctx, -s * 0.22, -s * 0.2, s * 0.4, s * 0.4, s * 0.04);
-    ctx.fill();
-    // short thick barrel
-    metal(ctx, s * 0.12, -s * 0.1, s * 0.42, s * 0.2);
-    ctx.fillStyle = '#333';
-    ctx.fillRect(s * 0.5, -s * 0.08, s * 0.1, s * 0.16);
-    ctx.restore();
-    drawSpecialFlag(ctx, x, y, w, h, col);
-  }
-
-  function drawHarvester(ctx, x, y, w, h, col, opts) {
-    const cx = x + w / 2;
-    const cy = y + h / 2;
-    const s = Math.min(w, h);
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(opts.facing || 0);
-    // body
-    ctx.fillStyle = col;
-    roundRect(ctx, -s * 0.45, -s * 0.28, s * 0.9, s * 0.56, s * 0.06);
-    ctx.fill();
-    ctx.strokeStyle = '#111';
-    ctx.stroke();
-    // cabin
-    metal(ctx, s * 0.1, -s * 0.18, s * 0.28, s * 0.36);
-    ctx.fillStyle = accent(ctx, col);
-    ctx.fillRect(s * 0.16, -s * 0.1, s * 0.12, s * 0.1);
-    // spice hopper
-    const cargo = opts.cargoRatio != null ? opts.cargoRatio : 0;
-    ctx.fillStyle = '#3a2a10';
-    ctx.fillRect(-s * 0.38, -s * 0.18, s * 0.4, s * 0.36);
-    ctx.fillStyle = '#e09020';
-    ctx.fillRect(-s * 0.38, -s * 0.18 + s * 0.36 * (1 - cargo), s * 0.4, s * 0.36 * cargo);
-    // scoop
-    ctx.fillStyle = '#555';
-    ctx.fillRect(-s * 0.55, -s * 0.12, s * 0.12, s * 0.24);
-    ctx.restore();
-  }
-
-  function drawMCV(ctx, x, y, w, h, col, opts) {
-    const cx = x + w / 2;
-    const cy = y + h / 2;
-    const s = Math.min(w, h);
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(opts.facing || 0);
-    // trailer
-    ctx.fillStyle = col;
-    roundRect(ctx, -s * 0.48, -s * 0.3, s * 0.7, s * 0.6, s * 0.05);
-    ctx.fill();
-    // cab
-    ctx.fillStyle = shade(col, -0.15);
-    roundRect(ctx, s * 0.15, -s * 0.26, s * 0.32, s * 0.52, s * 0.05);
-    ctx.fill();
-    ctx.fillStyle = '#89c';
-    ctx.fillRect(s * 0.28, -s * 0.14, s * 0.14, s * 0.14);
-    // folded crane
-    ctx.strokeStyle = '#ddd';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-s * 0.3, -s * 0.1);
-    ctx.lineTo(-s * 0.1, -s * 0.35);
-    ctx.lineTo(s * 0.1, -s * 0.2);
-    ctx.stroke();
-    // wheels
-    ctx.fillStyle = '#222';
-    [-0.3, 0, 0.28].forEach((wx) => {
-      ctx.fillRect(s * wx - s * 0.06, s * 0.28, s * 0.12, s * 0.1);
-    });
-    ctx.restore();
-  }
-
-  const buildingDrawers = {
-    concrete: (ctx, x, y, w, h) => drawConcrete(ctx, x, y, w, h),
-    constructionYard: drawConstructionYard,
-    windtrap: drawWindtrap,
-    refinery: drawRefinery,
-    silo: drawSilo,
-    barracks: drawBarracks,
-    lightFactory: drawLightFactory,
-    heavyFactory: drawHeavyFactory,
-    repairYard: drawRepairYard,
-    gunTurret: drawGunTurret,
-    longRangeTower: drawLongRangeTower,
-    wall: drawWall,
-    radar: drawRadar,
+      barrel(ctx, 0.05, 0.3, 0, 0.05, s);
+    },
+    quad(ctx, s, P) {
+      for (const x of [-0.26, 0.24]) for (const y of [-0.3, 0.3]) wheel(ctx, x, y, s, 0.2, 0.13);
+      hullShape(ctx, rect(-0.4, -0.24, 0.4, 0.24, 0.08), P.hull, s);
+      ctx.fillStyle = 'rgba(120,160,180,0.8)';
+      ctx.fillRect(s * 0.18, -s * 0.14, s * 0.06, s * 0.28);
+      barrel(ctx, 0, 0.42, -0.05, 0.05, s);
+      barrel(ctx, 0, 0.42, 0.05, 0.05, s);
+      dome(ctx, -s * 0.08, 0, s * 0.14, P.hull2, 'dArmor', 1);
+    },
+    combatTank(ctx, s, P) {
+      treads(ctx, s, 0.42, 0.26, 0.16);
+      hullShape(ctx, rect(-0.4, -0.22, 0.4, 0.22, 0.06), P.hull, s);
+      ctx.fillStyle = 'rgba(20,16,12,0.5)';
+      for (let i = 0; i < 3; i++) ctx.fillRect((-0.36 + i * 0.05) * s, -s * 0.12, 1, s * 0.24);
+      barrel(ctx, 0.05, 0.55, 0, 0.08, s);
+      hullShape(ctx, [[0.16, -0.08], [0.04, -0.17], [-0.22, -0.15], [-0.22, 0.15], [0.04, 0.17], [0.16, 0.08]], P.hull2, s);
+      ctx.fillStyle = css(P.trim);
+      ctx.fillRect(-s * 0.16, -s * 0.03, s * 0.2, s * 0.06);
+    },
+    siegeTank(ctx, s, P) {
+      treads(ctx, s, 0.46, 0.3, 0.2);
+      hullShape(ctx, rect(-0.44, -0.26, 0.44, 0.26, 0.06), P.hull, s);
+      barrel(ctx, 0.1, 0.58, -0.08, 0.09, s);
+      barrel(ctx, 0.1, 0.58, 0.08, 0.09, s);
+      hullShape(ctx, rect(-0.26, -0.2, 0.18, 0.2, 0.06), P.hull2, s);
+      ctx.fillStyle = css(P.trim);
+      ctx.fillRect(-s * 0.2, -s * 0.04, s * 0.3, s * 0.08);
+    },
+    harvester(ctx, s, P) {
+      treads(ctx, s, 0.44, 0.28, 0.16);
+      hullShape(ctx, rect(-0.44, -0.26, 0.42, 0.26, 0.06), P.hull, s);
+      ctx.fillStyle = '#3a3632';
+      ctx.fillRect(s * 0.4, -s * 0.3, s * 0.1, s * 0.6);
+      hullShape(ctx, rect(0.12, -0.16, 0.34, 0.16, 0.03), P.hull2, s);
+      ctx.fillStyle = 'rgba(120,160,180,0.8)';
+      ctx.fillRect(s * 0.28, -s * 0.12, s * 0.04, s * 0.24);
+      ctx.fillStyle = '#2e2214';
+      ctx.fillRect(-s * 0.38, -s * 0.18, s * 0.44, s * 0.36);
+    },
+    mcv(ctx, s, P) {
+      treads(ctx, s, 0.46, 0.3, 0.16);
+      hullShape(ctx, rect(-0.46, -0.28, 0.14, 0.28, 0.05), P.hull, s);
+      hullShape(ctx, rect(0.16, -0.24, 0.46, 0.24, 0.05), P.hull2, s);
+      ctx.fillStyle = 'rgba(120,160,180,0.8)';
+      ctx.fillRect(s * 0.38, -s * 0.18, s * 0.05, s * 0.36);
+      ctx.fillStyle = css(P.hazard);
+      ctx.fillRect(-s * 0.42, -s * 0.04, s * 0.6, s * 0.08);
+      ctx.fillStyle = css(P.trim);
+      for (let i = 0; i < 3; i++) ctx.fillRect((-0.38 + i * 0.16) * s, -s * 0.26, s * 0.04, s * 0.52);
+    },
   };
 
-  const unitDrawers = {
-    infantry: drawInfantry,
-    trooper: drawTrooper,
-    saboteur: drawSaboteur,
-    trike: drawTrike,
-    quad: drawQuad,
-    combatTank: drawCombatTank,
-    siegeTank: drawSiegeTank,
-    harvester: drawHarvester,
-    mcv: drawMCV,
-  };
+  function scale() {
+    return Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
+  }
+
+  function cached(key, w, h, margin, paint) {
+    let c = spriteCache.get(key);
+    if (c) return c;
+    const k = scale();
+    c = document.createElement('canvas');
+    c.width = Math.ceil((w + margin * 2) * k);
+    c.height = Math.ceil((h + margin * 2) * k);
+    const g = c.getContext('2d');
+    g.setTransform(k, 0, 0, k, margin * k, margin * k);
+    paint(g);
+    spriteCache.set(key, c);
+    return c;
+  }
 
   D.Sprites = {
-    /** Draw building into ctx at pixel rect. opts: { ownerColor, time, powered, facing, alpha } */
+    /** Draw building into ctx at pixel rect. opts: { ownerColor, time, powered, facing, alpha, seed, damage } */
     drawBuilding(ctx, type, x, y, w, h, opts) {
       opts = opts || {};
       const col = opts.ownerColor || '#4a90d9';
+      const def = B[type] || B.fallback;
+      const P = palette(col);
+      const m = 8;
+      const c = cached(`b:${type}:${col}:${w}x${h}`, w, h, m, (g) => def.art(g, w, h, P));
       ctx.save();
       if (opts.alpha != null) ctx.globalAlpha = opts.alpha;
-      const fn = buildingDrawers[type];
-      if (fn) fn(ctx, x, y, w, h, col, opts);
-      else {
-        basePad(ctx, x, y, w, h, col, {});
+      ctx.drawImage(c, x - m, y - m, w + m * 2, h + m * 2);
+      ctx.translate(x, y);
+      const t = (opts.time || 0) + (opts.seed || 0) * 1.37;
+      if (def.anim) def.anim(ctx, w, h, P, t, opts.powered !== false, opts);
+      if (opts.damage > 0.4) {
+        const r = Math.min(w, h) * 0.12;
+        smoke(ctx, w * 0.35, h * 0.4, r, t * 1.3, 0.2, '30,26,22');
+        if (opts.damage > 0.7) {
+          ctx.fillStyle = `rgba(255,${120 + Math.floor(60 * Math.sin(t * 13))},40,0.85)`;
+          circle(ctx, w * 0.35, h * 0.4, r * (0.5 + 0.2 * Math.sin(t * 17)));
+          ctx.fill();
+        }
       }
       ctx.restore();
     },
@@ -798,15 +950,39 @@
     drawUnit(ctx, type, x, y, w, h, opts) {
       opts = opts || {};
       const col = opts.ownerColor || '#4a90d9';
+      const s = Math.min(w, h);
+      const fn = U[type];
+      const P = palette(col);
+      const m = Math.ceil(s * 0.2);
+      const c = cached(`u:${type}:${col}:${s.toFixed(1)}`, s, s, m, (g) => {
+        g.translate(s / 2, s / 2);
+        if (fn) fn(g, s, P);
+        else hullShape(g, rect(-0.3, -0.3, 0.3, 0.3), P.hull, s);
+      });
       ctx.save();
       if (opts.alpha != null) ctx.globalAlpha = opts.alpha;
-      const fn = unitDrawers[type];
-      if (fn) fn(ctx, x, y, w, h, col, opts);
-      else {
-        ctx.fillStyle = col;
-        ctx.fillRect(x + w * 0.2, y + h * 0.2, w * 0.6, h * 0.6);
+      ctx.translate(x + w / 2, y + h / 2);
+      const sh = SHADOWS[type];
+      if (sh) {
+        ctx.fillStyle = 'rgba(20,12,4,0.35)';
+        ctx.beginPath();
+        ctx.ellipse(s * 0.07, s * 0.07, sh[0] * s, sh[1] * s, opts.facing || 0, 0, TAU);
+        ctx.fill();
+      }
+      ctx.rotate(opts.facing || 0);
+      ctx.drawImage(c, -s / 2 - m, -s / 2 - m, s + m * 2, s + m * 2);
+      if (type === 'harvester' && opts.cargoRatio > 0) {
+        ctx.fillStyle = '#e09020';
+        ctx.fillRect(-s * 0.38, -s * 0.18, s * 0.44 * Math.min(1, opts.cargoRatio), s * 0.36);
       }
       ctx.restore();
+      if (type === 'saboteur' || type === 'siegeTank') {
+        ctx.save();
+        if (opts.alpha != null) ctx.globalAlpha = opts.alpha;
+        ctx.translate(x, y);
+        specialFlag(ctx, w, h, P.house, 0);
+        ctx.restore();
+      }
     },
 
     /**
@@ -818,7 +994,7 @@
       let dataUrl = iconCache.get(key);
       if (!dataUrl) {
         const c = document.createElement('canvas');
-        const dpr = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
+        const dpr = scale();
         c.width = Math.round(size * dpr);
         c.height = Math.round(size * dpr);
         const ictx = c.getContext('2d');
@@ -829,14 +1005,19 @@
         ictx.strokeRect(0.5, 0.5, size - 1, size - 1);
         const pad = size * 0.1;
         const col = ownerColor || '#4a90d9';
+        const box = size - pad * 2;
         if (kind === 'building') {
-          D.Sprites.drawBuilding(ictx, type, pad, pad, size - pad * 2, size - pad * 2, {
+          const def = D.config && D.config.buildings && D.config.buildings[type];
+          const ar = def ? def.tileW / def.tileH : 1;
+          const bw = ar >= 1 ? box : box * ar;
+          const bh = ar >= 1 ? box / ar : box;
+          D.Sprites.drawBuilding(ictx, type, (size - bw) / 2, (size - bh) / 2, bw, bh, {
             ownerColor: col,
             time: 0.8,
             powered: true,
           });
         } else {
-          D.Sprites.drawUnit(ictx, type, pad, pad, size - pad * 2, size - pad * 2, {
+          D.Sprites.drawUnit(ictx, type, pad, pad, box, box, {
             ownerColor: col,
             facing: -0.4,
             cargoRatio: type === 'harvester' ? 0.6 : 0,
@@ -850,12 +1031,14 @@
       img.width = size;
       img.height = size;
       img.alt = type;
+      img.dataset.sprite = [kind, type, size, ownerColor || ''].join('|');
       img.draggable = false;
       return img;
     },
 
     clearCache() {
       iconCache.clear();
+      spriteCache.clear();
     },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

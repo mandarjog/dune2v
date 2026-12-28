@@ -171,6 +171,13 @@
   pointer-events: auto;
 }
 
+.fp-mood-in {
+  position: absolute;
+  top: 84px;
+  right: 10px;
+  pointer-events: auto;
+}
+
 @media (max-width: 1300px) {
   .fp-keys { bottom: 130px; }
 }

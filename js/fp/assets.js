@@ -1,17 +1,21 @@
 /* global Dune2 */
-/** Loads the PBR texture sets and sky used by the first-person view. */
+/** Loads the PBR texture sets, skies and horizon used by the first-person view. */
 (function (global) {
   'use strict';
   const D = (global.Dune2 = global.Dune2 || {});
   const BASE = 'assets/fp/';
   const SETS = {
-    sand: ['diff', 'nor', 'arm'],
+    sand: ['diff', 'nor'],
     rock: ['diff', 'nor', 'arm'],
-    cliff: ['diff', 'nor', 'arm'],
-    ground: ['diff', 'nor'],
+    dsand: ['diff', 'nor'],
+    gravel: ['diff', 'nor'],
+    dcliff: ['diff', 'nor'],
+    drock: ['diff', 'nor', 'arm'],
     armor: ['diff', 'nor', 'arm'],
     steel: ['diff', 'nor', 'arm'],
     concrete: ['diff', 'nor', 'arm'],
+    panel: ['diff', 'nor', 'arm'],
+    cladding: ['diff', 'nor', 'arm'],
   };
 
   function url(p) {
@@ -33,46 +37,20 @@
     }
   }
 
-  /** Sun direction from the brightest pixel of an equirect HDR. */
-  function findSun(THREE, tex) {
-    const { data, width, height } = tex.image;
-    const half = data instanceof Uint16Array;
-    const read = half ? (i) => THREE.DataUtils.fromHalfFloat(data[i]) : (i) => data[i];
-    let best = -1;
-    let bi = 0;
-    for (let y = 0; y < height / 2; y++) {
-      for (let x = 0; x < width; x++) {
-        const i = (y * width + x) * 4;
-        const l = read(i) + read(i + 1) + read(i + 2);
-        if (l > best) {
-          best = l;
-          bi = y * width + x;
-        }
-      }
-    }
-    const u = ((bi % width) + 0.5) / width;
-    const v = 1 - (Math.floor(bi / width) + 0.5) / height;
-    // Inverse of three's equirectUv: u = atan(z, x) / 2pi + 0.5, v = asin(y) / pi + 0.5.
-    const phi = (u - 0.5) * Math.PI * 2;
-    const el = (v - 0.5) * Math.PI;
-    return new THREE.Vector3(Math.cos(el) * Math.cos(phi), Math.sin(el), Math.cos(el) * Math.sin(phi)).normalize();
-  }
-
   D.FPAssets = {
     tex: {},
-    sky: null,
-    sunDir: null,
+    skies: {},
+    horizon: null,
     addons: null,
 
     async load(THREE) {
-      const [composer, render, bloom, output, shader, gtao, rgbe, gltf, skel, bgu] = await Promise.all([
+      const [composer, render, bloom, output, shader, gtao, gltf, skel, bgu] = await Promise.all([
         addon('postprocessing/EffectComposer.js'),
         addon('postprocessing/RenderPass.js'),
         addon('postprocessing/UnrealBloomPass.js'),
         addon('postprocessing/OutputPass.js'),
         addon('postprocessing/ShaderPass.js'),
         addon('postprocessing/GTAOPass.js'),
-        addon('loaders/RGBELoader.js'),
         addon('loaders/GLTFLoader.js'),
         addon('utils/SkeletonUtils.js'),
         addon('utils/BufferGeometryUtils.js'),
@@ -102,22 +80,23 @@
           );
         }
       }
+      for (const name of D.FPMood.names) {
+        jobs.push(
+          retry(() => loader.loadAsync(url(BASE + 'sky_' + name + '.jpg'))).then((t) => {
+            t.colorSpace = THREE.SRGBColorSpace;
+            t.wrapS = THREE.RepeatWrapping;
+            t.generateMipmaps = false;
+            t.minFilter = THREE.LinearFilter;
+            D.FPAssets.skies[name] = t;
+          })
+        );
+      }
       jobs.push(
-        retry(() => new rgbe.RGBELoader().loadAsync(url(BASE + 'sky.hdr'))).then((t) => {
-          t.mapping = THREE.EquirectangularReflectionMapping;
-          D.FPAssets.sky = t;
-          D.FPAssets.sunDir = findSun(THREE, t);
-          // Clamp the sun disc: the directional light supplies direct sunlight.
-          const data = t.image.data;
-          const half = data instanceof Uint16Array;
-          const cap = 3;
-          const capH = THREE.DataUtils.toHalfFloat(cap);
-          for (let i = 0; i < data.length; i++) {
-            if (half) {
-              if (THREE.DataUtils.fromHalfFloat(data[i]) > cap) data[i] = capH;
-            } else if (data[i] > cap) data[i] = cap;
-          }
-          t.needsUpdate = true;
+        retry(() => loader.loadAsync(url(BASE + 'horizon.jpg'))).then((t) => {
+          t.colorSpace = THREE.SRGBColorSpace;
+          t.wrapS = THREE.MirroredRepeatWrapping;
+          t.anisotropy = 4;
+          D.FPAssets.horizon = t;
         })
       );
       jobs.push(
