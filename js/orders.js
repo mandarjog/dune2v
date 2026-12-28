@@ -60,7 +60,7 @@
 
   /** Idle / attack-move / existing attack can hear. Move / harvest / deploy cannot. */
   function canHearRadio(u) {
-    if (!isCombatUnit(u)) return false;
+    if (!isCombatUnit(u) || u.pilot) return false;
     if (!u.order) return true;
     const t = u.order.type;
     if (t === 'attack' || t === 'attack-move') return true;
@@ -288,6 +288,7 @@
     for (let i = 0; i < n; i++) {
       if (pushX[i] === 0 && pushY[i] === 0) continue;
       const u = list[i];
+      if (u.pilot) continue;
       const nx = u.x + pushX[i];
       const ny = u.y + pushY[i];
       if (D.Map.isWalkable(game.map, Math.floor(nx), Math.floor(ny))) {
@@ -825,7 +826,7 @@
   }
 
   function isIdleWorker(u) {
-    if (!u || u.hp <= 0) return false;
+    if (!u || u.hp <= 0 || u.pilot) return false;
     if (u.type === 'harvester') {
       if (u.stuck) return true;
       const h = u.harvest;
@@ -839,7 +840,7 @@
   }
 
   function isIdleArmy(u) {
-    if (!u || u.hp <= 0) return false;
+    if (!u || u.hp <= 0 || u.pilot) return false;
     if (u.type === 'harvester' || u.type === 'mcv') return false;
     if (u.stuck) return true;
     const o = u.order;
@@ -879,7 +880,7 @@
         const u = game.units.find((x) => x.id === id);
         if (!u || u.owner !== (order._owner || u.owner)) continue;
         // only issue to living
-        if (u.hp <= 0) continue;
+        if (u.hp <= 0 || u.pilot) continue;
 
         if (order.type === 'deploy') {
           if (u.type !== 'mcv') continue;
@@ -1221,13 +1222,20 @@
       // 1) Idle acquire, then radio the blob, *then* walk — otherwise the
       //    front rank steps out of 2-tile hop range before friends hear.
       for (const u of game.units) {
-        if (u.hp <= 0) continue;
+        if (u.pilot && D.Pilot) D.Pilot.regroupEscorts(game, u);
+      }
+      for (const u of game.units) {
+        if (u.hp <= 0 || u.pilot) continue;
         if (!u.order) autoAcquire(game, u);
       }
       radioSpread(game);
 
       for (const u of game.units) {
         if (u.hp <= 0) continue;
+        if (u.pilot && D.Pilot) {
+          D.Pilot.tick(game, u, dt);
+          continue;
+        }
 
         // Saboteur passive: regenerate HP even when idle
         if (u.type === 'saboteur' && u.hp < u.hpMax) {
@@ -1418,6 +1426,11 @@
         }
 
         if (order.type === 'follow') {
+          const leader = order.escort && D.Pilot ? D.Pilot.escortLeader(game, u) : null;
+          if (leader) {
+            D.Pilot.tickEscort(game, u, leader, dt, () => repaths++ < maxRepaths);
+            continue;
+          }
           const target = D.Entities.getById(game, order.targetId);
           if (!target || target.hp <= 0 || target.tileW != null) {
             clearStuck(u);
@@ -1526,6 +1539,9 @@
 
       // Keep same-owner units from occupying identical cells (visual + combat clarity)
       applySeparation(game, dt);
+      if (D.Pilot) {
+        for (const u of game.units) if (u.pilot && u.hp > 0) D.Pilot.collide(game, u);
+      }
     },
 
     ensurePath(game, u, tx, ty, allowRepath) {

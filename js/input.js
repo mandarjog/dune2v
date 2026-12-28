@@ -193,6 +193,7 @@
       });
       window.addEventListener('keyup', (e) => {
         keys[e.code] = false;
+        if (D.FP) D.FP.onKeyUp(e);
         if (e.code === 'ArrowLeft' || e.code === 'KeyA') panKeys.left = false;
         if (e.code === 'ArrowRight' || e.code === 'KeyD') panKeys.right = false;
         if (e.code === 'ArrowUp' || e.code === 'KeyW') panKeys.up = false;
@@ -206,6 +207,7 @@
       // Middle-click / some trackpads
       canvas.addEventListener('auxclick', (e) => {
         if (game.phase !== 'playing') return;
+        if (D.FP && D.FP.isActive()) return;
         if (e.button === 1) {
           e.preventDefault();
           D.Input.rightClick(game, canvasPos(e, canvas), e);
@@ -236,6 +238,10 @@
         !game.spectator
       )
         return;
+      if (D.FP && D.FP.isActive()) {
+        panKeys.left = panKeys.right = panKeys.up = panKeys.down = false;
+        return;
+      }
       const speed = PAN_SPEED * dt;
       // Only panKeys (not raw keys.KeyA) so A attack-move never slides the camera
       const panned =
@@ -294,6 +300,8 @@
         if (e.code === 'Escape' && e.target.blur) e.target.blur();
         return;
       }
+
+      if (D.FP && D.FP.onKeyDown(e)) return;
 
       // Camera: arrows + WASD always pan. A is attack-move when units are selected.
       const unitCmd = D.Input.wantsUnitCommand(game);
@@ -870,6 +878,19 @@
       const pos = canvasPos(e, canvas);
       const o = me(game);
 
+      if (D.FP && D.FP.isActive()) {
+        e.preventDefault();
+        return;
+      }
+      if (D.FP && D.FP.isArmed()) {
+        e.preventDefault();
+        if (e.button === 0) {
+          const w = D.Renderer.screenToWorld(game, pos.x, pos.y);
+          D.FP.pick(w.x, w.y);
+        } else D.FP.setArmed(false);
+        return;
+      }
+
       // RMB, Ctrl/⌘+LMB, or Alt+LMB = issue order (trackpad-friendly)
       const orderClick =
         e.button === 2 ||
@@ -903,6 +924,7 @@
     onMouseMove(game, e) {
       if (!canvas || (game.phase !== 'playing' && !game.replay && !game.spectator))
         return;
+      if (D.FP && D.FP.isActive()) return;
       const pos = canvasPos(e, canvas);
       const world = D.Renderer.screenToWorld(game, pos.x, pos.y);
       game.hoverTile = { tx: Math.floor(world.x), ty: Math.floor(world.y) };
@@ -925,6 +947,7 @@
     onMouseUp(game, e) {
       if (game.phase !== 'playing' && !game.replay && !game.spectator) return;
       if (e.button !== 0) return;
+      if (D.FP && D.FP.isActive()) return;
       // Order clicks (Ctrl/⌘) were handled on mousedown
       if (D.Input.isOrderModifier(e) && !game.replay && !game.spectator) {
         dragging = false;
@@ -1118,6 +1141,7 @@
         !game.spectator
       )
         return;
+      if (D.FP && D.FP.isActive()) return;
       const pos = canvasPos(e, minimap);
       const map = game.map;
       if (!map) return;

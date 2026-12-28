@@ -1,0 +1,218 @@
+'use strict';
+const { describe, it, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const { Dune2: D } = require('./setup.js');
+
+function arena() {
+  const game = D.Game.create();
+  D.Scenario.startMassArmies(game, { perSide: 10, ai: false, sandworms: false });
+  D.config.features.sandworms = false;
+  D.config.features.recharge = true;
+  game.units = [];
+  const map = game.map;
+  map.tiles.fill(D.config.terrain.SAND);
+  D.Map.rebuildBlocked(game);
+  return game;
+}
+
+function run(game, n) {
+  for (let i = 0; i < n; i++) D.Game.tick(game, D.config.DT_SEC);
+}
+
+describe('Pilot', () => {
+  let game;
+  let tank;
+  beforeEach(() => {
+    game = arena();
+    tank = D.Entities.createUnit(game, 'combatTank', 'player', 48.5, 48.5);
+    tank.facing = 0;
+  });
+
+  it('only allows own vehicles in Mass armies', () => {
+    const inf = D.Entities.createUnit(game, 'infantry', 'player', 40, 40);
+    const foe = D.Entities.createUnit(game, 'combatTank', 'enemy', 60, 60);
+    assert.equal(D.Pilot.canPilot(game, tank), true);
+    assert.equal(D.Pilot.canPilot(game, inf), false);
+    assert.equal(D.Pilot.canPilot(game, foe), false);
+    D.Game.startSkirmish(game, D.MAPS.skirmish_large);
+    assert.equal(D.Pilot.available(game), false);
+  });
+
+  it('drives forward along facing and steers right', () => {
+    D.Pilot.enter(game, tank);
+    D.Pilot.setInput(tank, 1, 0);
+    run(game, 40);
+    assert.ok(tank.x > 49.5);
+    assert.ok(Math.abs(tank.y - 48.5) < 1e-6);
+    assert.ok(tank.pilot.speed <= D.config.units.combatTank.speed + 1e-9);
+    D.Pilot.setInput(tank, 0, 1);
+    run(game, 10);
+    // Facing +x, turning right points toward +y (down the map).
+    assert.ok(Math.sin(tank.facing) > 0.5);
+  });
+
+  it('stops at cliffs', () => {
+    D.Map.setTile(game.map, 50, 48, D.config.terrain.CLIFF);
+    D.Map.rebuildBlocked(game);
+    D.Pilot.enter(game, tank);
+    D.Pilot.setInput(tank, 1, 0);
+    run(game, 80);
+    assert.ok(tank.x < 50);
+  });
+
+  it('does not auto-fire or chase while piloted, and ignores orders', () => {
+    const foe = D.Entities.createUnit(game, 'harvester', 'enemy', 50.5, 48.5);
+    D.Pilot.enter(game, tank);
+    D.Orders.issue(game, [tank.id], { type: 'move', x: 30, y: 30 });
+    run(game, 40);
+    assert.equal(foe.hp, foe.hpMax);
+    assert.equal(tank.x, 48.5);
+    assert.ok(tank.pilot);
+  });
+
+  it('fires manually with the commander cooldown and magazine', () => {
+    const foe = D.Entities.createUnit(game, 'harvester', 'enemy', 51, 48.5);
+    D.Pilot.enter(game, tank);
+    assert.equal(tank.weapon.ammoMax, 8);
+    const r = D.Pilot.fire(game, tank, { targetId: foe.id });
+    assert.equal(r.ok, true);
+    assert.equal(r.targetId, foe.id);
+    assert.equal(game.projectiles[0].src, tank.id);
+    assert.equal(Math.floor(tank.weapon.ammo), 7);
+    assert.equal(D.Pilot.fire(game, tank, { targetId: foe.id }).reason, 'cooldown');
+    run(game, 20);
+    assert.ok(foe.hp < foe.hpMax);
+  });
+
+  it('recharges faster while piloted and restores the normal magazine on exit', () => {
+    D.Pilot.enter(game, tank);
+    tank.weapon.ammo = 0;
+    run(game, 40);
+    assert.ok(Math.abs(tank.weapon.ammo - 2) < 0.01, 'ammo ' + tank.weapon.ammo);
+    tank.weapon.ammo = 8;
+    D.Pilot.exit(game, tank);
+    assert.equal(tank.weapon.ammoMax, 3);
+    assert.equal(tank.weapon.ammo, 3);
+  });
+
+  it('triples HP while piloted and restores it on exit', () => {
+    tank.hp = 110;
+    D.Pilot.enter(game, tank);
+    assert.equal(tank.hpMax, 660);
+    assert.equal(tank.hp, 330);
+    tank.hp -= 30;
+    D.Pilot.exit(game, tank);
+    assert.equal(tank.hpMax, 220);
+    assert.equal(tank.hp, 100);
+  });
+
+  it('clamps ground fire to weapon range', () => {
+    D.Pilot.enter(game, tank);
+    const r = D.Pilot.fire(game, tank, { x: 80, y: 48.5 });
+    assert.equal(r.ok, true);
+    assert.ok(Math.abs(r.x - (48.5 + D.config.units.combatTank.weapon.range)) < 1e-6);
+  });
+
+  it('commands nearby units', () => {
+    const near = D.Entities.createUnit(game, 'trike', 'player', 46.5, 48.5);
+    const far = D.Entities.createUnit(game, 'trike', 'player', 20.5, 48.5);
+    const foe = D.Entities.createUnit(game, 'harvester', 'enemy', 56, 48.5);
+    D.Pilot.enter(game, tank);
+    assert.equal(D.Pilot.command(game, tank, 'follow').count, 1);
+    assert.equal(near.order.type, 'follow');
+    assert.equal(far.order, null);
+    D.Pilot.command(game, tank, 'fire', { targetId: foe.id });
+    assert.equal(near.order.type, 'attack');
+    assert.equal(near.order.targetId, foe.id);
+    D.Combat.kill(game, foe, 'player');
+    run(game, 3);
+    assert.equal(near.order.type, 'follow');
+    D.Pilot.command(game, tank, 'fire', { x: 50, y: 50 });
+    assert.equal(near.order.type, 'attack-ground');
+    assert.equal(near.order.x, 50);
+    D.Pilot.command(game, tank, 'hold');
+    assert.equal(near.order, null);
+  });
+
+  it('collides with other units instead of passing through', () => {
+    const other = D.Entities.createUnit(game, 'harvester', 'player', 50, 48.5);
+    D.Pilot.enter(game, tank);
+    D.Pilot.setInput(tank, 1, 0);
+    const min = D.Pilot.bodyRadius(tank) + D.Pilot.bodyRadius(other);
+    for (let i = 0; i < 60; i++) {
+      run(game, 1);
+      assert.ok(Math.hypot(tank.x - other.x, tank.y - other.y) >= min - 0.02);
+    }
+    assert.ok(tank.x < other.x);
+  });
+
+  it('escorts keep formation behind the pilot', () => {
+    const esc = [];
+    for (let i = 0; i < 6; i++) esc.push(D.Entities.createUnit(game, 'trike', 'player', 50 + (i % 3), 47 + Math.floor(i / 3) * 3));
+    D.Pilot.enter(game, tank);
+    D.Pilot.command(game, tank, 'follow');
+    D.Pilot.setInput(tank, 0.5, 0);
+    for (let i = 0; i < 120; i++) {
+      run(game, 1);
+      for (const e of esc) assert.ok(Math.hypot(e.x - tank.x, e.y - tank.y) >= D.Pilot.bodyRadius(e) + D.Pilot.bodyRadius(tank) - 0.02);
+    }
+    D.Pilot.setInput(tank, 0, 0);
+    run(game, 80);
+    for (const e of esc) {
+      assert.ok(e.x < tank.x, 'escort behind pilot');
+      assert.ok(Math.hypot(e.x - tank.x, e.y - tank.y) < 5);
+    }
+  });
+
+  it('returns the unit to normal control on exit', () => {
+    D.Pilot.enter(game, tank);
+    D.Pilot.exit(game, tank);
+    D.Orders.issue(game, [tank.id], { type: 'move', x: 40.5, y: 48.5 });
+    assert.equal(tank.order.type, 'move');
+  });
+});
+
+describe('FPFrame', () => {
+  it('round-trips facing through yaw', () => {
+    for (const f of [0, 0.7, Math.PI / 2, 2.5, -1.2]) {
+      const back = D.FPFrame.facingFromYaw(D.FPFrame.yaw(f));
+      assert.ok(Math.abs(D.FPFrame.angleDiff(f, back)) < 1e-9);
+    }
+  });
+});
+
+describe('FPFlight', () => {
+  const flat = () => 0;
+  const bounds = { w: 960, h: 960 };
+  function craft() {
+    return { x: 480, y: 60, z: 480, heading: 0, pitch: 0, roll: 0, speed: 38, wantHeading: 0, wantPitch: 0, takeoff: 0, spotted: new Set(), owner: 'player' };
+  }
+  it('glides forward along its heading and banks right on a right turn', () => {
+    const f = craft();
+    for (let i = 0; i < 60; i++) D.FPFlight.step(f, {}, 1 / 60, flat, bounds);
+    assert.ok(f.x > 510 && Math.abs(f.z - 480) < 1e-6);
+    for (let i = 0; i < 30; i++) D.FPFlight.step(f, { turn: 1 }, 1 / 60, flat, bounds);
+    assert.ok(Math.sin(f.heading) > 0.1);
+    assert.ok(f.roll < 0);
+  });
+  it('boosts faster and never drops into the ground', () => {
+    const f = craft();
+    for (let i = 0; i < 180; i++) D.FPFlight.step(f, { boost: true }, 1 / 60, flat, bounds);
+    assert.ok(f.speed > 80);
+    for (let i = 0; i < 300; i++) D.FPFlight.step(f, { lift: -1 }, 1 / 60, flat, bounds);
+    assert.ok(f.y >= D.FPFlight.MIN_ALT * 0.6 - 1e-6);
+  });
+  it('launches toward the enemy and spots hostiles', () => {
+    const game = D.Game.create();
+    D.Scenario.startMassArmies(game, { perSide: 10, ai: false, sandworms: false });
+    const f = D.FPFlight.launch(game, flat);
+    const foe = game.buildings.find((b) => b.owner === 'enemy' && b.type === 'constructionYard');
+    const c = D.Entities.buildingCenter(foe);
+    const want = Math.atan2(c.y - D.FPFrame.toMapY(f.z), c.x - D.FPFrame.toMapX(f.x));
+    assert.ok(Math.abs(D.FPFrame.angleDiff(f.heading, want)) < 1e-6);
+    f.x = D.FPFrame.toWorldX(c.x);
+    f.z = D.FPFrame.toWorldZ(c.y);
+    assert.ok(D.FPFlight.scan(game, f).fresh > 0);
+    assert.equal(D.FPFlight.scan(game, f).fresh, 0);
+  });
+});

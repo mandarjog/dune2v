@@ -34,6 +34,14 @@
       regenSec: 20,
     },
 
+    /** Weapon boost for the vehicle the commander is driving. */
+    pilot: {
+      magazine: 8,
+      regenSec: 8,
+      cooldownScale: 0.4,
+      hpScale: 3,
+    },
+
     /**
      * Short-range radio: engaged combat units share their target with
      * friends within radioRange tiles (Chebyshev). Hops iterate the blob

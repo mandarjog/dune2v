@@ -129,6 +129,7 @@
     D.Input.init(game, canvas, minimap);
     if (D.Net) D.Net.init(game);
     D.UI.init(game);
+    if (D.FP) D.FP.init(game);
     D.Loop.start(game);
 
     // Persist on tab close / refresh (SP only)

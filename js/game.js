@@ -187,6 +187,7 @@
       game.rngSeed = seed;
       game.phase = 'playing';
       game.tick = 0;
+      game.scenario = null;
       game.winner = null;
       game.eliminated = {};
       game.alerts = [];
@@ -548,6 +549,9 @@
         const nUnits = game.units ? game.units.length : 0;
         const local = game.localOwner || 'player';
         D.Map.recomputeFog(game, local);
+        if (game.recon && game.recon.owner === local) {
+          D.Map.stampSight(game, local, game.recon.x, game.recon.y, game.recon.r);
+        }
         const others = owners.filter((o) => o !== local);
         const stagger =
           others.length > 0 &&

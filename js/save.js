@@ -51,6 +51,7 @@
         savedAt: Date.now(),
         phase: game.phase === 'paused' ? 'playing' : game.phase,
         tick: game.tick,
+        ...(game.scenario ? { scenario: game.scenario } : {}),
         // FFA / MP: required for correct win/loss + replay re-sim
         winner: game.winner != null ? game.winner : null,
         activeOwners: (game.activeOwners || ['player', 'enemy']).slice(),
@@ -103,13 +104,13 @@
           owner: u.owner,
           x: u.x,
           y: u.y,
-          hp: u.hp,
-          hpMax: u.hpMax,
+          hp: u.pilot && D.Pilot ? D.Pilot.baseHp(u).hp : u.hp,
+          hpMax: u.pilot && D.Pilot ? D.Pilot.baseHp(u).hpMax : u.hpMax,
           facing: u.facing,
           order: u.order,
           orders: u.orders,
           path: u.path,
-          weapon: u.weapon,
+          weapon: u.pilot && D.Pilot ? D.Pilot.baseWeapon(u) : u.weapon,
           cargo: u.cargo,
           cargoMax: u.cargoMax,
           harvest: u.harvest,
@@ -650,6 +651,7 @@
         game.phase = 'playing';
       }
       game.tick = data.tick || 0;
+      game.scenario = data.scenario || null;
       game.winner = data.winner != null ? data.winner : null;
       game.activeOwners =
         data.activeOwners && data.activeOwners.length

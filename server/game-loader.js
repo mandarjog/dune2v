@@ -21,6 +21,7 @@ const SCRIPTS = [
   'js/orders.js',
   'js/economy.js',
   'js/combat.js',
+  'js/pilot.js',
   'js/ai.js',
   'js/sandworm.js',
   'js/game.js',

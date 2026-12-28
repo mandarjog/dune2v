@@ -22,6 +22,7 @@ SCRIPTS=(
   "$ROOT/js/telemetry.js"
   "$ROOT/js/economy.js"
   "$ROOT/js/combat.js"
+  "$ROOT/js/pilot.js"
   "$ROOT/js/ai.js"
   "$ROOT/js/game.js"
   "$ROOT/js/scenario.js"

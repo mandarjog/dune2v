@@ -44,8 +44,9 @@
       entity.weapon.ammo = max;
       return;
     }
-    const fullSec =
-      (D.config.recharge && D.config.recharge.regenSec) != null
+    const fullSec = entity.pilot
+      ? D.config.pilot.regenSec
+      : (D.config.recharge && D.config.recharge.regenSec) != null
         ? D.config.recharge.regenSec
         : 20;
     const rate = max / Math.max(0.5, fullSec);
@@ -61,7 +62,7 @@
     if (!ensureMagazine(entity, wdef)) return true; // no magazine / feature off
     const n = Math.floor(entity.weapon.ammo || 0);
     const v = volleySize(wdef);
-    if (!v) return n >= 1;
+    if (!v || entity.pilot) return n >= 1;
     if ((entity.weapon.volleyLeft | 0) > 0) return n >= 1;
     return n >= v;
   }
@@ -185,6 +186,8 @@
     const special = !!(attacker.type && D.config.units[attacker.type]?.special);
     game.fx.push({
       type: 'tracer',
+      src: attacker.id,
+      wk: weapon.kind,
       x0: from.x,
       y0: from.y,
       x1: tc.x,
@@ -197,6 +200,8 @@
     });
     game.fx.push({
       type: 'muzzle',
+      src: attacker.id,
+      wk: weapon.kind,
       x: from.x,
       y: from.y,
       life: special ? 0.16 : 0.1,
@@ -214,6 +219,8 @@
         : { x: attacker.x, y: attacker.y };
     game.fx.push({
       type: 'tracer',
+      src: attacker.id,
+      wk: weapon.kind,
       x0: from.x,
       y0: from.y,
       x1: wx,
@@ -224,6 +231,8 @@
     });
     game.fx.push({
       type: 'muzzle',
+      src: attacker.id,
+      wk: weapon.kind,
       x: from.x,
       y: from.y,
       life: 0.1,
@@ -231,7 +240,7 @@
       owner: attacker.owner,
       color: tracerColor(attacker.owner),
     });
-    game.fx.push({ type: 'explode', x: wx, y: wy, life: 0.18, r: 0.3 });
+    game.fx.push({ type: 'explode', x: wx, y: wy, life: 0.18, r: 0.3, wk: weapon.kind, impact: true });
     // Tiny splash so ground fire can still tag units at the aim point
     splashAt(game, wx, wy, weapon, attacker.owner, 0.85);
   }
@@ -281,6 +290,7 @@
     else if (isSiege) speed = base * 0.55;
     game.projectiles.push({
       id: D.Entities.nextFxId ? D.Entities.nextFxId() : D.Entities.nextId(),
+      src: attacker.id,
       x: from.x,
       y: from.y,
       tx: tc.x,
@@ -299,6 +309,8 @@
     game.fx = game.fx || [];
     game.fx.push({
       type: 'muzzle',
+      src: attacker.id,
+      wk: weapon.kind,
       x: from.x,
       y: from.y,
       life: isLrt || isSiege ? 0.2 : 0.12,
@@ -316,6 +328,34 @@
       const minR = weapon.minRange != null ? weapon.minRange : 0;
       if (minR > 0 && dist < minR) return false;
       return true;
+    },
+
+    /** Whether this unit could fire right now. */
+    weaponReady(u) {
+      const def = u && D.config.units[u.type];
+      if (!def || !def.weapon || !u.weapon) return false;
+      return u.weapon.cooldownLeft <= 0 && canExpendShot(u, def.weapon);
+    },
+
+    manualCooldown(w) {
+      return w.cooldown * D.config.pilot.cooldownScale;
+    },
+
+    /** One player-triggered shot with the commander's faster weapon. */
+    fireManual(game, u, target, x, y) {
+      const def = D.config.units[u.type];
+      const w = def && def.weapon;
+      if (!w || !u.weapon) return { ok: false, reason: 'unarmed' };
+      if (u.weapon.cooldownLeft > 0) return { ok: false, reason: 'cooldown' };
+      if (!canExpendShot(u, w)) return { ok: false, reason: 'ammo' };
+      if (w.projectile) {
+        if (target) fireProjectile(game, u, target, w);
+        else fireProjectile(game, u, null, w, { x, y });
+      } else if (target) fireHitscan(game, u, target, w);
+      else fireHitscanGround(game, u, x, y, w);
+      u.weapon.cooldownLeft = D.Combat.manualCooldown(w);
+      expendShot(u, w);
+      return { ok: true, targetId: target ? target.id : null, x, y };
     },
 
     resolveTarget(game, u) {
@@ -400,13 +440,21 @@
         // explosion fx
         const c = D.Entities.buildingCenter(target);
         game.fx = game.fx || [];
-        game.fx.push({ type: 'explode', x: c.x, y: c.y, life: 0.4, r: 0.8 });
+        game.fx.push({ type: 'explode', x: c.x, y: c.y, life: 0.4, r: 0.8, kill: 'building', owner: target.owner });
         D.Entities.removeBuilding(game, target);
         D.Economy.tickPower(game);
         D.Economy.recalcSpiceCap(game);
       } else {
         game.fx = game.fx || [];
-        game.fx.push({ type: 'explode', x: target.x, y: target.y, life: 0.25, r: 0.4 });
+        game.fx.push({
+          type: 'explode',
+          x: target.x,
+          y: target.y,
+          life: 0.25,
+          r: 0.4,
+          kill: D.Entities.targetKind(target),
+          owner: target.owner,
+        });
         D.Entities.removeUnit(game, target);
       }
     },
@@ -420,6 +468,12 @@
         const def = D.config.units[u.type];
         if (!def || !def.weapon) continue;
         u.weapon.cooldownLeft = Math.max(0, u.weapon.cooldownLeft - dt);
+
+        // Piloted vehicles fire only through fireManual.
+        if (u.pilot) {
+          tickMagazine(u, def.weapon, dt);
+          continue;
+        }
 
         // Attack-ground: fire at a fixed map point (even if empty)
         if (u.order && u.order.type === 'attack-ground') {
@@ -540,7 +594,16 @@
             splashAt(game, p.tx, p.ty, p.weapon, p.owner, p.heavy ? 1.1 : 0.8);
           }
           game.fx = game.fx || [];
-          game.fx.push({ type: 'explode', x: p.tx, y: p.ty, life: 0.15, r: 0.25 });
+          game.fx.push({
+            type: 'explode',
+            x: p.tx,
+            y: p.ty,
+            life: 0.15,
+            r: 0.25,
+            wk: 'shell',
+            impact: true,
+            heavy: !!p.heavy,
+          });
           game.projectiles.splice(i, 1);
         } else {
           p.x += (dx / dist) * step;

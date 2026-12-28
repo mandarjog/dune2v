@@ -72,6 +72,7 @@
         const nU = game.units ? game.units.length : 0;
         const maxCatch = nU > 80 ? (speed > 1 ? 6 : 3) : speed > 1 ? 12 : 5;
         while (D.Loop._accMs >= stepMs && guard < maxCatch) {
+          if (D.FP) D.FP.beforeTick();
           D.Game.tick(game, dtSec);
           D.Loop._accMs -= stepMs;
           guard++;
@@ -81,7 +82,9 @@
         D.Loop._accMs = 0;
       }
 
-      if (D.Renderer) D.Renderer.draw(game);
+      const alpha = Math.max(0, Math.min(1, D.Loop._accMs / stepMs));
+      const fpDrawn = D.FP && D.FP.frame(frameMs / 1000, alpha);
+      if (!fpDrawn && D.Renderer) D.Renderer.draw(game);
       if (D.UI) {
         // HUD stats; selection panel only rebuilds when signature changes.
         // MP clients don't advance tick locally — refresh on a time cadence too.

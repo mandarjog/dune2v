@@ -344,6 +344,7 @@
           (D.config.features.sandworms ? 'ON' : 'OFF') +
           '. You = Atreides.'
       );
+      game.scenario = 'mass';
       if (game.stats) {
         game.stats.scenario = 'mass';
         game.stats.scenarioPerSide = perSide;
