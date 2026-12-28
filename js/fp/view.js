@@ -1,5 +1,5 @@
 /* global Dune2 */
-/** First-person vehicle view layered over the Mass armies scenario. */
+/** First-person vehicle view layered over single-player games. */
 (function (global) {
   'use strict';
   const D = (global.Dune2 = global.Dune2 || {});

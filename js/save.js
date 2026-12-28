@@ -46,6 +46,17 @@
       if (!game || !game.map || game.phase === 'menu') return null;
       const map = game.map;
       const n = map.width * map.height;
+      const temp = game._reconTemp;
+      if (temp) {
+        for (const i of temp.tiles) temp.explored[i] = 0;
+        game._reconTemp = null;
+        try {
+          return D.Save.serialize(game);
+        } finally {
+          for (const i of temp.tiles) temp.explored[i] = 1;
+          game._reconTemp = temp;
+        }
+      }
       return {
         v: SAVE_VERSION,
         savedAt: Date.now(),

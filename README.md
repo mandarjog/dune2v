@@ -115,9 +115,9 @@ Classic RTS keys where possible; trackpad alternatives in parentheses.
 | Minimap click | Jump camera |
 | Esc | Pause (also saves) |
 
-### First-person vehicle view (Mass armies)
+### First-person vehicle view (single player)
 
-In **Mass armies (test)**, click **Enter vehicle** and then one of your vehicles, or select a vehicle and press **V**. Game speed drops to 1× while you drive.
+In single player, click **Enter vehicle** and then one of your vehicles, or select a vehicle and press **V**. Game speed drops to 1× while you drive.
 
 | Input | Action |
 |-------|--------|
@@ -132,7 +132,7 @@ In **Mass armies (test)**, click **Enter vehicle** and then one of your vehicles
 | M | Toggle voice callouts |
 | Esc | Exit vehicle |
 
-### Ornithopter reconnaissance (Mass armies)
+### Ornithopter reconnaissance (single player)
 
 Click **Ornithopter** or press **O** to take off from your base. Steer with the mouse, **W/S** change speed, **Shift** boosts, **A/D** bank, **Space/C** climb and descend, **V** switches to the cockpit, and **Esc** lands.
 

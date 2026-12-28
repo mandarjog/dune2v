@@ -28,13 +28,15 @@ describe('Pilot', () => {
     tank.facing = 0;
   });
 
-  it('only allows own vehicles in Mass armies', () => {
+  it('only allows own vehicles in single player', () => {
     const inf = D.Entities.createUnit(game, 'infantry', 'player', 40, 40);
     const foe = D.Entities.createUnit(game, 'combatTank', 'enemy', 60, 60);
     assert.equal(D.Pilot.canPilot(game, tank), true);
     assert.equal(D.Pilot.canPilot(game, inf), false);
     assert.equal(D.Pilot.canPilot(game, foe), false);
     D.Game.startSkirmish(game, D.MAPS.skirmish_large);
+    assert.equal(D.Pilot.available(game), true);
+    game.multiplayer = true;
     assert.equal(D.Pilot.available(game), false);
   });
 
@@ -214,5 +216,27 @@ describe('FPFlight', () => {
     f.z = D.FPFrame.toWorldZ(c.y);
     assert.ok(D.FPFlight.scan(game, f).fresh > 0);
     assert.equal(D.FPFlight.scan(game, f).fresh, 0);
+  });
+});
+
+describe('Ornithopter recon fog', () => {
+  it('opens fog temporarily and closes it again', () => {
+    const game = D.Game.create();
+    D.Scenario.startMassArmies(game, { perSide: 10, ai: false, sandworms: false, fog: true });
+    D.Map.initFog(game);
+    D.Map.recomputeFog(game, 'player');
+    const i = D.Map.idx(game.map, 48, 48);
+    assert.equal(game.fog.player.explored[i], 0);
+    game.recon = { owner: 'player', x: 48.5, y: 48.5, r: 5 };
+    run(game, 1);
+    assert.equal(game.fog.player.visible[i], 1);
+    assert.equal(game.fog.player.explored[i], 1);
+    game.recon = null;
+    run(game, 20);
+    assert.equal(game.fog.player.visible[i], 1, 'lingers briefly');
+    run(game, 80);
+    assert.equal(game.fog.player.visible[i], 0);
+    assert.equal(game.fog.player.explored[i], 0);
+    assert.equal(game.reconTrail, null);
   });
 });

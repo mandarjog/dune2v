@@ -177,9 +177,67 @@
       return !!D.config.features.fog;
     },
 
+    /**
+     * Temporary recon sight: tiles the ornithopter passes over stay open for
+     * a few seconds, then return to whatever fog state they had before.
+     */
+    applyRecon(game, owner) {
+      const fog = game.fog[owner];
+      const r = game.recon;
+      let trail = game.reconTrail;
+      if (!fog || (!r && !trail)) return;
+      if (!D.Map.fogEnabled(game)) {
+        game.reconTrail = null;
+        return;
+      }
+      if (trail && (trail.owner !== owner || trail.map !== game.map)) trail = game.reconTrail = null;
+      if (r && r.owner === owner) {
+        if (!trail) trail = game.reconTrail = { owner, map: game.map, until: new Map() };
+        const map = game.map;
+        const R = Math.ceil(r.r);
+        const x0 = Math.floor(r.x);
+        const y0 = Math.floor(r.y);
+        const until = game.tick + Math.round((r.linger != null ? r.linger : 4) / D.config.DT_SEC);
+        for (let dy = -R; dy <= R; dy++) {
+          for (let dx = -R; dx <= R; dx++) {
+            if (dx * dx + dy * dy > r.r * r.r) continue;
+            const tx = x0 + dx;
+            const ty = y0 + dy;
+            if (!inBounds(map, tx, ty)) continue;
+            trail.until.set(idx(map, tx, ty), until);
+          }
+        }
+      }
+      if (!trail) return;
+      const temp = [];
+      for (const [i, until] of trail.until) {
+        if (until <= game.tick) {
+          trail.until.delete(i);
+          continue;
+        }
+        fog.visible[i] = 1;
+        if (!fog.explored[i]) {
+          fog.explored[i] = 1;
+          temp.push(i);
+        }
+      }
+      if (temp.length) game._reconTemp = { owner, explored: fog.explored, tiles: temp };
+      if (!trail.until.size) game.reconTrail = null;
+      game._fogDrawDirty = true;
+    },
+
+    /** Undo the temporary explored flags before the next fog recompute. */
+    clearRecon(game, owner) {
+      const temp = game._reconTemp;
+      if (!temp || temp.owner !== owner) return;
+      for (const i of temp.tiles) temp.explored[i] = 0;
+      game._reconTemp = null;
+    },
+
     recomputeFog(game, owner) {
       const fog = game.fog[owner];
       if (!fog) return;
+      D.Map.clearRecon(game, owner);
       fog.visible.fill(0);
 
       if (!D.Map.fogEnabled(game)) {

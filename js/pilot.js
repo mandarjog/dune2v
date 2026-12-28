@@ -109,7 +109,7 @@
     available(game) {
       return !!(
         game &&
-        game.scenario === 'mass' &&
+        game.map &&
         !game.multiplayer &&
         !game.replay &&
         !game.spectator &&
