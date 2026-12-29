@@ -45,3 +45,15 @@ describe('First World War tanks', () => {
     assert.equal(W.aim([free], 3, 0, null), free);
   });
 });
+
+describe('Tank hit zones', () => {
+  it('tells tracks, crew and armor apart on an A7V', () => {
+    const zones = W.hitZones('ger', 'combatTank', [{ x: 1.05, w: 0.5, pts: [[-3, 0.05], [3, 0.05], [3, 0.85], [-3, 0.85]] }]);
+    const side = (y, z) => (W.pick(zones, [30, y, z], [-1, 0, 0]) || {}).part;
+    assert.equal(side(0.5, 0), 'track');
+    assert.equal(side(1.6, 0), 'crew');
+    assert.equal(side(3.0, 0), 'crew');
+    assert.equal(side(1.8, 2.6), 'hull');
+    assert.equal(side(6, 0), undefined);
+  });
+});

@@ -181,6 +181,12 @@
     return null;
   }
 
+  /** With the angled 3D camera, choose by what is drawn under the cursor. */
+  function pickOnScreen(game, pos, world) {
+    if (D.Command && D.Command.active()) return D.Command.pick(game, pos.x, pos.y);
+    return pickAt(game, world.x, world.y);
+  }
+
   D.Input = {
     init(game, gameCanvas, minimapCanvas) {
       gameRef = game;
@@ -263,6 +269,9 @@
         const u = D.Entities.getById(game, game.cameraFollowId);
         if (!u || u.hp <= 0) {
           game.cameraFollowId = null;
+        } else if (D.Command && D.Command.active()) {
+          const p = D.Command.shown(u);
+          centerCameraOn(game, p.x, p.y);
         } else {
           centerCameraOn(game, u.x, u.y);
         }
@@ -885,7 +894,9 @@
       if (D.FP && D.FP.isArmed()) {
         e.preventDefault();
         if (e.button === 0) {
-          const w = D.Renderer.screenToWorld(game, pos.x, pos.y);
+          let w = D.Renderer.screenToWorld(game, pos.x, pos.y);
+          const seen = D.Command && D.Command.active() && D.Command.pick(game, pos.x, pos.y);
+          if (seen && seen.kind === 'unit') w = seen.entity;
           D.FP.pick(w.x, w.y);
         } else D.FP.setArmed(false);
         return;
@@ -970,7 +981,7 @@
       if (w < 4 && h < 4) {
         // click select
         const world = D.Renderer.screenToWorld(game, pos.x, pos.y);
-        const hit = pickAt(game, world.x, world.y);
+        const hit = pickOnScreen(game, pos, world);
         if (hit && (anyOwner || hit.entity.owner === o)) {
           const id = hit.entity.id;
           const now = performance.now();
@@ -1014,10 +1025,9 @@
             (u) =>
               (anyOwner || u.owner === o) &&
               u.hp > 0 &&
-              u.x >= minX &&
-              u.x <= maxX &&
-              u.y >= minY &&
-              u.y <= maxY
+              (D.Command && D.Command.active()
+                ? D.Command.inBox(game, u, box)
+                : u.x >= minX && u.x <= maxX && u.y >= minY && u.y <= maxY)
           )
           .map((u) => u.id);
         if (shift) {
@@ -1063,7 +1073,7 @@
 
       if (!units.length) return;
 
-      const hit = pickAt(game, world.x, world.y);
+      const hit = pickOnScreen(game, pos, world);
 
       // attack enemy
       if (hit && hit.kind === 'unit' && hit.entity.owner === enemy) {

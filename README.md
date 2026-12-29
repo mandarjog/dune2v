@@ -115,6 +115,12 @@ Classic RTS keys where possible; trackpad alternatives in parentheses.
 | Minimap click | Jump camera |
 | Esc | Pause (also saves) |
 
+Vehicles move at full speed on rock and concrete and at 60% speed on sand, dunes and spice.
+
+### 3D command view (single player)
+
+Single-player games draw the map live in 3D from an angled overhead camera. Scroll the mouse wheel to zoom. Multiplayer, spectating and browsers without WebGL use the classic 2D map, which `?view=2d` also selects.
+
 ### First-person vehicle view (single player)
 
 In single player, click **Enter vehicle** and then one of your vehicles, or select a vehicle and press **V**. Game speed drops to 1× while you drive.
@@ -131,11 +137,13 @@ In single player, click **Enter vehicle** and then one of your vehicles, or sele
 | Tab | Free the mouse |
 | M | Toggle voice callouts (they cycle through English, Chinese, Marathi and Hindi) |
 | R | Start or stop recording a video |
-| Esc | Exit vehicle |
+| Esc | Free the mouse, then press again to exit |
 
 The **Record** button, or **R**, records the 3D view with its sound effects in a vehicle or the ornithopter. Stopping or leaving the view downloads the clip. Clips leave out the HUD and the spoken voice callouts.
 
-In the 3D view every army fields First World War tanks and infantry: Atreides are American, Harkonnen German and Ordos British. This changes only how they look.
+While you drive, each tank has weak spots, and the target label names the one under your crosshair. Two hits on the **tracks** immobilize the tank, though it can still shoot. A hit in the **crew** compartment is critical: the first sets it belching smoke and the second destroys it. Hits elsewhere do normal damage.
+
+In 3D every army fields First World War tanks and infantry: Atreides are American, Harkonnen German and Ordos British. This changes only how they look.
 
 | Unit | Atreides (USA) | Harkonnen (Germany) | Ordos (UK) |
 |------|----------------|---------------------|------------|
@@ -154,7 +162,7 @@ Wind gusts blow dust across the map from time to time, alternating between south
 
 ### Ornithopter reconnaissance (single player)
 
-Click **Ornithopter** or press **O** to take off from your base. Steer with the mouse, **W/S** change speed, **Shift** boosts, **A/D** bank, **Space/C** climb and descend, **V** switches to the cockpit, and **Esc** lands.
+Click **Ornithopter** or press **O** to take off from your base. Steer with the mouse, **W/S** change speed, **Shift** boosts, **A/D** bank, **Space/C** climb and descend, **V** switches to the cockpit, and pressing **Esc** twice lands.
 
 ### Save / refresh
 

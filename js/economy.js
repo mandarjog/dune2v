@@ -329,6 +329,7 @@
           const hpPerSec = u.hpMax / (bt * factor);
           u.hp = Math.min(u.hpMax, u.hp + hpPerSec * dt);
           u._repairing = true;
+          if (u.hp >= u.hpMax && (u.trackHits || u.critHits)) u.trackHits = u.critHits = 0;
           claimed.add(u.id);
         }
       }

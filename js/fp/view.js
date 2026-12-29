@@ -72,6 +72,8 @@
     flight: null,
     cockpit: false,
   };
+  let cmd = null; // the live 3D command view while it owns the scene
+  const snd = new Proxy({}, { get: (_, k) => (cmd ? () => {} : D.FPAudio[k]) });
   let craft = null;
   let markers = null;
 
@@ -142,6 +144,8 @@
        <div class="fp-cross"><i></i><i></i><i></i><i></i></div>
        <div class="fp-target"></div>
        <div class="fp-toast"></div>
+       <div class="fp-hit"></div>
+       <div class="fp-resume hidden"></div>
        <div class="fp-compass"><div class="fp-compass-strip"></div></div>
        <div class="fp-voice"><b></b><span></span></div>
        <div class="fp-status">
@@ -154,11 +158,11 @@
        <div class="fp-squad"></div>
        <div class="fp-keys">
          <b>W/S</b> drive · <b>A/D</b> steer · <b>Mouse</b> aim · <b>Click/Space</b> fire<br>
-         <b>F</b> squad fire · <b>G</b> follow me · <b>X</b> hold · <b>Tab</b> free mouse · <b>M</b> voice · <b>R</b> record · <b>Esc</b> exit
+         <b>F</b> squad fire · <b>G</b> follow me · <b>X</b> hold · <b>Tab</b> free mouse · <b>M</b> voice · <b>R</b> record · <b>Esc Esc</b> exit
        </div>
        <div class="fp-keys fp-flykeys">
          <b>Mouse</b> steer · <b>W/S</b> speed · <b>Shift</b> boost · <b>A/D</b> bank<br>
-         <b>Space/C</b> climb/descend · <b>V</b> cockpit · <b>Tab</b> free mouse · <b>M</b> voice · <b>R</b> record · <b>Esc</b> land
+         <b>Space/C</b> climb/descend · <b>V</b> cockpit · <b>Tab</b> free mouse · <b>M</b> voice · <b>R</b> record · <b>Esc Esc</b> land
        </div>
        <button type="button" class="corner-btn fp-exit" id="btn-fp-exit">Exit vehicle</button>
        <button type="button" class="corner-btn fp-record" id="btn-fp-record" title="Record the 3D view with sound (R)">Record (R)</button>
@@ -172,6 +176,8 @@
     els.cross = q('.fp-cross');
     els.target = q('.fp-target');
     els.toast = q('.fp-toast');
+    els.hit = q('.fp-hit');
+    els.resume = q('.fp-resume');
     els.voice = q('.fp-voice');
     els.compass = q('.fp-compass-strip');
     const names = { 0: 'N', 90: 'E', 180: 'S', 270: 'W' };
@@ -454,6 +460,7 @@
     fx.setWind(breeze.x, breeze.z);
     fx.setLight(sunDir, m.sun, sun.intensity, m.hemiSky);
     weather.setLight(sunDir, m.glowStrength * (1 - k * 0.7), sun.color);
+    if (cmd) return cmd.light(s, dt, fogDensity());
     weather.update(s, camera.position, terrain, !!st.flight, dt);
     D.FPAudio.weather(s.wind, k);
     if (st.weatherSeq !== s.seq) {
@@ -476,23 +483,30 @@
     shellStart.clear();
     wrecks.length = 0;
     clearRemains();
-    if (fx) fx.clear();
+    if (fx) {
+      fx.clear();
+      fx.clearTracks();
+    }
     if (pennants) {
       pennants.begin(0, 0);
       pennants.end();
     }
   }
 
+  function ensureTerrainSwap() {
+    if (!terrain) return;
+    scene.remove(terrain.group);
+    terrain.group.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) o.material.dispose();
+    });
+    terrain = null;
+  }
+
   function ensureTerrain() {
     if (terrainMap === game.map) return;
     clearEntities();
-    if (terrain) {
-      scene.remove(terrain.group);
-      terrain.group.traverse((o) => {
-        if (o.geometry) o.geometry.dispose();
-        if (o.material) o.material.dispose();
-      });
-    }
+    ensureTerrainSwap();
     terrain = D.FPTerrain.build(THREE, game.map);
     terrainMap = game.map;
     scene.add(terrain.group);
@@ -528,6 +542,7 @@
 
   function lockFailed() {
     // Browsers refuse a re-lock right after Esc; only a view that never locked falls back.
+    if (st.everLocked && st.active && !st.locked && performance.now() - (st.lostAt || 0) < 2500) toast('Click again in a moment to take the mouse');
     if (st.everLocked || st.noLock || !st.active) return;
     st.noLock = true;
     toast('Hold right mouse and drag to aim');
@@ -554,15 +569,28 @@
     const was = st.locked;
     st.locked = document.pointerLockElement === els.canvas;
     if (st.locked) {
-      st.releasing = false;
+      st.releasing = st.lostLock = false;
+      syncResume();
       st.everLocked = true;
       st.noLock = false;
       return;
     }
     st.fireHeld = false;
     // The browser swallows Esc while locked; treat that unlock as exit.
-    if (was && st.active && !st.releasing) D.FP.exit();
+    // Browsers keep Esc to themselves while the pointer is locked, and drop the
+    // lock for other reasons too. Stay in the view and let the next Esc leave it.
+    if (was && st.active) {
+      st.lostAt = performance.now();
+      st.lostLock = !st.releasing;
+    }
+    syncResume();
     st.releasing = false;
+  }
+
+  function syncResume() {
+    const show = st.active && st.lostLock && !st.locked;
+    els.resume.classList.toggle('hidden', !show);
+    if (show) els.resume.innerHTML = 'Mouse released · <b>Click</b> to resume · <b>Esc</b> to ' + (st.flight ? 'land' : 'leave the vehicle');
   }
 
   function onMouseDown(e) {
@@ -632,6 +660,10 @@
     const aim = computeAim(u);
     const r = D.Pilot.fire(game, u, aim);
     if (r.ok) {
+      if (aim.at) {
+        const p = (game.projectiles || [])[game.projectiles.length - 1];
+        if (p && p.src === u.id && D.config.units[u.type].weapon.projectile) aimedShots.set(p.id, aim.at);
+      }
       const kind = D.config.units[u.type].weapon.kind;
       st.recoil = kind === 'shell' ? 1 : 0.25;
       st.shake = Math.max(st.shake, kind === 'shell' ? 0.5 : 0.08);
@@ -684,6 +716,31 @@
     return (def && def.name) || e.type;
   }
 
+  const aimedShots = new Map(); // projectile id -> spot on the target's hull
+  const PART_LABEL = { track: 'TRACKS', crew: 'CREW' };
+  const HIT_LABEL = { track: 'Track hit', disabled: 'Tracks destroyed · vehicle disabled', critical: 'Critical hit!', wrecked: 'Critical hit · destroyed' };
+
+  /** Nearest enemy tank under the ray, with the part it strikes. */
+  function hullUnderRay(u, o, d) {
+    let found = null;
+    const ro = new THREE.Vector3(), rd = new THREE.Vector3(), inv = new THREE.Matrix4();
+    for (const e of game.units) {
+      if (e.owner === u.owner || e.hp <= 0) continue;
+      const v = units.get(e.id);
+      if (!v || !v.obj.visible || !v.parts.mounts) continue;
+      ro.copy(v.obj.position).sub(o);
+      const along = ro.dot(d);
+      if (along <= 0 || along > 200 || ro.lengthSq() - along * along > 64) continue;
+      v.obj.updateMatrixWorld();
+      inv.copy(v.obj.matrixWorld).invert();
+      ro.copy(o).applyMatrix4(inv);
+      rd.copy(d).transformDirection(inv);
+      const h = D.FPWW1.partAt(v.obj, e.type, ro.toArray(), rd.toArray());
+      if (h && (!found || h.t < found.t)) found = { e, t: h.t, part: h.part, at: ro.clone().addScaledVector(rd, h.t) };
+    }
+    return found;
+  }
+
   function computeAim(u) {
     camera.updateMatrixWorld();
     const o = camera.getWorldPosition(new THREE.Vector3());
@@ -703,13 +760,18 @@
         best = e;
       }
     };
-    for (const e of game.units) {
+    const exact = hullUnderRay(u, o, d);
+    if (exact) {
+      best = exact.e;
+      bestT = exact.t;
+    }
+    for (const e of exact ? [] : game.units) {
       if (e.owner === u.owner || e.hp <= 0) continue;
       const v = units.get(e.id);
       if (!v || !v.obj.visible) continue;
       test(e, v, v.info.radius, v.info.height);
     }
-    for (const b of game.buildings) {
+    for (const b of exact ? [] : game.buildings) {
       if (b.owner === u.owner || b.hp <= 0 || b.type === 'concrete') continue;
       const v = buildings.get(b.id);
       if (!v || !v.obj.visible) continue;
@@ -729,7 +791,7 @@
     }
     if (best && bestT <= groundT + 4) {
       const p = best.tileW != null ? D.Entities.buildingCenter(best) : best;
-      return { targetId: best.id, x: p.x, y: p.y, dist: Math.hypot(p.x - u.x, p.y - u.y), entity: best };
+      return { targetId: best.id, x: p.x, y: p.y, dist: Math.hypot(p.x - u.x, p.y - u.y), entity: best, part: exact ? exact.part : null, at: exact ? exact.at : null };
     }
     const def = D.config.units[u.type];
     const range = def.weapon ? def.weapon.range : 4;
@@ -803,18 +865,23 @@
     const driven = !!u.pilot;
     if (v && v.driven === driven) return v;
     if (v) scene.remove(v.obj);
-    const obj = D.FPModels.unit(u.type, u.owner, driven);
+    const obj = cmd ? D.CmdUnits.unit(u.type, u.owner) : D.FPModels.unit(u.type, u.owner, driven);
     obj.rotation.order = 'YXZ';
     const parts = D.FPModels.parts(obj);
     if (parts.gun) parts.gun.rotation.order = 'YXZ';
-    const info = obj.userData;
+    let info = obj.userData;
+    if (cmd) {
+      // Distances measured on the enlarged models.
+      const k = D.CmdUnits.scale({ obj, info });
+      info = Object.assign({}, info, { radius: info.radius * k, height: info.height * k, len: info.len * k, half: (info.half || 0) * k, tread: (info.tread || 0) * k, treadW: (info.treadW || 0) * k, exhaust: info.exhaust && info.exhaust.map((c) => c * k), staff: info.staff });
+    }
     const ring = new THREE.Mesh(els.ringGeo, els.ringMat);
     ring.scale.setScalar(info.radius + 0.8);
     ring.position.y = 0.25;
     ring.visible = false;
     obj.add(ring);
     v = { u, obj, parts, info, ring, driven, hull: u.facing || 0, aim: u.facing || 0, roll: 0, tilt: 0, walk: 0, kick: 0, shadow: true, dust: 0, gunZ: parts.gun ? parts.gun.position.z : 0 };
-    scene.add(obj);
+    if (!cmd) scene.add(obj);
     units.set(u.id, v);
     return v;
   }
@@ -833,6 +900,7 @@
     for (let i = -2; i <= 2; i++) {
       for (let j = -2; j <= 2; j++) top = Math.max(top, terrain.heightAt(x + (i / 2) * hx * 0.95, z + (j / 2) * hz * 0.95));
     }
+    if (cmd) top = b.type === 'concrete' ? top - 0.2 : Math.min(top, D.CmdTerrain.SHELF + 0.4) - 0.2;
     obj.position.set(x, b.type === 'concrete' ? top - 0.1 : top - 0.3, z);
     terrain.clearStones(x, z, hx, hz);
     const parts = D.FPModels.parts(obj);
@@ -843,7 +911,7 @@
   }
 
   function setShadow(v, on) {
-    if (v.shadow === on) return;
+    if (v.shadow === on || (cmd && v.u)) return;
     v.shadow = on;
     v.obj.traverse((o) => {
       if (o.isMesh && o !== v.ring && o !== v.parts.contact) o.castShadow = on;
@@ -912,18 +980,33 @@
       v.aimAt = null;
     }
     const s = v.drive;
+    v.driveOpts.top = D.Orders.speedOf(game, u) * F().TILE;
+    if (D.Combat.isImmobile(u)) {
+      v.sx = F().toWorldX(u.x);
+      v.sz = F().toWorldZ(u.y);
+      if (D.FPDrive.halt(s, dt, x, z)) {
+        const aim = aimOf(u, v, dt);
+        if (v.parts.turret) v.aim = F().turnToward(v.aim, aim != null ? aim : v.hull, 4 * dt);
+        return s;
+      }
+    }
     const leader = u.order && u.order.escort ? D.Pilot.escortLeader(game, u) : null;
     const o = D.FPDrive.route(v.driveOpts, u, leader && D.Pilot.slotOf(game, u, leader));
     const aim = aimOf(u, v, dt);
+    const stuck = D.Combat.isImmobile(u);
     // Vehicles without a free turret turn their hull to aim or to fall in behind a leader.
     o.face = null;
-    if (!v.parts.turret || v.parts.fixed) o.face = aim != null ? aim : u.order && u.order.type === 'follow' ? u.facing : null;
-    o.avoid = me ? { x: F().toWorldX(mp.x), z: F().toWorldZ(mp.y), r: (D.Pilot.bodyRadius(me) + D.Pilot.bodyRadius(u)) * F().TILE } : null;
-    D.FPDrive.step(s, x, z, dt, o);
+    if (stuck) o.travel = false;
+    else if (!v.parts.turret || v.parts.fixed) o.face = aim != null ? aim : u.order && u.order.type === 'follow' ? u.facing : null;
+    if (stuck) o.cramped = false;
+    o.avoid = me && !stuck ? { x: F().toWorldX(mp.x), z: F().toWorldZ(mp.y), r: (D.Pilot.bodyRadius(me) + D.Pilot.bodyRadius(u)) * F().TILE } : null;
+    // The command view runs at the game's speed; the hulls keep pace with it.
+    const pace = cmd ? cmd.pace() : 1;
+    D.FPDrive.step(s, x, z, dt * pace, o);
     v.sx = F().toWorldX(u.x);
     v.sz = F().toWorldZ(u.y);
     v.hull = s.heading;
-    v.aim = v.parts.turret ? F().turnToward(v.aim, aim != null ? aim : v.hull, 4 * dt) : v.hull;
+    v.aim = v.parts.turret ? F().turnToward(v.aim, aim != null ? aim : v.hull, 4 * dt * pace) : v.hull;
     return s;
   }
 
@@ -942,7 +1025,7 @@
       const a = parked[i];
       for (let j = i + 1; j < parked.length; j++) {
         const b = parked[j];
-        const r = (a.info.len + b.info.len) * 0.36;
+        const r = (a.info.len + b.info.len) * (cmd ? 0.25 : 0.36);
         if (Math.abs(a.drive.x - b.drive.x) < r && Math.hypot(a.drive.x - b.drive.x, a.drive.z - b.drive.z) < r) a.driveOpts.cramped = b.driveOpts.cramped = true;
       }
     }
@@ -961,31 +1044,34 @@
     if (!f) return false;
     const man = !!v.info.infantry;
     const pos = v.obj.position;
-    if (Math.hypot(pos.x - camera.position.x, pos.z - camera.position.z) > (man ? 90 : 300)) return false;
+    if (!cmd && Math.hypot(pos.x - camera.position.x, pos.z - camera.position.z) > (man ? 90 : 300)) return false;
     if (!man && !v.parts.mounts) return false;
     const same = remains.filter((r) => r.man === man && !r.out);
-    const keep = man ? 8 : 7;
+    const keep = cmd ? (man ? 14 : 16) : man ? 8 : 7;
     if (same.length >= keep) {
-      if (remains.length > 20) return false;
+      if (remains.length > (cmd ? 40 : 20)) return false;
       retire(same[0], 1.5);
     }
     v.ring.visible = false;
     const r = { v, man, age: 0, left: man ? 25 : 50, y: pos.y, fall: 0, emit: 0, sink: 0, out: 0 };
     if (man) {
+      if (cmd) D.CmdUnits.wreck(v);
       r.waiting = v.parts.soldiers.filter((s) => s.holder.visible);
       const t = groundTilt(pos.x, pos.z, v.hull, 2.5);
       v.obj.rotation.x = t.pitch;
       v.obj.rotation.z = t.roll;
       pos.y = r.y += 0.05;
     } else {
-      D.FPWW1.wreck(v.obj);
+      if (cmd) D.CmdUnits.wreck(v);
+      else D.FPWW1.wreck(v.obj);
       v.obj.rotation.z += (Math.random() - 0.5) * 0.12;
       v.obj.rotation.x -= Math.random() * 0.05;
       r.y -= v.info.height * 0.12;
       pos.y = r.y;
       // Flames come out over the engine and along the deck.
       v.obj.updateMatrixWorld(true);
-      r.spots = [[0, v.info.height * 0.72, v.info.len * 0.15], [v.info.half * 0.4, v.info.height * 0.6, -v.info.len * 0.15]].map((s) => new THREE.Vector3(...s).applyMatrix4(v.obj.matrixWorld));
+      const sc = v.obj.scale.x;
+      r.spots = [[0, v.info.height * 0.72, v.info.len * 0.15], [v.info.half * 0.4, v.info.height * 0.6, -v.info.len * 0.15]].map((s) => new THREE.Vector3(...s).divideScalar(sc).applyMatrix4(v.obj.matrixWorld));
       r.bang = 1.5 + Math.random() * 4;
     }
     remains.push(r);
@@ -1010,10 +1096,15 @@
         remains.splice(i, 1);
         continue;
       }
-      const dist = Math.hypot(pos.x - camera.position.x, pos.z - camera.position.z);
+      const dist = cmd ? (cmd.inView(pos.x, pos.z, 20) ? 50 : 1000) : Math.hypot(pos.x - camera.position.x, pos.z - camera.position.z);
       // Remains have no collision, so clear them from under the player's hull.
       if (!r.man && !st.flight && dist < v.info.radius) retire(r, 1);
-      pos.y = r.y - r.sink * (r.man ? 0.6 : v.info.height * 1.2);
+      pos.y = r.y - r.sink * (r.man ? (cmd ? 3 : 0.6) : v.info.height * 1.2);
+      if (r.man && cmd) {
+        if (dist < 100) D.CmdUnits.draw(v, dt);
+        continue;
+      }
+      if (cmd && dist < 100) D.CmdUnits.draw(v, dt);
       if (r.man) {
         v.obj.visible = dist < 150 && (!!st.flight || dist > 1.5);
         if (r.waiting.length && r.age >= (r.next || 0)) {
@@ -1038,7 +1129,7 @@
       if ((r.bang -= dt) <= 0 && r.age < 18) {
         r.bang = 3 + Math.random() * 6;
         fx.cookOff(r.spots[0].x, r.spots[0].y, r.spots[0].z);
-        if (dist < 100) D.FPAudio.explode(r.spots[0], 0.3);
+        if (dist < 100) snd.explode(r.spots[0], 0.3);
       }
       if (dist < nd && heat > 0.3) (nd = dist), (near = r);
     }
@@ -1058,25 +1149,23 @@
     if (speed01 > 0.15 && dist < 160 && ground !== 'paved') {
       v.dust -= dt;
       if (v.dust <= 0) {
-        v.dust = (0.09 + Math.random() * 0.08) * (dist > 80 ? 1.8 : 1);
+        v.dust = (0.09 + Math.random() * 0.08) * (dist > 80 ? 1.8 : 1) * (cmd ? 1.6 : 1);
         const k = (isMe ? 0.6 : 1) * (ground === 'sand' ? 1 : 0.35) * (0.4 + speed01 * 0.6);
         fx.wake(x, y, z, dx, dz, v.info.len, half, mps, k);
       }
     }
-    if (dist < 70) {
-      const m = v.mark;
-      if (!m) v.mark = { x, z, d };
-      else {
-        const step = Math.hypot(x - m.x, z - m.z);
-        if (step > 1.2) {
-          if (step < 5 && ground === 'sand') fx.tracks(m.x, m.z, m.d, x, z, d, half, Math.max(0.35, half * 0.45));
-          m.x = x;
-          m.z = z;
-          m.d = d;
-        }
+    const m = v.mark;
+    if (!m) v.mark = { x, z, d, run: [0] };
+    else {
+      const step = Math.hypot(x - m.x, z - m.z);
+      if (step > (cmd ? 3 : 1.2) || (!cmd && step > 0.5 && d.x * m.d.x + d.z * m.d.z < 0.995)) {
+        if (step < (cmd ? 12 : 6) && groundKind({ x: F().toMapX(x), y: F().toMapY(z) }) === 'sand') fx.tracks(m, { x, z, d }, v.info.tread, v.info.treadW, m.run);
+        m.x = x;
+        m.z = z;
+        m.d = d;
       }
-    } else v.mark = null;
-    if (!isMe && dist < 90 && Math.random() < dt * (1.5 + speed01 * 6)) {
+    }
+    if (!isMe && dist < 90 && Math.random() < dt * (cmd ? speed01 * 1.5 : 1.5 + speed01 * 6)) {
       const e = v.info.exhaust;
       const at = onHull(x, z, d, e[0], e[2]);
       fx.exhaust(at.x, y + e[1], at.z, dx * mps, dz * mps, speed01);
@@ -1094,11 +1183,16 @@
     const squadIds = new Set(st.squad);
     for (const u of game.units) {
       live.add(u.id);
+      if (cmd && !cmd.inView(F().toWorldX(u.x), F().toWorldZ(u.y), 40)) {
+        const o = units.get(u.id);
+        if (o) (o.obj.visible = false), (o.drive = null), (o.mark = null), (o.still = false);
+        continue;
+      }
       const v = unitView(u);
       const p = interp(u, alpha);
       let x = F().toWorldX(p.x);
       let z = F().toWorldZ(p.y);
-      let dist = Math.hypot(x - cx, z - cz);
+      let dist = cmd ? (cmd.inView(x, z, 30) ? (v.info.infantry ? 50 : 62) : 1e5) : Math.hypot(x - cx, z - cz);
       const air = !!st.flight;
       const limit = v.info.infantry ? (air ? 200 : 150) : air ? 600 : VIEW_DIST;
       const def = D.config.units[u.type];
@@ -1108,7 +1202,7 @@
         drive = driveHull(u, v, def, x, z, dt, me, mp);
         x = drive.x;
         z = drive.z;
-        dist = Math.hypot(x - cx, z - cz);
+        if (!cmd) dist = Math.hypot(x - cx, z - cz);
       } else {
         v.drive = null;
       }
@@ -1124,7 +1218,8 @@
       const my = pv ? u.y - pv.y : 0;
       const moved = Math.hypot(mx, my);
       const mps = drive ? Math.abs(drive.speed) : (moved / D.config.DT_SEC) * F().TILE;
-      const speed01 = Math.min(1, mps / ((def.speed || 1) * F().TILE));
+      const topSpeed = drive ? v.driveOpts.top : (u === me ? D.Orders.speedOf(game, u) : def.speed || 1) * F().TILE;
+      const speed01 = Math.min(1, mps / topSpeed);
       const isMe = u === me;
 
       if (isMe) {
@@ -1143,17 +1238,20 @@
       const step = mps * dt * (drive ? 1 : game.speedMult || 1);
       v.walk += step;
       let bob = 0;
-      if (!v.info.infantry && speed01 > 0.05) bob = Math.sin(v.walk * 1.7) * 0.03 * speed01;
+      if (!v.info.infantry && !cmd && speed01 > 0.05) bob = Math.sin(v.walk * 1.7) * 0.03 * speed01;
       v.obj.position.set(x, y + bob, z);
       v.obj.rotation.y = F().yaw(v.hull);
-      if (!v.info.infantry && dist < 160) {
+      if (!v.info.infantry && dist < 160 && !(cmd && v.still && speed01 < 0.01)) {
         const t = groundTilt(x, z, v.hull, v.info.len);
         const k = Math.min(1, dt * 8);
         v.tilt += (t.pitch - v.tilt) * k;
         v.roll += (t.roll - v.roll) * k;
+        if (cmd) v.still = Math.abs(t.pitch - v.tilt) + Math.abs(t.roll - v.roll) < 0.004;
         v.obj.rotation.x = v.tilt;
-        v.obj.rotation.z = v.roll;
-      }
+        // A thrown track lets that side sag.
+        v.obj.rotation.z = v.roll + (D.Combat.isImmobile(u) ? (u.id % 2 ? 0.06 : -0.06) : 0);
+        if (cmd) v.still = !D.Combat.isImmobile(u) && Math.abs(t.pitch - v.tilt) + Math.abs(t.roll - v.roll) < 0.004;
+      } else if (cmd && speed01 >= 0.05) v.still = false;
       if (v.parts.mounts) {
         v.kick = Math.max(0, v.kick - dt * 2.5);
         const m = D.FPWW1.aim(v.parts.mounts, F().angleDiff(F().yaw(v.hull), F().yaw(v.aim)), v.kick, isMe ? Math.max(-0.12, Math.min(0.3, st.pitch)) : null);
@@ -1183,12 +1281,17 @@
         }
       }
       v.ring.visible = squadIds.has(u.id) && (st.squad.length <= 12 || dist < 25);
+      if (cmd && v.info.infantry) {
+        const aiming = !!(u.order && (u.order.type === 'attack' || u.order.type === 'attack-ground')) || v.kick > 0;
+        D.CmdUnits.animate(v, dt, mps * cmd.pace(), aiming);
+        v.kick = Math.max(0, v.kick - dt);
+      }
 
       if (v.parts.mounts) {
         if (dist < 160) {
           const ground = mps > 0.2 ? groundKind({ x: F().toMapX(x), y: F().toMapY(z) }) : 'sand';
           tankTrail(v, x, y, z, mps, dirSign, speed01, dist, isMe, dt, ground);
-          if (speed01 > 0.2 && ground !== 'paved' && (isMe || dist < 60) && Math.random() < dt * (isMe ? 2.5 : 1.2) * (0.4 + speed01)) {
+          if (speed01 > 0.2 && ground !== 'paved' && !cmd && (isMe || dist < 60) && Math.random() < dt * (isMe ? 2.5 : 1.2) * (0.4 + speed01)) {
             kickUp(v, x, y, z, dirSign, speed01, mps, isMe);
           }
           // Cloth streams with the air going past it.
@@ -1196,21 +1299,30 @@
           const wx = breeze.x - d.x * dirSign * mps * 0.6, wz = breeze.z - d.z * dirSign * mps * 0.6;
           const to = F().facingFromDir(wx, wz);
           v.flag = v.flag != null ? F().turnToward(v.flag, to, 5 * dt) : to;
-          if (!isMe) pennants.add(v.obj, v.flag, (u.id * 1.7) % 6.28);
+          if (!isMe && !cmd) pennants.add(v.obj, v.flag, (u.id * 1.7) % 6.28);
         } else v.mark = null;
         const hurt = 1 - u.hp / u.hpMax;
-        if (hurt > 0.6 && dist < 180 && Math.random() < dt * 7) {
+        if (u.critHits && dist < 260) {
+          v.billow = (v.billow || 0) - dt;
+          if (v.billow <= 0) {
+            v.billow = cmd ? 0.3 : dist < 120 ? 0.13 : 0.35;
+            const at = onHull(x, z, F().dir(v.hull), 0, v.info.len * 0.1);
+            fx.billow(at.x, y + v.info.height * 0.75, at.z);
+          }
+        } else if (hurt > 0.6 && dist < 180 && Math.random() < dt * (cmd ? 2.5 : 7)) {
           const at = onHull(x, z, F().dir(v.hull), 0, v.info.len * (isMe ? 0.4 : 0.2));
           fx.burn(at.x, y + v.info.height * 0.8, at.z, isMe ? 0.2 : 0.2 + (hurt - 0.6) * 0.7);
         }
       } else if (dist < 45 && moved > 1e-4 && Math.random() < dt * 8 && groundKind(u) === 'sand') {
         fx.footstep(x + (Math.random() - 0.5) * 1.5, y, z + (Math.random() - 0.5) * 1.5);
       }
+      if (cmd) D.CmdUnits.draw(v, dt);
     }
-    pennants.end();
+    if (!cmd) pennants.end();
     for (const [id, v] of units) {
       if (!live.has(id)) {
         if (v.drive) wrecks.push(v);
+        if (cmd && cmd.gone) cmd.gone(v);
         if (st.time - st.enteredAt < 0.1 || !leaveRemains(v)) scene.remove(v.obj);
         units.delete(id);
       }
@@ -1235,11 +1347,13 @@
     for (const b of game.buildings) {
       live.add(b.id);
       const v = buildingView(b);
-      const dist = Math.hypot(v.obj.position.x - camera.position.x, v.obj.position.z - camera.position.z);
+      const dist = cmd ? (cmd.inView(v.obj.position.x, v.obj.position.z, 50) ? 60 : 1e5) : Math.hypot(v.obj.position.x - camera.position.x, v.obj.position.z - camera.position.z);
       v.obj.visible = dist < (st.flight ? 800 : VIEW_DIST + 100) && D.Renderer.shouldDrawBuilding(game, b);
       if (!v.obj.visible) continue;
       setShadow(v, dist < SHADOW_DIST + 20);
       v.obj.scale.y = Math.max(0.08, b.buildProgress);
+      if (b.buildProgress >= 1 && v.parts.movers.length && (!game.power[b.owner] || game.power[b.owner].ratio >= 0.5)) D.FPModels.animate(v.parts, st.time + b.id * 1.7);
+      if (cmd) cmd.building(b, v, dt);
       if (v.parts.turret && b._aimFacing != null) {
         v.aim = F().turnToward(v.aim, b._aimFacing, 2.5 * dt);
         v.parts.turret.rotation.y = F().yaw(v.aim);
@@ -1335,6 +1449,16 @@
     return new THREE.Vector3(hx, terrain.heightAt(hx, hz) + (lift || 0), hz);
   }
 
+  /** Feedback for an aimed hit on tracks or crew. */
+  function partHit(kind, p) {
+    els.hit.textContent = HIT_LABEL[kind];
+    els.hit.className = 'fp-hit show' + (kind === 'critical' || kind === 'wrecked' ? ' crit' : '');
+    st.hitUntil = st.time + 1.8;
+    const y = p.y + (p.y - terrain.heightAt(p.x, p.z) < 1 ? 1 : 0);
+    fx.sparks(p.x, y, p.z, kind === 'track' ? 10 : 30, 12);
+    if (kind === 'critical') fx.cookOff(p.x, y + 0.5, p.z);
+  }
+
   function consumeFx() {
     for (const f of game.fx || []) {
       if (seenFx.has(f)) continue;
@@ -1344,8 +1468,9 @@
       if (mx == null) continue;
       const wx = F().toWorldX(mx);
       const wz = F().toWorldZ(my);
-      const dist = Math.hypot(wx - camera.position.x, wz - camera.position.z);
+      const dist = cmd ? 60 : Math.hypot(wx - camera.position.x, wz - camera.position.z);
       if (dist > 380) continue;
+      if (cmd && !cmd.sees(wx, wz, mx, my)) continue;
       if (f.type === 'muzzle') {
         const kind = f.wk || 'bullet';
         const p = muzzleOf(f.src, f.x, f.y);
@@ -1353,25 +1478,28 @@
         const d = F().dir(v ? v.aim : 0);
         if (v) v.kick = 1;
         if (dist < 250) fx.muzzle(p, { x: d.x, y: 0, z: d.z }, kind, !!(v && v.info.infantry));
-        D.FPAudio.shot(kind, p, f.src === st.unitId);
+        snd.shot(kind, p, f.src === st.unitId);
       } else if (f.type === 'tracer') {
         const kind = f.wk || 'bullet';
         const a = muzzleOf(f.src, f.x0, f.y0);
         if (kind === 'shell') continue;
         const hit = struck(f.x1, f.y1);
-        const b = hullPoint(f.x1, f.y1, hit === 'ground' ? 0.2 : 1.2);
+        if (f.partHit && !cmd) partHit(f.partHit, hullPoint(f.x1, f.y1, 1.2));
+        const b = hullPoint(f.x1, f.y1, hit === 'ground' ? 0.2 : cmd ? 2.5 : 1.2);
         if (hit === 'armor') {
           // Strike the near side of the hull rather than its middle.
           const l = Math.hypot(a.x - b.x, a.z - b.z) || 1;
-          b.x += ((a.x - b.x) / l) * 1.4;
-          b.z += ((a.z - b.z) / l) * 1.4;
+          b.x += ((a.x - b.x) / l) * (cmd ? 2.5 : 1.4);
+          b.z += ((a.z - b.z) / l) * (cmd ? 2.5 : 1.4);
         }
         fx.tracer(a, b, kind, hit);
-        if (kind === 'rocket') D.FPAudio.explode(b, 0.3);
+        if (kind === 'rocket') snd.explode(b, 0.3);
       } else if (f.type === 'explode') {
         if (f.impact && f.wk !== 'shell') continue;
         const p = f.kill === 'vehicle' || f.impact ? hullPoint(f.x, f.y, 0.6) : worldPoint(f.x, f.y, 0.6);
+        if (f.partHit && !cmd) partHit(f.partHit, p);
         if (f.color === '#c2a05a') {
+          if (cmd) continue; // the command worm shows its own bites
           for (let i = 0; i < 6; i++) fx.dust(p.x, p.y, p.z, 1.5);
           continue;
         }
@@ -1384,9 +1512,9 @@
         else if (!f.impact) s = Math.min(2.5, (f.r || 0.5) * 2);
         if (f.impact) fx.impact(p, 'shell', !!f.heavy, struck(f.x, f.y));
         else fx.explode(p, f.kill === 'building' ? 2.6 : f.kill === 'vehicle' ? 1.4 : s);
-        D.FPAudio.explode(p, s);
+        snd.explode(p, s);
         if (dist < 40) st.shake = Math.max(st.shake, (1 - dist / 40) * 0.6 * s);
-      } else if (f.type === 'worm_gulp') {
+      } else if (f.type === 'worm_gulp' && !cmd) {
         const p = hullPoint(f.x, f.y, 0);
         fx.sandBurst(p.x, p.y, p.z, 0.8);
       }
@@ -1397,6 +1525,7 @@
     const live = new Set();
     for (const s of game.projectiles || []) {
       live.add(s.id);
+      if (cmd && !cmd.sees(F().toWorldX(s.x), F().toWorldZ(s.y), s.x, s.y) && s.owner !== D.Game.me(game)) continue;
       let start = shellStart.get(s.id);
       if (!start) {
         const m = muzzleOf(s.src, s.x, s.y);
@@ -1407,7 +1536,10 @@
       const x = pv.x + (s.x - pv.x) * alpha;
       const y = pv.y + (s.y - pv.y) * alpha;
       const k = Math.min(1, Math.hypot(x - start.x, y - start.y) / start.len);
-      const end = worldPoint(s.tx, s.ty, 1);
+      const end = worldPoint(s.tx, s.ty, cmd ? 2 : 1);
+      const spot = aimedShots.get(s.id);
+      const on = spot && units.get(s.targetId);
+      if (on) end.y = on.obj.localToWorld(spot.clone()).y;
       const p = worldPoint(x, y, 0);
       const tv = !s.ground && s.targetId != null ? units.get(s.targetId) : null;
       if (tv && tv.drive) {
@@ -1416,11 +1548,12 @@
       }
       p.x += (start.m.x - F().toWorldX(start.x)) * (1 - k);
       p.z += (start.m.z - F().toWorldZ(start.y)) * (1 - k);
-      p.y = start.m.y + (end.y - start.m.y) * k + Math.sin(k * Math.PI) * (s.heavy ? 8 : 0.6);
-      if (p.distanceTo(camera.position) < 380) fx.shell(s.id, p, s.heavy);
+      p.y = start.m.y + (end.y - start.m.y) * k + Math.sin(k * Math.PI) * (s.heavy ? (cmd ? 14 : 8) : cmd ? 1.5 : 0.6);
+      if (cmd ? cmd.inView(p.x, p.z, 20) : p.distanceTo(camera.position) < 380) fx.shell(s.id, p, s.heavy);
     }
     fx.endShells();
     for (const id of shellStart.keys()) if (!live.has(id)) shellStart.delete(id);
+    for (const id of aimedShots.keys()) if (!live.has(id)) aimedShots.delete(id);
   }
 
   function placeCamera(u, dt) {
@@ -1459,7 +1592,7 @@
     els.bar.style.width = (r * 100).toFixed(1) + '%';
     els.bar.style.background = r > 0.6 ? '#3ecf4a' : r > 0.3 ? '#e0c040' : '#e04040';
     els.hp.textContent = 'HP ' + Math.ceil(u.hp) + '/' + u.hpMax;
-    els.speed.textContent = Math.round(Math.abs(u.pilot.speed) * F().TILE * 3.6) + ' km/h';
+    els.speed.textContent = Math.round(Math.abs(u.pilot.speed) * F().TILE * 3.6) + ' km/h' + (groundKind(u) === 'sand' ? ' · sand' : '');
     if (!w) {
       els.ammo.textContent = 'Unarmed';
       els.ready.textContent = '';
@@ -1478,10 +1611,14 @@
     const a = st.aim;
     const inRange = !!(w && a && a.entity && D.Combat.inWeaponRange(w, a.dist));
     els.cross.classList.toggle('lock', inRange);
+    els.cross.classList.toggle('crew', inRange && a.part === 'crew');
+    els.cross.classList.toggle('track', inRange && a.part === 'track');
     els.cross.classList.toggle('far', !!(a && a.entity && !inRange));
     if (a && a.entity) {
       const m = Math.round(a.dist * F().TILE);
-      els.target.textContent = entityName(a.entity) + ' · ' + m + ' m' + (w && !inRange ? ' · out of range' : '');
+      const e = a.entity;
+      const state = (D.Combat.isImmobile(e) ? ' · disabled' : '') + (e.critHits ? ' · one hit from destruction' : '');
+      els.target.textContent = entityName(e) + ' · ' + m + ' m' + state + (w && !inRange ? ' · out of range' : inRange && PART_LABEL[a.part] ? ' · ' + PART_LABEL[a.part] : '');
     } else els.target.textContent = '';
     els.squad.innerHTML = st.squad.length
       ? '<b>' + st.squad.length + '</b> friendly units in command range'
@@ -1620,6 +1757,7 @@
       return Promise.resolve(false);
     }
     if (st.active) D.FP.exit();
+    if (D.Command) D.Command.release();
     ensureTerrain();
     applyMood();
     return null;
@@ -1631,6 +1769,11 @@
     st.map = game.map;
     st.prevSpeed = game.speedMult || 1;
     st.recoil = st.shake = st.hurt = 0;
+    st.lostLock = false;
+    syncResume();
+    els.hit.classList.remove('show');
+    // A focused menu button must not take keys meant for driving.
+    if (document.activeElement && document.activeElement !== document.body && document.activeElement.blur) document.activeElement.blur();
     st.squadAt = st.hudAt = st.tacAt = 0;
     clearKeys();
     for (const v of units.values()) v.drive = null;
@@ -1816,6 +1959,7 @@
       st.hudAt = st.time + 0.1;
     }
     if (st.time > st.toastUntil) els.toast.classList.remove('show');
+    if (st.time > (st.hitUntil || 0)) els.hit.classList.remove('show');
     if (st.time > (st.voiceUntil || 0)) els.voice.classList.remove('show');
     // Map north is -y, so a compass bearing is the map facing plus 90 degrees.
     const bearing = ((((st.look * 180) / Math.PI + 90) % 360) + 360) % 360;
@@ -2027,7 +2171,8 @@
       }
       switch (e.code) {
         case 'Escape':
-          D.FP.exit();
+          // Some browsers also deliver the Esc that freed the mouse.
+          if (!e.repeat && performance.now() - (st.lostAt || -1e3) > 400) D.FP.exit();
           break;
         case 'Tab':
           if (!e.repeat) st.locked ? releasePointer() : lockPointer();
@@ -2073,8 +2218,8 @@
 
     /** Called right before each simulation tick. */
     beforeTick() {
-      if (!st.active) return;
-      const u = st.flight ? null : pilot();
+      if (!st.active && !cmd) return;
+      const u = st.flight || cmd ? null : pilot();
       if (u) {
         const fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
         const turn = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
@@ -2089,7 +2234,10 @@
     /** Returns true when the first-person view rendered this frame. */
     frame(dt, alpha) {
       syncAvailability();
-      if (!st.active) return false;
+      if (!st.active) {
+        if (D.Command) D.Command.tick(dt, alpha);
+        return false;
+      }
       if (game.map !== st.map || !D.Pilot.available(game) || game.phase !== 'playing') {
         D.FP.exit();
         return false;
@@ -2177,6 +2325,43 @@
 
       present(dt, u, () => updateHud(u));
       return true;
+    },
+
+    /** Lend the scene to the command view. */
+    command: {
+      load: loadThree,
+      take(owner, ground) {
+        initScene();
+        clearEntities();
+        ensureTerrainSwap();
+        cmd = owner;
+        terrain = ground;
+        terrainMap = null;
+        for (const f of game.fx || []) seenFx.add(f);
+        st.enteredAt = st.time - 1;
+        moodK = -1;
+        applyMood();
+        els.targetRing.visible = false;
+        return { THREE, scene, camera, renderer, composer, ao, sun, hemi, grade, backdrop, weather, fx, units, buildings, breeze, state: st, canvas: els.canvas, pass: composer.passes[0] };
+      },
+      mood: () => ({ mood, sunDir, k: moodK }),
+      drop() {
+        if (!cmd) return;
+        clearEntities();
+        cmd = null;
+        terrain = null;
+        terrainMap = null;
+        moodK = -1;
+      },
+      sync(dt, alpha) {
+        st.time += dt;
+        syncUnits(dt, alpha, null);
+        syncBuildings(dt);
+        consumeFx();
+        syncShells(alpha);
+        updateWeather(dt);
+        fx.update(dt);
+      },
     },
 
     /** Debug handle for inspection and control self-tests. */

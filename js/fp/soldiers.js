@@ -356,6 +356,12 @@
       prepare();
     },
 
+    /** Read-only access for baking crowd poses. */
+    rig(owner, kind) {
+      const id = D.FPWW1.nationOf(owner);
+      return { model: D.FPAssets.SkeletonUtils.clone(template(owner, kind)), clips, geo, map: srcMat.map, uniform: UNIFORM[id], hand: shared.handPose };
+    },
+
     create(owner, kind) {
       const holder = new THREE.Group();
       holder.name = 'soldier';

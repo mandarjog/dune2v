@@ -288,7 +288,7 @@
     for (let i = 0; i < n; i++) {
       if (pushX[i] === 0 && pushY[i] === 0) continue;
       const u = list[i];
-      if (u.pilot) continue;
+      if (u.pilot || (D.Combat && D.Combat.isImmobile(u))) continue;
       const nx = u.x + pushX[i];
       const ny = u.y + pushY[i];
       if (D.Map.isWalkable(game.map, Math.floor(nx), Math.floor(ny))) {
@@ -461,8 +461,7 @@
   function stepToward(game, u, tx, ty, dt) {
     if (!game.map || !D.Map) return false;
     unstickStart(game, u);
-    const def = D.config.units[u.type];
-    const speed = def ? def.speed : 1;
+    const speed = D.Orders.speedOf(game, u);
     const step = Math.min(speed * (dt || 0.05), 0.95);
     const dx = tx - u.x;
     const dy = ty - u.y;
@@ -1236,6 +1235,21 @@
           D.Pilot.tick(game, u, dt);
           continue;
         }
+        if (D.Combat && D.Combat.isImmobile(u)) {
+          // Broken tracks: hold still and fire on whatever comes into range.
+          const t = u.order && u.order.type === 'attack' ? D.Combat.resolveTarget(game, u) : null;
+          const def = D.config.units[u.type];
+          const c = t && t.tileW != null ? D.Entities.buildingCenter(t) : t;
+          if (!c || !D.Combat.inWeaponRange(def.weapon, Math.hypot(c.x - u.x, c.y - u.y))) {
+            u.order = null;
+            u.orders = [];
+            autoAcquire(game, u);
+          }
+          u.path = [];
+          u.stuck = false;
+          u.stuckReason = null;
+          continue;
+        }
 
         // Saboteur passive: regenerate HP even when idle
         if (u.type === 'saboteur' && u.hp < u.hpMax) {
@@ -1592,11 +1606,20 @@
       // else keep previous path and do not bump cooldown hard-fail
     },
 
+    /** How fast a unit travels over the ground it is on, in tiles per second. */
+    speedOf(game, u) {
+      const def = D.config.units[u.type];
+      if (!def) return 1;
+      if (def.kind !== 'vehicle') return def.speed;
+      const T = D.config.terrain;
+      const t = D.Map.tileAt(game.map, Math.floor(u.x), Math.floor(u.y));
+      // Concrete is only ever laid on rock.
+      return t === T.ROCK || t === T.CLIFF ? def.speed : def.speed * (D.config.sandSpeed || 1);
+    },
+
     followPath(game, u, dt) {
       if (!u.path.length) return;
-      const def = D.config.units[u.type];
-      const speed = def ? def.speed : 1;
-      let remaining = speed * dt;
+      let remaining = D.Orders.speedOf(game, u) * dt;
       while (remaining > 0 && u.path.length) {
         const wp = u.path[0];
         const dx = wp.x - u.x;

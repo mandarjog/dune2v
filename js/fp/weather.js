@@ -52,7 +52,7 @@
 
   const VERT = `
     attribute vec3 iPos; attribute vec4 iData; attribute float iGround;
-    uniform vec3 windDir; uniform float fogDen; uniform vec3 sunDir; uniform float wisp; varying float vAhead;
+    uniform vec3 windDir; uniform float fogDen; uniform vec3 sunDir; uniform float wisp; uniform float over; varying float vAhead;
     varying vec2 vUv; varying float vA; varying float vSeed; varying float vFog; varying float vH; varying float vTop;
     void main() {
       vUv = position.xy;
@@ -72,7 +72,8 @@
       float d = max(0.1, -mv.z);
       vFog = 1.0 - exp(-fogDen * fogDen * d * d);
       vA = iData.z * smoothstep(0.4, 2.0 + iData.x * 0.8, d);
-      if (wisp > 0.5) vA *= smoothstep(0.5, 0.9, abs(wv.x));
+      if (wisp > 0.5 && over < 0.5) vA *= smoothstep(0.5, 0.9, abs(wv.x));
+      mv.z += over * iData.x * 0.6;
       gl_Position = projectionMatrix * mv;
     }`;
 
@@ -180,7 +181,7 @@
       group.name = 'weather';
       scene.add(group);
       const tex = noiseTexture(THREE);
-      const light = { sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunCol: { value: new THREE.Color() }, backK: { value: 0 } };
+      const light = { sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunCol: { value: new THREE.Color() }, backK: { value: 0 }, over: { value: 0 } };
       const streams = layer(THREE, group, tex, light, 120, 0, true);
       const calm = layer(THREE, group, tex, light, 40, 0);
       const sheets = layer(THREE, group, tex, light, 240, 0);
@@ -242,7 +243,7 @@
             const along = (x * s.dir.x + z * s.dir.y - (s.travel.x + s.travel.y) * (s.dir.x + s.dir.y) * 0.8) * 0.07;
             gust = 0.35 + 1.1 * smooth(0.2, 0.9, 0.5 + 0.5 * Math.sin(along + Math.sin((x * s.dir.y + z * s.dir.x) * 0.05) * 2));
           }
-          L.data[i * 4 + 2] = o.alpha * gate * fade * edge * gust * (0.6 + p.s * 0.6);
+          L.data[i * 4 + 2] = (o.veil ? o.veil(x, z) : 1) * o.alpha * gate * fade * edge * gust * (0.6 + p.s * 0.6);
           L.data[i * 4 + 3] = p.p;
         }
         L.geo.instanceCount = n;
@@ -261,7 +262,23 @@
           light.sunCol.value.copy(col);
           light.backK.value = k;
         },
+        /** Sand driven across the ground seen by the command camera. */
+        overhead(s, cam, terrain, R, dt, veil) {
+          light.over.value = 1;
+          const w = s.wind, st = s.storm;
+          still.dir = s.dir;
+          still.clock = s.clock;
+          still.travel.x += s.dir.x * 3 * (dt || 0);
+          still.travel.y += s.dir.y * 3 * (dt || 0);
+          grit.mesh.visible = wall.visible = false;
+          const r = R * 1.15;
+          fill(calm, still, cam, terrain, { veil, count: 24, range: r, rate: 0.04, alpha: 0.035 * (1 - st), stretch: 2.5, size: (p) => 40 + p.s * 50, lift: () => 8, tint: 1.05 });
+          fill(streams, s, cam, terrain, { veil, count: w < 0.01 ? 0 : 120, range: r, rate: 0.35, alpha: 0.26 * w, stretch: 4, gust: true, size: (p) => 10 + p.s * 14, lift: (p) => 3 + p.h * 3, tint: 1.15 });
+          fill(sheets, s, cam, terrain, { veil, count: w > 0.01 || st > 0.01 ? 160 : 0, extra: 70, gust: st < 0.5, extraK: st, range: r, rate: 0.3, alpha: 0.22 * w * (1 - st * 0.6) + 0.06 * st, stretch: 3, size: (p, t) => (10 + p.s * 14) * (0.7 + t * 0.6), lift: (p, t) => 4 + t * 6, tint: 1.2 - st * 0.3 });
+          fill(clouds, s, cam, terrain, { veil, count: st > 0.01 || w > 0.01 ? 160 : 0, extra: 40, extraK: st, range: r, rate: 0.15, alpha: 0.09 * w + 0.1 * st, stretch: 2, size: (p, t) => (35 + p.s * 50) * (0.7 + t * 0.5), lift: (p, t) => 10 + p.h * 20, tint: 1.05 - st * 0.3 });
+        },
         update(s, cam, terrain, air, dt) {
+          light.over.value = 0;
           const high = air ? 2.5 : 1;
           const w = s.wind;
           const st = s.storm;

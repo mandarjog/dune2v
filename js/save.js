@@ -128,6 +128,7 @@
           sight: u.sight,
           stuck: !!u.stuck,
           stuckReason: u.stuckReason || null,
+          ...(u.trackHits || u.critHits ? { trackHits: u.trackHits || 0, critHits: u.critHits || 0 } : {}),
         })),
         buildings: game.buildings.map((b) => ({
           id: b.id,
@@ -775,6 +776,8 @@
           stuck: !!raw.stuck,
           stuckReason: raw.stuckReason || null,
         };
+        if (raw.trackHits) u.trackHits = raw.trackHits;
+        if (raw.critHits) u.critHits = raw.critHits;
         if (u.weapon && u.weapon.cooldownLeft == null) u.weapon.cooldownLeft = 0;
         game.units.push(u);
       }

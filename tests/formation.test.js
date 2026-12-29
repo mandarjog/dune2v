@@ -70,8 +70,8 @@ describe('group move formation', () => {
       ids.push(u.id);
     }
     Dune2.Orders.issue(game, ids, { type: 'move', x: 55.5, y: 50.5 });
-    // Let them arrive (tanks ~1.2 tiles/s, ~15 tile trip → need ~15s+)
-    for (let i = 0; i < 280; i++) Dune2.Game.tick(game, 0.05);
+    // Let them arrive (tanks ~0.72 tiles/s in sand, ~15 tile trip → need ~22s)
+    for (let i = 0; i < 480; i++) Dune2.Game.tick(game, 0.05);
     // Idle separation unstack if any landed tight
     for (let i = 0; i < 40; i++) Dune2.Game.tick(game, 0.05);
 

@@ -20,3 +20,10 @@ Soldier model (soldier_ww1): ["World War I Soldier" by Mint](https://mint.gg/fre
 Soldier animations: [Mesh2Motion](https://github.com/Mesh2Motion/mesh2motion-app), CC0, retargeted.
 
 The tanks are modelled in code (js/fp/ww1.js).
+
+Command view terrain textures (assets/cmd), also from [Poly Haven](https://polyhaven.com), CC0:
+
+- bed: rock_boulder_cracked
+- strata: rocks_ground_06
+- scree: rocks_ground_01
+- cliff: cliff_side

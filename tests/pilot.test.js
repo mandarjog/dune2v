@@ -286,3 +286,85 @@ describe('FPMood', () => {
     assert.ok(m.sunIntensity < D.FPMood.get('sunset').sunIntensity && m.sunIntensity > D.FPMood.get('overcast').sunIntensity);
   });
 });
+
+describe('Vehicle terrain speed and aimed hits', () => {
+  let game;
+  let tank;
+  let foe;
+  const shoot = (part, from = tank, at = foe) => {
+    from.weapon.cooldownLeft = 0;
+    if (from.weapon.ammoMax) from.weapon.ammo = from.weapon.ammoMax;
+    assert.ok(D.Pilot.fire(game, from, { targetId: at.id, x: at.x, y: at.y, part }).ok);
+    run(game, 20);
+  };
+  beforeEach(() => {
+    game = arena();
+    tank = D.Entities.createUnit(game, 'combatTank', 'player', 48.5, 48.5);
+    tank.facing = 0;
+  });
+  const addFoe = () => {
+    foe = D.Entities.createUnit(game, 'combatTank', 'enemy', 51.5, 48.5);
+    foe.hp = foe.hpMax = 5000;
+    run(game, 2);
+    D.Pilot.enter(game, tank);
+    tank.hp = tank.hpMax = 5000;
+    return foe;
+  };
+
+  it('slows vehicles, not infantry, to 60% in sand', () => {
+    const inf = D.Entities.createUnit(game, 'infantry', 'player', 40.5, 40.5);
+    const top = D.config.units.combatTank.speed;
+    assert.ok(Math.abs(D.Orders.speedOf(game, tank) - top * 0.6) < 1e-9);
+    assert.equal(D.Orders.speedOf(game, inf), D.config.units.infantry.speed);
+    D.Orders.issue(game, [tank.id], { type: 'move', x: 60.5, y: 48.5 });
+    run(game, 2);
+    const x0 = tank.x;
+    run(game, 20);
+    assert.ok(Math.abs(tank.x - x0 - top * 0.6) < 0.03, 'moved ' + (tank.x - x0));
+
+    D.Pilot.enter(game, tank);
+    D.Pilot.setInput(tank, 1, 0);
+    run(game, 40);
+    assert.ok(Math.abs(tank.pilot.speed - top * 0.6) < 1e-9);
+    game.map.tiles.fill(D.config.terrain.ROCK);
+    run(game, 40);
+    assert.ok(Math.abs(tank.pilot.speed - top) < 1e-9);
+  });
+
+  it('disables a vehicle after two hits on its tracks', () => {
+    addFoe();
+    shoot('track');
+    assert.equal(D.Combat.isImmobile(foe), false);
+    shoot('track');
+    assert.equal(D.Combat.isImmobile(foe), true);
+    const [x, y] = [foe.x, foe.y];
+    D.Orders.issue(game, [foe.id], { type: 'move', x: 60, y: 60 });
+    run(game, 40);
+    assert.deepEqual([foe.x, foe.y], [x, y]);
+  });
+
+  it('destroys a vehicle after two critical hits', () => {
+    addFoe();
+    shoot('crew');
+    assert.equal(foe.critHits, 1);
+    assert.ok(game.units.includes(foe));
+    shoot(undefined);
+    assert.ok(game.units.includes(foe));
+    shoot('crew');
+    assert.ok(!game.units.includes(foe));
+  });
+
+  it('also counts aimed machine-gun hits and keeps the damage in saves', () => {
+    addFoe();
+    const quad = D.Entities.createUnit(game, 'quad', 'player', 51.5, 51);
+    D.Pilot.enter(game, quad);
+    shoot('crew', quad);
+    shoot('track', quad);
+    if (!D.Save) require('../js/save.js');
+    const copy = D.Game.create();
+    assert.ok(D.Save.loadInto(copy, JSON.parse(JSON.stringify(D.Save.serialize(game)))));
+    const back = copy.units.find((u) => u.id === foe.id);
+    assert.equal(back.critHits, 1);
+    assert.equal(back.trackHits, 1);
+  });
+});

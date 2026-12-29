@@ -360,11 +360,11 @@ function frame(nowMs) {
 
 | ID | Name | Build? | Walk speed mult | Notes |
 |----|------|--------|-----------------|-------|
-| 0 | Sand | No | 1.0 | Worm risk |
-| 1 | Dune | No | 0.85 | Optional slow |
+| 0 | Sand | No | 0.6 for vehicles | Worm risk |
+| 1 | Dune | No | 0.6 for vehicles | |
 | 2 | Rock | Yes | 1.0 | Foundation |
-| 3 | Spice | No | 1.0 | `spiceAmount` light default 200 |
-| 4 | Spice heavy | No | 1.0 | `spiceAmount` default 500 |
+| 3 | Spice | No | 0.6 for vehicles | `spiceAmount` light default 200 |
+| 4 | Spice heavy | No | 0.6 for vehicles | `spiceAmount` default 500 |
 | 5 | Cliff/unpathable | No | — | Borders / blockers |
 
 **Spice (MVP locked):**

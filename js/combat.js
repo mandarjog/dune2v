@@ -173,8 +173,32 @@
         : '#f96';
   }
 
-  function fireHitscan(game, attacker, target, weapon) {
-    applyDamage(game, target, weapon, attacker.owner);
+  /**
+   * An aimed hit on one part of a vehicle. Two on the tracks cripple them and
+   * two in the crew compartment destroy it. Returns what happened, if notable.
+   */
+  function applyPartHit(game, target, weapon, owner, part) {
+    const def = target.tileW == null && D.config.units[target.type];
+    if (!part || !def || def.kind !== 'vehicle' || (part !== 'track' && part !== 'crew')) {
+      applyDamage(game, target, weapon, owner);
+      return null;
+    }
+    const key = part === 'track' ? 'trackHits' : 'critHits';
+    const n = (target[key] = (target[key] || 0) + 1);
+    if (part === 'crew' && n >= 2) {
+      target.hp = 0;
+      D.Combat.kill(game, target, owner);
+      return 'wrecked';
+    }
+    if (part === 'track' && n === 2) target.path = [];
+    applyDamage(game, target, weapon, owner);
+    if (target.hp <= 0) return null;
+    if (part === 'crew') return 'critical';
+    return n === 1 ? 'track' : n === 2 ? 'disabled' : null;
+  }
+
+  function fireHitscan(game, attacker, target, weapon, part) {
+    const hit = applyPartHit(game, target, weapon, attacker.owner, part);
     game.fx = game.fx || [];
     const tc =
       target.tileW != null
@@ -193,6 +217,7 @@
       y0: from.y,
       x1: tc.x,
       y1: tc.y,
+      partHit: hit || undefined,
       // Saboteurs / specials: longer brighter beam so fire is obvious
       life: special ? 0.22 : 0.14,
       wide: special,
@@ -344,17 +369,30 @@
       return w.recharge ? Math.min(c, D.config.pilot.shotInterval) : c;
     },
 
-    /** One player-triggered shot with the commander's faster weapon. */
-    fireManual(game, u, target, x, y) {
+    /** True once a vehicle's tracks have been shot away. */
+    isImmobile(u) {
+      return u.trackHits >= 2;
+    },
+
+    /**
+     * One player-triggered shot with the commander's faster weapon.
+     * part ('track' or 'crew') is where the shot was aimed on a vehicle.
+     */
+    fireManual(game, u, target, x, y, part) {
       const def = D.config.units[u.type];
       const w = def && def.weapon;
       if (!w || !u.weapon) return { ok: false, reason: 'unarmed' };
       if (u.weapon.cooldownLeft > 0) return { ok: false, reason: 'cooldown' };
       if (!canExpendShot(u, w)) return { ok: false, reason: 'ammo' };
       if (w.projectile) {
-        if (target) fireProjectile(game, u, target, w);
-        else fireProjectile(game, u, null, w, { x, y });
-      } else if (target) fireHitscan(game, u, target, w);
+        if (target) {
+          fireProjectile(game, u, target, w);
+          if (part) {
+            const p = game.projectiles[game.projectiles.length - 1];
+            if (p && p.src === u.id) p.part = part;
+          }
+        } else fireProjectile(game, u, null, w, { x, y });
+      } else if (target) fireHitscan(game, u, target, w, part);
       else fireHitscanGround(game, u, x, y, w);
       u.weapon.cooldownLeft = D.Combat.manualCooldown(w);
       expendShot(u, w);
@@ -593,8 +631,9 @@
         const dist = Math.hypot(dx, dy);
         const step = p.speed * dt;
         if (dist <= step || p.life <= 0) {
+          let hit = null;
           if (target && target.hp > 0 && !p.ground) {
-            applyDamage(game, target, p.weapon, p.owner);
+            hit = applyPartHit(game, target, p.weapon, p.owner, p.part);
           } else if (p.ground) {
             splashAt(game, p.tx, p.ty, p.weapon, p.owner, p.heavy ? 1.1 : 0.8);
           }
@@ -609,6 +648,7 @@
             impact: true,
             heavy: !!p.heavy,
           });
+          if (hit) game.fx[game.fx.length - 1].partHit = hit;
           game.projectiles.splice(i, 1);
         } else {
           p.x += (dx / dist) * step;

@@ -277,7 +277,7 @@ describe('path-movement requirements', () => {
       const game = openGame();
       const ids = spawnGrid(game, 'combatTank', 'player', 20, 40.5, 50.5);
       Dune2.Orders.issue(game, ids, { type: 'move', x: 55.5, y: 50.5 });
-      sim(game, 280);
+      sim(game, 480); // slower going in sand
       sim(game, 40); // idle separation
       const units = living(game, ids);
       assert.ok(uniqueCells(units) >= 10, 'cells ' + uniqueCells(units));

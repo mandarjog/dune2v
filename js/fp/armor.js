@@ -38,6 +38,9 @@
       camoK: { value: scheme.camo ? scheme.camo[2] : 0 },
       camoLine: { value: scheme.camo && scheme.camo[3] ? 1 : 0 },
       burnt: { value: scheme.burnt ? 1 : 0 },
+      // Command view only: side color and the band of hull where it is painted.
+      sideCol: c(scheme.side ? scheme.side.col : 0),
+      sideBand: { value: new THREE.Vector4(...(scheme.side ? scheme.side.band : [0, 0, 0, 0])) },
     };
     m.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, U);
@@ -53,7 +56,7 @@
           '#include <common>',
           `#include <common>
           varying vec4 vS; varying float vOcc; varying vec3 vP; varying vec3 vN;
-          uniform sampler2D tOcc; uniform sampler2D tDet; uniform vec3 camoA; uniform vec3 camoB; uniform float camoK; uniform float camoLine; uniform float burnt;
+          uniform sampler2D tOcc; uniform sampler2D tDet; uniform vec3 camoA; uniform vec3 camoB; uniform float camoK; uniform float camoLine; uniform float burnt; uniform vec3 sideCol; uniform vec4 sideBand;
           ${NOISE}
           float kR = 0.8; float kM = 0.0; float kN = 1.0; float kO = 1.0;`
         )
@@ -88,6 +91,15 @@
               col = mix(col, camoB, a2 * (1.0 - a1));
               float ln = max(1.0 - smoothstep(0.006, 0.014, abs(n1 - 0.52)), (1.0 - smoothstep(0.006, 0.014, abs(n2 - 0.56))) * (1.0 - a1));
               col *= 1.0 - ln * camoLine * 0.7;
+            }
+            if (sideBand.w > 0.0) {
+              // Recognition paint: a wash over the plate and a broad band across the deck.
+              float lumC = dot(col, vec3(0.333));
+              col = mix(col, sideCol * (0.5 + lumC * 2.5), sideBand.w);
+              float band = (1.0 - smoothstep(sideBand.y, sideBand.y + 0.08, abs(vP.z - sideBand.x))) * smoothstep(-0.1, 0.5, N0.y + 0.15) * step(sideBand.z, height);
+              col = mix(col, sideCol * 1.35, band * 0.85);
+              dusty = 0.45 * (1.0 - band);
+              det2.r *= 1.0 - band * 0.7;
             }
             col *= 1.0 + pv * 1.1 + det2.r * 0.5;
             float side = 1.0 - abs(N0.y);

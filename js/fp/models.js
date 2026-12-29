@@ -532,6 +532,25 @@
     const hw = w / 2;
     const hd = d / 2;
     let height = 6;
+    // Moving machinery built around its own pivot.
+    const mover = (kind, x, y, z, rate, fn, tiltX) => {
+      const piv = new THREE.Group();
+      piv.name = 'mover';
+      piv.position.set(x, y, z);
+      piv.userData = { kind, rate, x, y, z, ph: x * 1.3 + z };
+      const mb = new Builder(y);
+      fn(mb);
+      const body = mb.build('moverBody');
+      if (tiltX) body.rotation.x = tiltX;
+      piv.add(body);
+      root.add(piv);
+      return piv;
+    };
+    const fan = (x, y, z, r, rate) => mover('spin', x, y, z, rate, (m) => {
+      m.cyl(P.dark, r, r, 0.1, 0, 0, 0, 0, 0, 0, 16);
+      for (let i = 0; i < 3; i++) { const a = (i / 3) * Math.PI * 2; m.box(P.wheel, r * 1.0, 0.1, r * 0.4, Math.cos(a) * r * 0.5, 0.12, Math.sin(a) * r * 0.5, 0.3, -a, 0, 0); }
+    });
+    const smoke = [];
     if (type === 'concrete') {
       b.box(P.slab, w - 0.2, 1.6, d - 0.2, 0, -0.6, 0, 0, 0, 0, 0.05);
       root.add(b.build('body'));
@@ -600,11 +619,13 @@
         b.box(P.wall2, 1.6, 1.2, 1.6, hw * 0.5, base + 0.6, -hd * 0.45, 0, 0, 0, 0.1);
         for (const [ox, oz] of [[-0.35, -0.35], [0.35, -0.35], [-0.35, 0.35], [0.35, 0.35]]) b.box(P.hazard, 0.15, 14, 0.15, hw * 0.5 + ox, 7.5, -hd * 0.45 + oz, 0, 0, 0, 0);
         for (let y = 2; y < 14; y += 1.2) b.box(P.hazard, 0.85, 0.1, 0.85, hw * 0.5, y, -hd * 0.45, 0, 0, 0, 0);
-        b.box(P.hazard, 12, 0.5, 0.6, hw * 0.5 - 4, 14, -hd * 0.45, 0, 0, 0, 0.05);
-        b.box(P.clad, 2, 1.5, 1.5, hw * 0.5 + 1.5, 13.5, -hd * 0.45);
-        b.box(P.glass, 0.8, 0.6, 1.0, hw * 0.5 - 0.6, 13.2, -hd * 0.45, 0, 0, 0, 0);
-        b.cyl(P.dark, 0.03, 0.03, 5, hw * 0.5 - 8, 11.5, -hd * 0.45, 0, 0, 0, 4);
-        b.box(P.slab, 1.4, 0.8, 1.0, hw * 0.5 - 8, 8.8, -hd * 0.45, 0, 0, 0, 0.05);
+        mover('sway', hw * 0.5, 14, -hd * 0.45, 0.22, (m) => {
+          m.box(P.hazard, 12, 0.7, 0.8, -4, 0, 0, 0, 0, 0, 0.05);
+          m.box(P.clad, 2, 1.5, 1.5, 1.5, -0.5, 0);
+          m.box(P.glass, 0.8, 0.6, 1.0, -0.6, -0.8, 0, 0, 0, 0, 0);
+          m.cyl(P.dark, 0.06, 0.06, 5, -8, -2.5, 0, 0, 0, 0, 4);
+          m.box(P.slab, 1.4, 0.8, 1.0, -8, -5.2, 0, 0, 0, 0, 0.05);
+        });
         b.cyl(P.steel, 0.08, 0.15, 5, -hw * 0.45, base + 12.5, -hd * 0.4, 0, 0, 0, 6);
         b.sphere(P.light, 0.2, -hw * 0.45, base + 15, -hd * 0.4);
         height = 14;
@@ -620,10 +641,13 @@
             const a = (i / 8) * Math.PI * 2;
             b.box(P.steel, 0.15, 5, 0.3, x + Math.cos(a) * 2.3, base + 6.5, Math.sin(a) * 2.3, 0, -a, -0.2, 0);
           }
-          for (let i = 0; i < 5; i++) {
-            const a = (i / 5) * Math.PI * 2;
-            b.box(P.clad2, 2.2, 0.06, 0.6, x + Math.cos(a) * 1.2, base + 8.5, Math.sin(a) * 1.2, 0.4, -a, 0, 0);
-          }
+          mover('spin', x, base + 8.5, 0, 3.2, (m) => {
+            for (let i = 0; i < 5; i++) {
+              const a = (i / 5) * Math.PI * 2;
+              m.box(P.wheel, 2.2, 0.1, 0.7, Math.cos(a) * 1.2, 0, Math.sin(a) * 1.2, 0.4, -a, 0, 0);
+            }
+            m.cyl(P.dark, 0.5, 0.5, 0.3, 0, 0, 0, 0, 0, 0, 10);
+          });
         }
         height = 11;
         break;
@@ -635,11 +659,15 @@
         b.cyl(P.clad2, 0.7, 0.9, 12, -hw * 0.6, base + 6, -hd * 0.5, 0, 0, 0, 14);
         for (let i = 1; i < 4; i++) b.cyl(P.dark, 0.85, 0.85, 0.2, -hw * 0.6, base + 6 + i * 1.5, -hd * 0.5, 0, 0, 0, 14);
         b.cyl(P.trim, 0.8, 0.8, 0.6, -hw * 0.6, base + 11.5, -hd * 0.5, 0, 0, 0, 14);
+        smoke.push([-hw * 0.6, base + 12.2, -hd * 0.5]);
+        fan(-hw * 0.4, base + 6.3, hd * 0.1, 2.0, 2);
         height = 12;
         break;
       case 'silo':
         for (const x of [-hw * 0.42, hw * 0.42]) for (const z of [-hd * 0.42, hd * 0.42]) silo(3.4, 7, x, z, P.tank);
         b.axle(P.steel, 0.25, hw, 0, base + 5, 0, 8);
+        b.cyl(P.steel, 0.5, 0.6, 8.5, 0, base + 4.25, 0, 0, 0, 0, 10);
+        fan(0, base + 8.6, 0, 1.4, 2);
         height = 9;
         break;
       case 'barracks':
@@ -651,6 +679,7 @@
           b.box(P.dark, 0.35, 2.2, 1.6, w * 0.4 + 0.08, base + 1.1, z);
           for (let i = -1; i <= 1; i++) b.cyl(P.steel, 0.25, 0.3, 0.8, i * 4, base + 3.5, z + 1.2, 0, 0, 0, 8);
         }
+        smoke.push([4, base + 4, -hd * 0.4 + 1.2]);
         height = 5;
         break;
       case 'lightFactory':
@@ -669,7 +698,10 @@
           b.cyl(P.clad2, 0.8, 1, 10, hw * 0.7, base + 5, -hd * 0.6, 0, 0, 0, 14);
           b.cyl(P.trim, 0.9, 0.9, 0.5, hw * 0.7, base + 9.5, -hd * 0.6, 0, 0, 0, 14);
           b.cyl(P.clad2, 0.6, 0.8, 8, hw * 0.45, base + 4, -hd * 0.6, 0, 0, 0, 12);
+          smoke.push([hw * 0.7, base + 10.2, -hd * 0.6]);
         }
+        fan(-w * 0.135 + 0.2, base + bh + 0.3, hd * 0.45, 1.3, 2.5);
+        b.box(P.warm, 0.5, 0.3, 0.3, 0, base + bh * 0.75, d * 0.4 + 0.3, 0, 0, 0, 0);
         height = bh + 2;
         break;
       }
@@ -677,18 +709,23 @@
         b.box(P.clad2, w * 0.8, 0.2, d * 0.8, 0, base + 0.1, 0);
         for (const x of [-hw * 0.8, hw * 0.8]) for (const z of [-hd * 0.7, hd * 0.7]) b.box(P.wall, 1.0, 7, 1.0, x, base + 3.5, z, 0, 0, 0, 0.1);
         for (const x of [-hw * 0.8, hw * 0.8]) b.box(P.clad, 1.1, 1.1, d * 0.75, x, base + 7, 0, 0, 0, 0, 0.1);
-        b.box(P.hazard, w * 0.8, 0.8, 1, 0, base + 7.4, 0, 0, 0, 0, 0.05);
-        b.box(P.dark, 1.2, 1.0, 1.4, w * 0.1, base + 6.6, 0);
-        b.cyl(P.dark, 0.04, 0.04, 3, w * 0.1, base + 4.6, 0, 0, 0, 0, 4);
+        mover('slide', 0, base + 7.4, 0, hd * 0.5, (m) => {
+          m.box(P.hazard, w * 0.8, 0.8, 1, 0, 0, 0, 0, 0, 0, 0.05);
+          m.box(P.dark, 1.2, 1.0, 1.4, w * 0.1, -0.8, 0);
+          m.cyl(P.dark, 0.06, 0.06, 3, w * 0.1, -2.8, 0, 0, 0, 0, 4);
+        });
         b.box(P.clad, 3, 2.5, 3, -hw * 0.5, base + 1.25, -hd * 0.6, 0, 0, 0, 0.1);
         height = 8;
         break;
       case 'radar':
         block(w * 0.6, 5, d * 0.6, 0, 0);
         b.cyl(P.steel, 0.6, 1, 5, 0, base + 7.5, 0);
-        b.lathe(P.clad2, [[0, 0], [2, 0.4], [3.5, 1.2], [4, 1.8], [3.8, 1.8], [0, 0.2]], 0, base + 10, 0, 28);
-        b.cyl(P.dark, 0.1, 0.1, 3, 0, base + 11.5, 0, 0, 0, 0, 6);
-        b.sphere(P.light, 0.25, 0, base + 13, 0);
+        mover('spin', 0, base + 10, 0, 1.1, (m) => {
+          m.lathe(P.clad2, [[0, 0], [2, 0.4], [3.5, 1.2], [4, 1.8], [3.8, 1.8], [0, 0.2]], 0, 0, 0, 28);
+          m.box(P.trim, 7, 0.2, 0.8, 0, 1.85, 0, 0, 0, 0, 0);
+          m.cyl(P.dark, 0.12, 0.12, 3, 0, 1.5, 0, 0, 0, 0, 6);
+          m.sphere(P.light, 0.3, 0, 3, 0);
+        }, 0.55);
         height = 13;
         break;
       case 'wall':
@@ -725,7 +762,7 @@
         block(w * 0.8, 5, d * 0.8, 0, 0);
     }
     root.add(b.build('body'));
-    root.userData = { height };
+    root.userData = { height, smoke };
     return root;
   }
 
@@ -814,6 +851,16 @@
       );
     },
 
+    /** Advance a building's machinery. */
+    animate(parts, t) {
+      for (const m of parts.movers) {
+        const u = m.userData;
+        if (u.kind === 'spin') m.rotation.y = t * u.rate + u.ph;
+        else if (u.kind === 'sway') m.rotation.y = 0.3 + Math.sin(t * u.rate) * 0.6;
+        else m.position.z = Math.sin(t * 0.4 + u.ph) * u.rate;
+      }
+    },
+
     /** Named moving parts of a cloned model. */
     parts(obj) {
       if (obj.userData.nation) {
@@ -827,6 +874,7 @@
         gun: obj.getObjectByName('gun') || null,
         muzzle: obj.getObjectByName('muzzle') || null,
         wheels: [],
+        movers: obj.children.filter((c) => c.name === 'mover'),
         soldiers: obj.soldiers || [],
       };
     },

@@ -417,6 +417,29 @@
     },
 
     /**
+     * Bring a crippled hull to rest where it is. Returns false while it is still
+     * too far from the simulated position to be left there.
+     */
+    halt(s, dt, tx, tz) {
+      if (!s.halted) {
+        if (Math.hypot(tx - s.x, tz - s.z) > 8) return false;
+        s.halted = true;
+        park(s);
+        s.trail = [];
+        s.trip = 0;
+      }
+      s.gx = s.tx = s.lx = tx;
+      s.gz = s.tz = s.lz = tz;
+      s.yaw = s.vx = s.vz = 0;
+      s.speed *= Math.exp(-dt * 6);
+      if (Math.abs(s.speed) < 0.1) s.speed = 0;
+      const d = D.FPFrame.dir(s.heading);
+      s.x += d.x * s.speed * dt;
+      s.z += d.z * s.speed * dt;
+      return true;
+    },
+
+    /**
      * Advance the hull by dt toward the simulated position (tx, tz).
      * o: { type, top (m/s), travel (sim is driving somewhere),
      *      ahead ({x, z} point along the route, or null), left (route length beyond (tx, tz)),
@@ -426,6 +449,7 @@
      */
     step(s, tx, tz, dt, o) {
       if (!(dt > 0)) return s;
+      s.halted = false;
       if (Math.hypot(tx - s.tx, tz - s.tz) > TELEPORT || Math.hypot(tx - s.x, tz - s.z) > LOST) {
         reset(s, tx, tz, s.heading);
         return s;

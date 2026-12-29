@@ -58,6 +58,9 @@
     return D.Game.me(game);
   }
 
+  /** The live 3D command view when it is presenting this canvas. */
+  const live = () => (D.Command && D.Command.active() ? D.Command : null);
+
   D.Renderer = {
     init(gameCanvas, minimapCanvas) {
       canvas = gameCanvas;
@@ -88,6 +91,7 @@
     },
 
     worldToScreen(game, wx, wy) {
+      if (live()) return live().toScreen(game, wx, wy);
       const t = ts();
       return {
         x: wx * t - game.camera.x,
@@ -96,6 +100,7 @@
     },
 
     screenToWorld(game, sx, sy) {
+      if (live()) return live().toWorld(game, sx, sy);
       const t = ts();
       return {
         x: (sx + game.camera.x) / t,
@@ -171,6 +176,7 @@
 
     clampCamera(game) {
       if (!game.map) return;
+      if (live()) return live().clamp(game);
       const t = ts();
       const maxX = Math.max(0, game.map.width * t - viewW);
       const maxY = Math.max(0, game.map.height * t - viewH);
@@ -181,6 +187,7 @@
     draw(game) {
       if (!ctx || !game.map) return;
       const map = game.map;
+      if (D.Command && D.Command.present(game, ctx, viewW, viewH)) return;
       if (map.terrainDirty && D.TopView && concreteCount(game) === lastConcrete && D.TopView.deferSpice(map)) map.terrainDirty = false;
       if (map.terrainDirty || (D.TopView && D.TopView.spiceDue())) D.Renderer.rebuildTerrain(game);
       D.Renderer.clampCamera(game);
@@ -442,6 +449,7 @@
         game._fogDrawDirty = false;
       }
 
+      if (live()) return fogCanvas;
       // Scale mask to world pixels and align with camera
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(
@@ -495,16 +503,19 @@
       if (b.type === 'concrete') return; // drawn into terrain cache
       if (!D.Renderer.shouldDrawBuilding(game, b)) return;
       const t = ts();
-      const s = D.Renderer.worldToScreen(game, b.tileX, b.tileY);
-      const w = b.tileW * t;
-      const h = b.tileH * t;
+      const L = live();
+      const box = L && L.buildingBox(game, b);
+      if (L && !box) return;
+      const s = L ? box : D.Renderer.worldToScreen(game, b.tileX, b.tileY);
+      const w = L ? box.w : b.tileW * t;
+      const h = L ? box.h : b.tileH * t;
       if (s.x > viewW + 40 || s.y > viewH + 40 || s.x + w < -40 || s.y + h < -40) return;
       const col = ownerColor(b.owner);
       const alpha = b.buildProgress < 1 ? 0.4 + 0.6 * b.buildProgress : 1;
       const time = performance.now() / 1000;
 
       // scaffolding under construction
-      if (b.buildProgress < 1) {
+      if (b.buildProgress < 1 && !L) {
         ctx.save();
         ctx.globalAlpha = 0.35;
         ctx.strokeStyle = col;
@@ -515,7 +526,7 @@
         ctx.restore();
       }
 
-      D.Sprites.drawBuilding(ctx, b.type, s.x, s.y, w, h, {
+      if (!L) D.Sprites.drawBuilding(ctx, b.type, s.x, s.y, w, h, {
         ownerColor: col,
         alpha,
         time,
@@ -551,7 +562,7 @@
         );
       }
 
-      if (game.selection.ids.includes(b.id)) {
+      if (!L && game.selection.ids.includes(b.id)) {
         ctx.strokeStyle = D.config.colors.selection;
         ctx.lineWidth = 2;
         ctx.strokeRect(s.x + 0.5, s.y + 0.5, w - 1, h - 1);
@@ -631,22 +642,24 @@
 
     drawUnit(game, u) {
       const t = ts();
-      const s = D.Renderer.worldToScreen(game, u.x, u.y);
+      const L = live();
+      const s = L ? L.unitAt(game, u) : D.Renderer.worldToScreen(game, u.x, u.y);
+      if (!s) return;
       if (s.x < -t * 2 || s.y < -t * 2 || s.x > viewW + t * 2 || s.y > viewH + t * 2) return;
       const col = ownerColor(u.owner);
       const def = D.config.units[u.type];
-      const size =
+      const size = L ? s.size :
         def && def.kind === 'infantry' ? t * 0.7 : u.type === 'mcv' || u.type === 'harvester' ? t * 1.05 : t * 0.9;
       const half = size / 2;
 
-      D.Sprites.drawUnit(ctx, u.type, s.x - half, s.y - half, size, size, {
+      if (!L) D.Sprites.drawUnit(ctx, u.type, s.x - half, s.y - half, size, size, {
         ownerColor: col,
         facing: u.facing || 0,
         cargoRatio: u.cargoMax ? u.cargo / u.cargoMax : 0,
         step: def && def.kind === 'infantry' && u.path && u.path.length ? (u.x + u.y) * 3 + (u.id % 7) * 0.25 : null,
       });
 
-      if (game.selection.ids.includes(u.id) || u.selected) {
+      if (!L && (game.selection.ids.includes(u.id) || u.selected)) {
         ctx.strokeStyle = D.config.colors.selection;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
@@ -858,6 +871,15 @@
 
       // camera rect
       const t = ts();
+      if (live()) {
+        mctx.strokeStyle = '#fff';
+        mctx.lineWidth = 1;
+        mctx.beginPath();
+        live().footprint(game).forEach((p, i) => (i ? mctx.lineTo(p.x * sx, p.y * sy) : mctx.moveTo(p.x * sx, p.y * sy)));
+        mctx.closePath();
+        mctx.stroke();
+        return;
+      }
       mctx.strokeStyle = '#fff';
       mctx.lineWidth = 1;
       mctx.strokeRect(

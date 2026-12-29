@@ -73,6 +73,7 @@
   function track(k, N, x, w, circles, o) {
     o = o || {};
     const A = D.FPArmor;
+    if (x > 0 && laying && laying.k === k) laying.treads.push({ x, w, pts: A.wrap(circles, 0) });
     k.side(N.trackIn, A.wrap(circles, -0.03), w - 0.04, x, 0.01);
     if (k.low) {
       k.side(N.track, A.wrap(circles, 0.03), w, x, 0);
@@ -904,7 +905,10 @@
   function assemble(id, type, low, piloted) {
     const N = livery(id);
     const V = new Vehicle(N, low);
+    V.treads = [];
+    laying = V;
     const info = BUILD[id][type][1](V);
+    laying = null;
     const root = V.root;
     if (piloted && info.roof) {
       // Hull guns only cover fixed arcs, so the commander's tank carries a shielded gun
@@ -936,7 +940,7 @@
     const hull = V.k.build('hull');
     root.add(hull);
     if (V.mounts[0]) V.mounts[0].name = 'turret';
-    return { root, info, staff: V.staff || null, exhaust: V.exhaust || [0, info.height * 0.7, info.len / 2] };
+    return { root, info, treads: V.treads, staff: V.staff || null, exhaust: V.exhaust || [0, info.height * 0.7, info.len / 2] };
   }
 
   function contactShadow(w, l) {
@@ -1027,6 +1031,116 @@
     };
   }
 
+  // ---------- hit zones ----------
+  let laying = null; // vehicle being assembled, to record its tracks
+  const zones = new Map();
+  /** Mirrored box: half width, bottom, top, front z, rear z, optional centre offset. */
+  const Z3 = (hw, y0, y1, z0, z1, cx) => ({ min: [(cx || 0) - hw, y0, z0], max: [(cx || 0) + hw, y1, z1] });
+  const pairOf = (cx, hw, y0, y1, z0, z1) => [Z3(hw, y0, y1, z0, z1, cx), Z3(hw, y0, y1, z0, z1, -cx)];
+  /**
+   * Where the crew sit in each tank and the plain armor around them. Crew
+   * compartments are a part of the hull, so a critical hit takes some aim.
+   */
+  const ZONES = {
+    uk: {
+      combatTank: { crew: [Z3(0.6, 1.0, 2.7, -3.0, -1.6), ...pairOf(1.8, 0.45, 0.8, 1.9, -1.1, 0.5)], body: [Z3(0.82, 0.45, 2.05, -3.0, 3.1), Z3(0.5, 2.0, 2.9, 1.25, 2.15)] },
+      siegeTank: { crew: [Z3(0.65, 1.1, 2.85, -3.1, -1.7), ...pairOf(1.9, 0.5, 0.8, 1.95, -1.3, 0.5)], body: [Z3(0.9, 0.45, 2.15, -3.1, 3.2)] },
+      harvester: { crew: [Z3(0.65, 1.2, 2.9, -3.6, -2.2), ...pairOf(1.45, 0.25, 0.8, 2.0, -1.85, -0.55), ...pairOf(1.45, 0.25, 0.8, 2.0, 0.35, 1.65)], body: [Z3(0.94, 0.45, 3.0, -3.6, 3.7)] },
+      mcv: { crew: [...pairOf(1.3, 0.45, 1.3, 2.8, -2.6, -1.4)], body: [Z3(0.95, 0.45, 1.6, -3.5, 1.2), Z3(1.5, 0.6, 2.7, 1.2, 3.8)] },
+      quad: { crew: [Z3(0.8, 1.45, 2.7, 0.3, 2.5)], body: [Z3(0.75, 0.45, 1.6, -2.5, 2.6)] },
+      trike: { crew: [Z3(0.68, 0.8, 2.1, -1.35, 0.1)], body: [Z3(0.65, 0.4, 1.4, -1.8, 1.9)] },
+    },
+    usa: {
+      trike: { crew: [Z3(0.66, 1.0, 2.05, -1.3, 0.1)], body: [Z3(0.65, 0.4, 1.25, -1.9, 1.85)] },
+      quad: { crew: [Z3(0.6, 1.35, 2.4, -1.0, 0.5)], body: [Z3(0.62, 0.45, 1.55, -1.9, 1.6)] },
+      combatTank: { crew: [Z3(0.65, 1.2, 3.15, -3.3, -1.4), ...pairOf(1.8, 0.35, 0.85, 2.0, -0.6, 1.0)], body: [Z3(0.9, 0.5, 2.7, -3.2, 3.4)] },
+      siegeTank: { crew: [Z3(0.95, 2.2, 3.2, -2.4, 0.5), ...pairOf(1.95, 0.45, 0.85, 2.0, -1.8, 0.0), Z3(0.6, 1.0, 2.3, -3.8, -2.5)], body: [Z3(0.92, 0.45, 2.3, -3.7, 3.8)] },
+      harvester: { crew: [Z3(1.62, 1.3, 2.3, -1.0, 0.8), Z3(0.5, 1.3, 2.2, -2.9, -1.0), Z3(0.55, 2.4, 3.45, -2.25, -1.35)], body: [Z3(1.6, 0.95, 2.95, -2.9, 3.0), Z3(1.2, 2.95, 3.55, -0.6, 1.8)] },
+      mcv: { crew: [Z3(0.85, 1.6, 3.0, -1.8, 0.0)], body: [Z3(1.07, 0.5, 1.8, -3.5, 3.5), Z3(1.5, 1.42, 1.82, -1.2, 3.0)] },
+    },
+    ger: {
+      trike: { crew: [Z3(0.9, 1.15, 2.0, 0.2, 1.9), Z3(0.58, 1.95, 2.6, 0.5, 1.65)], body: [Z3(0.63, 0.4, 1.5, -1.95, 1.9)] },
+      quad: { crew: [Z3(1.0, 1.2, 2.4, -0.3, 2.3)], body: [Z3(0.76, 0.4, 1.5, -2.35, 2.3)] },
+      combatTank: { crew: [Z3(0.8, 2.5, 3.4, -0.75, 0.75), Z3(1.57, 1.15, 2.05, -1.3, 1.1), Z3(0.55, 1.2, 2.05, -3.5, -1.3)], body: [Z3(1.55, 0.75, 2.7, -3.5, 3.5)] },
+      siegeTank: { crew: [Z3(0.7, 1.2, 3.0, -3.9, -2.6), Z3(0.68, 2.9, 3.7, -2.5, -1.1), ...pairOf(2.2, 0.5, 0.9, 2.2, -1.8, 0.6)], body: [Z3(1.02, 0.45, 3.0, -3.9, 4.0)] },
+      harvester: { crew: [Z3(1.0, 1.4, 3.5, -1.1, 1.1)], body: [Z3(1.7, 0.5, 2.3, -3.9, 3.9)] },
+      mcv: { crew: [Z3(0.65, 1.2, 3.3, -3.3, -0.9), ...pairOf(1.95, 0.45, 1.05, 2.2, -1.3, 1.3)], body: [Z3(0.98, 0.45, 2.7, -3.2, 3.4), Z3(0.95, 2.7, 3.0, 0, 2.2)] },
+    },
+  };
+
+  /** Collision boxes for a tank in its own frame. */
+  function hitZones(id, type, treads) {
+    const out = [];
+    const add = (part, b) => out.push({ part, min: b.min, max: b.max });
+    const S = ZONES[id][type];
+    for (const t of treads) {
+      const zs = t.pts.map((q) => q[0]), ys = t.pts.map((q) => q[1]);
+      const z0 = Math.min(...zs), z1 = Math.max(...zs), top = Math.max(...ys);
+      // Plating skirts hide some tracks: count the strip of hull just over them.
+      const skirt = Math.max(0, ...S.body.filter((b) => b.min[1] < top + 0.4).map((b) => b.max[0]));
+      const x0 = t.x - t.w / 2 - 0.05, x1 = Math.max(t.x + t.w / 2 + 0.08, skirt + 0.05);
+      const n = 10, seg = (z1 - z0) / n, cx = (x0 + x1) / 2, hw = (x1 - x0) / 2;
+      for (let i = 0; i < n; i++) {
+        // Height of the track's outline in this slice.
+        const zc = z0 + seg * (i + 0.5);
+        const cut = [];
+        t.pts.forEach((q, j) => {
+          const r = t.pts[(j + 1) % t.pts.length];
+          if ((q[0] - zc) * (r[0] - zc) <= 0 && q[0] !== r[0]) cut.push(q[1] + ((r[1] - q[1]) * (zc - q[0])) / (r[0] - q[0]));
+        });
+        const y0 = Math.max(0, Math.min(...cut) - 0.15), y1 = Math.max(...cut) + (top > 2 ? 0.06 : 0.25);
+        // The running gear counts as track; plating above it in mid-hull is armor.
+        const end = i < 2 || i >= n - 2;
+        const lim = end ? (top > 2 ? (i < 2 ? y1 : Math.min(y1, top * 0.7)) : y1) : Math.min(y1, top > 2 ? 0.8 : 1.0);
+        if (lim > y0) for (const b of pairOf(cx, hw, y0, lim, zc - seg / 2, zc + seg / 2)) add('track', b);
+        if (lim < y1) for (const b of pairOf(cx, hw, Math.max(y0, lim), y1, zc - seg / 2, zc + seg / 2)) add('hull', b);
+      }
+    }
+    for (const b of S.body) add('hull', b);
+    for (const b of S.crew) {
+      // Keep to the heart of each compartment.
+      const cut = (i, k) => (b.max[i] - b.min[i]) * k;
+      const dx = cut(0, 0.12), dy = cut(1, 0.08);
+      add('crew', { min: [b.min[0] + dx, b.min[1] + dy, b.min[2]], max: [b.max[0] - dx, b.max[1] - dy, b.max[2]] });
+    }
+    return out;
+  }
+
+  function rayBox(o, d, b) {
+    let t0 = 0, t1 = Infinity;
+    for (let i = 0; i < 3; i++) {
+      if (Math.abs(d[i]) < 1e-9) {
+        if (o[i] < b.min[i] || o[i] > b.max[i]) return -1;
+        continue;
+      }
+      let a = (b.min[i] - o[i]) / d[i], c = (b.max[i] - o[i]) / d[i];
+      if (a > c) { const s = a; a = c; c = s; }
+      if (a > t0) t0 = a;
+      if (c < t1) t1 = c;
+      if (t0 > t1) return -1;
+    }
+    return t0;
+  }
+
+  /**
+   * What a ray (origin o, unit direction d, both [x, y, z] in the tank's frame)
+   * strikes: { part: 'track' | 'crew' | 'hull', t } or null.
+   */
+  function pick(list, o, d) {
+    const best = { track: Infinity, crew: Infinity, hull: Infinity };
+    for (const b of list) {
+      const t = rayBox(o, d, b);
+      if (t >= 0 && t < best[b.part]) best[b.part] = t;
+    }
+    const t = Math.min(best.track, best.crew, best.hull);
+    if (t === Infinity) return null;
+    // A shell goes some way into the plate it strikes.
+    let part = 'hull';
+    if (best.track <= t + 0.6 && best.track <= best.crew) part = 'track';
+    else if (best.crew <= t + 1.6 && best.crew < best.track) part = 'crew';
+    return { part, t };
+  }
+
   let charred = null;
   /** Turn a model into a burnt-out hulk. */
   function wreck(obj) {
@@ -1053,6 +1167,13 @@
   D.FPWW1 = {
     nationOf,
     flags,
+    pick,
+    hitZones,
+    /** The part of a built model struck by a ray given in that model's own frame. */
+    partAt(obj, type, o, d) {
+      const list = zones.get(obj.userData.nation + type);
+      return list ? pick(list, o, d) : null;
+    },
     wreck,
     livery,
     init(three) {
@@ -1100,8 +1221,18 @@
         root.add(m);
       });
       root.add(contactShadow(box.max.x - box.min.x + 1.6, box.max.z - box.min.z + 1.6));
-      root.userData = Object.assign({ model: BUILD[id][type][0], nation: id, exhaust: hi.exhaust, staff: hi.staff, flag: flag.toArray(), half: (box.max.x - box.min.x) / 2 }, hi.info);
+      zones.set(id + type, hitZones(id, type, hi.treads));
+      root.userData = Object.assign({ tread: hi.treads[0].x, treadW: hi.treads[0].w, model: BUILD[id][type][0], nation: id, exhaust: hi.exhaust, staff: hi.staff, flag: flag.toArray(), half: (box.max.x - box.min.x) / 2 }, hi.info);
       return root;
+    },
+
+    /** Distant version of a vehicle for the command view. */
+    buildFar(type, owner) {
+      const id = nationOf(owner);
+      const lo = assemble(id, type, true, false);
+      const box = new THREE.Box3().setFromObject(lo.root);
+      lo.root.userData = Object.assign({ tread: lo.treads[0].x, treadW: lo.treads[0].w, model: BUILD[id][type][0], nation: id, exhaust: lo.exhaust, staff: lo.staff, half: (box.max.x - box.min.x) / 2, scheme: LIVERY[id].scheme }, lo.info);
+      return lo.root;
     },
 
     /** Weapon mounts of a built model. */

@@ -12,6 +12,8 @@
   const rr = (a, b) => a + Math.random() * (b - a);
   const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
   const windV = { x: 0, z: 0 };
+  // Gains applied while the view is far overhead: 1 in first person.
+  const K = { on: false, thin: 0.75, smoke: 1, spark: 1, light: 1 };
 
   function fbm(x, y, n) {
     let s = 0, a = 0.5, t = 0;
@@ -110,7 +112,7 @@
 
   const CLOUD_VERT = `
     attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iA; attribute vec4 iB;
-    uniform vec3 sunDir; uniform float fogDen;
+    uniform vec3 sunDir; uniform float fogDen; uniform float pull;
     varying vec4 vCol; varying vec2 vUv; varying vec3 vSun; varying float vUp; varying float vH;
     varying vec4 vK; varying float vAhead; varying vec2 vQ;
     void main() {
@@ -121,6 +123,7 @@
       vec2 off = position.xy * size;
       off.y *= iB.w;
       mv.xy += off;
+      mv.z += size * pull;
       vec2 t = vec2(c * position.x + s * position.y, -s * position.x + c * position.y);
       t = clamp(t, -0.48, 0.48) + 0.5;
       vUv = (t + vec2(mod(iA.z, 2.0), floor(iA.z / 2.0))) * 0.5;
@@ -237,6 +240,7 @@
       map: { value: cloudTexture(THREE) },
       fogCol: { value: new THREE.Color() },
       fogDen: { value: 0 },
+      pull: { value: 0 },
       sunDir: { value: new THREE.Vector3(0.5, 0.6, 0.6).normalize() },
       sunCol: { value: new THREE.Vector3(0.6, 0.5, 0.4) },
       ambCol: { value: new THREE.Vector3(0.55, 0.58, 0.62) },
@@ -292,8 +296,8 @@
           iCol[m * 4 + 1] = c0[1] + (c1[1] - c0[1]) * t;
           iCol[m * 4 + 2] = c0[2] + (c1[2] - c0[2]) * t;
           const fin = Math.min(1, p.age / (p.fin || Math.min(0.4, p.life * 0.12)));
-          iCol[m * 4 + 3] = p.a * fin * (1 - t * t * 0.6) * Math.min(1, (1 - t) * 2.5);
-          iA[m * 4] = (p.s0 + (p.s1 - p.s0) * Math.pow(t, 0.6)) * 1.15;
+          iCol[m * 4 + 3] = p.a * fin * (1 - t * t * 0.6) * Math.min(1, (1 - t) * 2.5) * (K.on ? (K.thin) : 1);
+          iA[m * 4] = (p.s0 + (p.s1 - p.s0) * Math.pow(t, 0.6)) * 1.15 * K.smoke;
           iA[m * 4 + 1] = p.rot;
           iA[m * 4 + 2] = p.tex;
           iA[m * 4 + 3] = t * 0.6;
@@ -321,6 +325,7 @@
     let m = 0;
     const put = (x, y, z, r, g, b, a, s, vx, vy, vz, st) => {
       if (m >= max) return;
+      if (K.on) { s *= K.spark; st *= 2.2; }
       arr.iPos[m * 3] = x;
       arr.iPos[m * 3 + 1] = y;
       arr.iPos[m * 3 + 2] = z;
@@ -400,53 +405,80 @@
 
   /** One ribbon mesh holding every track mark, reused in a ring. */
   function trackMarks(THREE, group) {
-    const MAX = 1600;
-    const LIFE = 70;
-    const S = 64;
-    const data = new Uint8Array(S * S * 4);
+    const MAX = 4000;
+    const LIFE = 180;
+    const RUT = 1.8; // ribbon width relative to the tread, leaving room for the lips
+    const S = 128;
+    const H = new Float32Array(S * S);
+    const A = new Float32Array(S * S);
     for (let y = 0; y < S; y++) {
       for (let x = 0; x < S; x++) {
-        const u = (x + 0.5) / S, v = (y + 0.5) / S;
-        const grouser = Math.pow(0.5 + 0.5 * Math.sin(v * TAU * 2), 1.5);
-        const edge = clamp01(Math.min(u, 1 - u) * 7);
-        const n = D.FPTerrain.noise(u * 9, v * 9);
-        const i = (y * S + x) * 4;
-        data[i] = 255;
-        data[i + 1] = 255;
-        data[i + 2] = 255;
-        data[i + 3] = Math.min(255, edge * (0.45 + grouser * 0.55) * (0.7 + n * 0.4) * 255);
+        const u = ((x + 0.5) / S - 0.5) * 2 * RUT; // 1 at the tread's edge
+        const v = (y + 0.5) / S;
+        // Tileable along v.
+        const c = Math.cos(v * TAU) * 1.3, s = Math.sin(v * TAU) * 1.3;
+        const n = D.FPTerrain.noise(u * 5 + c, 10 + s + u) - 0.5 + (D.FPTerrain.noise(u * 17 + s * 3, 40 + c * 3) - 0.5) * 0.5;
+        const e = Math.abs(u) + n * 0.18;
+        const tread = Math.sin((v * 4 + (Math.abs(u) - 0.5) * 0.25) * TAU);
+        const inside = clamp01((1.05 - e) / 0.3);
+        const lip = Math.exp(-(((e - 1.22) / 0.2) ** 2));
+        H[y * S + x] = -inside * 1 + inside * tread * 0.22 + lip * 0.55 + n * 0.35;
+        A[y * S + x] = clamp01((1.68 - e) / 0.45) * (0.85 + n * 0.3);
       }
+    }
+    const data = new Uint8Array(S * S * 4);
+    const at = (x, y) => H[((y + S) % S) * S + Math.max(0, Math.min(S - 1, x))];
+    for (let i = 0; i < S * S; i++) {
+      const x = i % S, y = (i / S) | 0;
+      const enc = (g) => Math.max(0, Math.min(255, 128 + g * 900));
+      data[i * 4] = enc(at(x + 1, y) - at(x - 1, y));
+      data[i * 4 + 1] = enc(at(x, y + 1) - at(x, y - 1));
+      data[i * 4 + 2] = clamp01(-H[i]) * 255;
+      data[i * 4 + 3] = A[i] * 255;
     }
     const tex = dataTex(THREE, data, S, S);
     tex.wrapT = THREE.RepeatWrapping;
-    tex.anisotropy = 4;
+    tex.anisotropy = 8;
     const pos = new Float32Array(MAX * 12);
-    const uv = new Float32Array(MAX * 8);
-    const born = new Float32Array(MAX * 4).fill(-1e4);
-    const idx = new Uint16Array(MAX * 6);
+    const uv = new Float32Array(MAX * 12); // u, v, time born
+    const side = new Float32Array(MAX * 8);
+    const idx = new Uint32Array(MAX * 6);
     for (let i = 0; i < MAX; i++) {
       const o = i * 4;
       idx.set([o, o + 1, o + 2, o + 2, o + 1, o + 3], i * 6);
     }
     const geo = new THREE.BufferGeometry();
-    const attrs = [['position', pos, 3], ['uv', uv, 2], ['born', born, 1]].map(([k, a, n]) => {
-      const at = new THREE.BufferAttribute(a, n).setUsage(THREE.DynamicDrawUsage);
-      geo.setAttribute(k, at);
-      return at;
+    const attrs = [['position', pos, 3], ['mark', uv, 3], ['across', side, 2]].map(([k, a, n]) => {
+      const at2 = new THREE.BufferAttribute(a, n).setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute(k, at2);
+      return at2;
     });
     geo.setIndex(new THREE.BufferAttribute(idx, 1));
-    const U = { map: { value: tex }, time: { value: 0 }, fogDen: { value: 0 }, gain: { value: 1 } };
+    const U = { map: { value: tex }, time: { value: 0 }, fogDen: { value: 0 }, sunDir: { value: new THREE.Vector3(0, 1, 0) }, dust: { value: new THREE.Color() }, overhead: { value: 0 },
+      churn: { value: [0, 1, 2, 3].map(() => new THREE.Vector3()) } };
     const mesh = meshOf(THREE, group, geo, new THREE.ShaderMaterial({
       uniforms: U,
-      vertexShader: `attribute float born; uniform float time; uniform float fogDen; varying vec2 vUv; varying float vA;
-        void main(){ vUv = uv; vec4 mv = viewMatrix * vec4(position, 1.0); float d = -mv.z;
-          float age = time - born;
-          vA = (1.0 - smoothstep(${(LIFE * 0.6).toFixed(1)}, ${LIFE}.0, age)) * (1.0 - smoothstep(60.0, 110.0, d)) * exp(-fogDen * fogDen * d * d);
+      vertexShader: `attribute vec3 mark; attribute vec2 across; uniform float time; uniform float fogDen; uniform vec3 sunDir; uniform float overhead; uniform vec3 churn[4];
+        varying vec2 vUv; varying float vA; varying vec2 vSun;
+        void main(){ vUv = mark.xy; vec4 mv = viewMatrix * vec4(position, 1.0); float d = max(-mv.z, 0.0);
+          vec2 along = vec2(across.y, -across.x);
+          vSun = vec2(dot(sunDir.xz, across), dot(sunDir.xz, along));
+          float age = time - mark.z;
+          vA = (1.0 - smoothstep(${(LIFE * 0.6).toFixed(1)}, ${LIFE}.0, age)) * (overhead > 0.5 ? 0.8 : 1.0 - smoothstep(100.0, 170.0, d)) * exp(-fogDen * fogDen * d * d);
+          for (int i = 0; i < 4; i++) if (churn[i].z > 0.0) vA *= smoothstep(churn[i].z * 0.8, churn[i].z, distance(position.xz, churn[i].xy));
           gl_Position = projectionMatrix * mv; }`,
-      fragmentShader: `uniform sampler2D map; uniform float gain; varying vec2 vUv; varying float vA;
-        void main(){ float a = texture2D(map, vUv).a * vA * gain; if (a < 0.01) discard; gl_FragColor = vec4(0.05, 0.03, 0.015, a * 0.6); }`,
+      fragmentShader: `uniform sampler2D map; uniform vec3 dust; varying vec2 vUv; varying float vA; varying vec2 vSun;
+        void main(){ vec4 t = texture2D(map, vUv);
+          float a = t.a * vA; if (a < 0.01) discard;
+          // Sunlight catches the walls and tread prints of the rut.
+          vec2 g = t.rg - 0.5;
+          float l = -dot(g, vSun) * 3.2;
+          float dark = clamp(t.b * 0.55 - l, 0.0, 0.85);
+          float lit = clamp(l - t.b * 0.3, 0.0, 0.6);
+          gl_FragColor = lit > 0.0 ? vec4(dust * 1.5, lit * a) : vec4(0.035, 0.02, 0.01, dark * a);
+        }`,
       transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
-      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
     }), 0);
     let head = 0;
     let used = 0;
@@ -454,25 +486,25 @@
     geo.setDrawRange(0, 0);
     return {
       U,
-      add(a, b, wa, ground) {
-        // a, b: {x, z, rx, rz} centre and right vector at each end.
-        const len = Math.hypot(b.x - a.x, b.z - a.z) / 1.4;
+      add(a, b, wa, ground, v0, v1) {
         [a, b].forEach((e, j) => {
           for (let s = 0; s < 2; s++) {
-            const k = (s ? 1 : -1) * wa * 0.5;
+            const k = (s ? 1 : -1) * wa * RUT * 0.5;
             const x = e.x + e.rx * k, z = e.z + e.rz * k;
             const i = head * 4 + j * 2 + s;
             pos[i * 3] = x;
-            pos[i * 3 + 1] = ground(x, z) + 0.04;
+            pos[i * 3 + 1] = ground(x, z) + (K.on ? 0.15 : 0.05);
             pos[i * 3 + 2] = z;
-            uv[i * 2] = s;
-            uv[i * 2 + 1] = j * len;
-            born[i] = U.time.value;
+            side[i * 2] = e.rx;
+            side[i * 2 + 1] = e.rz;
+            uv[i * 3] = s;
+            uv[i * 3 + 1] = j ? v1 : v0;
+            uv[i * 3 + 2] = U.time.value;
           }
         });
+        dirty = true;
         head = (head + 1) % MAX;
         used = Math.min(MAX, used + 1);
-        dirty = true;
       },
       update(dt, erode) {
         U.time.value += dt * erode;
@@ -485,8 +517,9 @@
       },
       clear() {
         head = used = 0;
-        born.fill(-1e4);
+        dirty = false;
         geo.setDrawRange(0, 0);
+        mesh.visible = false;
       },
     };
   }
@@ -500,7 +533,8 @@
   const GREY2 = [0.42, 0.4, 0.38];
   const CORDITE = [0.5, 0.47, 0.44];
   const FUME = [0.1, 0.095, 0.09];
-  const FUME2 = [0.2, 0.19, 0.18];
+  const PITCH = [0.11, 0.105, 0.1];
+const FUME2 = [0.2, 0.19, 0.18];
 const DUST = [0.75, 0.52, 0.32];
   // Dust-derived colors that follow the mood.
   const SHADE = { dust2: [0.86, 0.9, 0.95], clump: [0.62, 0.6, 0.6], earth: [0.2, 0.2, 0.2], burnt: [0.42, 0.46, 0.52], bright: [1.12, 1.12, 1.12], grain: [0.8, 0.8, 0.8], dark: [0.5, 0.5, 0.52] };
@@ -524,7 +558,7 @@ const DUST = [0.75, 0.52, 0.32];
       /** Thin out effects when the battlefield is already crowded. */
       const budget = () => Math.max(0.2, Math.min(1, 1.5 - smoke.list.length / 1100));
       const count = (n) => Math.max(1, Math.round(n * budget()));
-      const distTo = (x, z) => Math.hypot(x - cam.x, z - cam.z);
+      const distTo = (x, z) => (K.on ? 60 : Math.hypot(x - cam.x, z - cam.z));
 
       const puff = (P, x, y, z, o) => {
         o.x = x;
@@ -555,7 +589,7 @@ const DUST = [0.75, 0.52, 0.32];
         for (const o of lights) if (o.peak * (o.life / o.max) < s.peak * (s.life / s.max)) s = o;
         s.l.position.set(x, Math.max(y, groundAt(x, z, y) + 3), z);
         s.life = s.max = life;
-        s.peak = peak;
+        s.peak = peak * K.light;
         s.hold = false;
       }
 
@@ -576,7 +610,7 @@ const DUST = [0.75, 0.52, 0.32];
         for (let i = 0; i < P.count; i++) {
           const u = (uv.getX(i) - 0.5) * 2 * r, v = (uv.getY(i) - 0.5) * 2 * r;
           const px = x + u * c - v * s, pz = z + u * s + v * c;
-          P.setXYZ(i, px, ground(px, pz) + 0.06, pz);
+          P.setXYZ(i, px, ground(px, pz) + (K.on ? 0.2 : 0.06), pz);
         }
         P.needsUpdate = true;
         m.userData.life = life || 40;
@@ -603,6 +637,7 @@ const DUST = [0.75, 0.52, 0.32];
         b.gg = g;
         b.b = bl;
         b.flat = b.flat || 1;
+        if (K.on) b.s *= 3;
         bits.push(b);
         return b;
       }
@@ -702,6 +737,17 @@ const DUST = [0.75, 0.52, 0.32];
           glow.U.scale.value = h / (2 * Math.tan((fov * Math.PI) / 360));
         },
 
+        /** Enlarge effects so they read from the command camera. */
+        setOverhead(on) {
+          K.on = !!on;
+          K.smoke = on ? 1.45 : 1;
+          K.spark = on ? 5.5 : 1;
+          K.light = on ? 3 : 1;
+          marks.U.overhead.value = on ? 1 : 0;
+          smoke.U.pull.value = on ? 0.5 : 0;
+          for (const o of lights) o.l.distance = on ? 80 : 45;
+        },
+
         /** Where to look from and what lies below. */
         setView(camera, heightAt) {
           cam = camera.position;
@@ -712,6 +758,7 @@ const DUST = [0.75, 0.52, 0.32];
         setLight(dir, sun, power, sky) {
           const U = smoke.U;
           U.sunDir.value.copy(dir);
+          marks.U.sunDir.value.copy(dir);
           const k = Math.min(1, power / 3.4);
           const direct = 0.12 + 0.5 * k;
           U.sunCol.value.set(sun[0] * direct * 1.1, sun[1] * direct * 1.1, sun[2] * direct * 1.1);
@@ -751,12 +798,45 @@ const DUST = [0.75, 0.52, 0.32];
           smog = Math.min(1, smog + 0.0008 * k);
         },
 
-        /** Lay track marks from one hull pose to the next. */
-        tracks(x0, z0, d0, x1, z1, d1, gauge, width) {
+        /** Lay track marks between two hull poses { x, z, d }. `run` carries the tread pattern along. */
+        tracks(a, b, gauge, width, run) {
           if (!ground) return;
+          const len = Math.hypot(b.x - a.x, b.z - a.z);
+          const n = Math.max(1, Math.ceil(len / (K.on ? 3 : 0.9)));
+          const tile = 4 * Math.max(0.22, width * 0.5);
+          const step = ((Math.sign((b.x - a.x) * b.d.x + (b.z - a.z) * b.d.z) || 1) * len) / n / tile;
+          const pose = (k, s) => {
+            let dx = a.d.x + (b.d.x - a.d.x) * k, dz = a.d.z + (b.d.z - a.d.z) * k;
+            const l = Math.hypot(dx, dz) || 1;
+            dx /= l;
+            dz /= l;
+            return { x: a.x + (b.x - a.x) * k - dz * gauge * s, z: a.z + (b.z - a.z) * k + dx * gauge * s, rx: -dz, rz: dx };
+          };
           for (const s of [-1, 1]) {
-            marks.add({ x: x0 - d0.z * gauge * s, z: z0 + d0.x * gauge * s, rx: -d0.z, rz: d0.x }, { x: x1 - d1.z * gauge * s, z: z1 + d1.x * gauge * s, rx: -d1.z, rz: d1.x }, width, ground);
+            let prev = pose(0, s);
+            for (let i = 0; i < n; i++) {
+              const next = pose((i + 1) / n, s);
+              marks.add(prev, next, width, ground, run[0] + step * i, run[0] + step * (i + 1));
+              prev = next;
+            }
           }
+          run[0] = (run[0] + step * n) % 64;
+        },
+
+        /** Thick black smoke pouring from a crippled tank. */
+        billow(x, y, z) {
+          const g = groundAt(x, z, y - 2.5);
+          if (Math.random() < budget() + 0.15) {
+            cloud(x + rnd(0.5), y + 0.4, z + rnd(0.5), {
+              vx: rnd(1.3), vy: rr(3.5, 5), vz: rnd(1.3), drag: 0.3, rise: 1.5,
+              life: rr(7, 10), s0: rr(1.8, 2.6), s1: rr(13, 19), a: 0.8,
+              c0: SOOT, c1: PITCH, heat: 0.5, burn: 0.5, spin: 0.35, fin: 0.2, g,
+            });
+          }
+          if (distTo(x, z) < 120) {
+            cloud(x + rnd(0.6), y, z + rnd(0.6), { vy: rr(2, 3), life: rr(0.4, 0.7), s0: rr(0.9, 1.5), s1: 0.8, a: 0.7, c0: SOOT, heat: rr(1.0, 1.4), burn: 0.7, tall: 1.4, fin: 0.08, spin: 1.5, g });
+          }
+          smog = Math.min(1, smog + 0.001);
         },
 
         /** Sooty fumes from an early petrol engine. */
@@ -765,6 +845,35 @@ const DUST = [0.75, 0.52, 0.32];
             vx: vx * 0.5 + rnd(0.3), vy: rr(1, 1.8), vz: vz * 0.5 + rnd(0.3), drag: 1.2, rise: 0.5,
             life: rr(1.4, 2.6), s0: 0.25, s1: rr(1.6, 2.6) * (0.7 + k * 0.6), a: 0.12 + 0.25 * k * Math.random(), c0: FUME, c1: FUME2, fin: 0.1, g: y - 3,
           });
+        },
+
+        /** Thin works smoke from a chimney. */
+        vent(x, y, z, k) {
+          if (Math.random() > budget()) return;
+          cloud(x + rnd(0.4), y, z + rnd(0.4), { vx: rnd(0.5), vy: rr(2, 3), vz: rnd(0.5), drag: 0.4, rise: 0.6, life: rr(4, 6), s0: 1.5, s1: 7 * k, a: 0.2, c0: GREY, c1: GREY2, fin: 0.5, g: y - 8 });
+        },
+        /** Ground turned over by worms wipes out the track marks on it. */
+        churn(list) {
+          marks.U.churn.value.forEach((c, i) => {
+            const P = list[i];
+            if (P) c.set(P.x, P.z, P.r * Math.max(1.8, P.rimAt + 0.3) * Math.min(1, P.churn * 1.5));
+            else c.set(0, 0, 0);
+          });
+        },
+
+        /** Sand heaved up around a worm seen from overhead. `spray` adds thrown clods. */
+        heave(x, y, z, ox, oz, s, spray) {
+          if (Math.random() < budget() + 0.3) {
+            const sp = rr(6, 13) * (0.4 + s * 0.8);
+            cloud(x, y + 1.5, z, { vx: ox * sp, vy: rr(1, 5) * s, vz: oz * sp, drag: 1.6, life: rr(1.6, 3), s0: 3, s1: rr(7, 10) * (0.6 + s * 0.6), a: 0.22 + 0.25 * s, c0: DUST, c1: C.dust2, g: y - 2, fin: 0.15 });
+          }
+          if (!spray) return;
+          const sp = rr(5, 12) * s + 2, up = rr(9, 18) * (0.5 + s * 0.5);
+          cloud(x, y + 1, z, { vx: ox * sp, vy: up, vz: oz * sp, grav: 22, life: (2 * up) / 22, s0: 1.6, s1: 3.4 * (0.5 + s * 0.5), a: 0.65, c0: C.grain, c1: DUST, g: y - 3 });
+          for (let i = 0; i < 3; i++) {
+            const u2 = up * rr(0.8, 1.25);
+            cloud(x, y + 1, z, { vx: ox * sp + rnd(4), vy: u2, vz: oz * sp + rnd(4), grav: 22, life: (2 * u2) / 22, s0: 0.75, s1: 0.6, a: 0.9, c0: C.clump, g: y - 3 });
+          }
         },
 
         footstep(x, y, z) {
@@ -852,7 +961,7 @@ const DUST = [0.75, 0.52, 0.32];
             });
           }
           // The blast lifts dust off the ground under the muzzle.
-          const h = p.y - g;
+          const h = K.on ? 2 : p.y - g;
           if (h < 4) {
             const k = 1 - Math.max(0, h - 1) / 4;
             for (let i = 0, n = count(7); i < n; i++) {
@@ -870,9 +979,9 @@ const DUST = [0.75, 0.52, 0.32];
           const dist = a.distanceTo(b);
           if (dist < 0.5) return;
           const heavy = kind === 'rocket';
-          const dur = Math.max(0.05, dist / (heavy ? 220 : 320));
+          const dur = Math.max(0.05, dist / ((heavy ? 220 : 320) * (K.on ? 0.7 : 1)));
           const n = heavy ? 1 : 3;
-          const lit = heavy || Math.random() < 0.45;
+          const lit = heavy || Math.random() < (K.on ? 0.85 : 0.45);
           for (let i = 0; i < n; i++) {
             const end = { x: b.x + (heavy ? 0 : rnd(0.7)), y: b.y + (heavy ? 0 : Math.abs(rnd(0.6)) - 0.3), z: b.z + (heavy ? 0 : rnd(0.7)) };
             if (lit && i === 0) tracers.push({ a: a.clone(), b: end, t: 0, dur, heavy });
@@ -993,7 +1102,7 @@ const DUST = [0.75, 0.52, 0.32];
           const s = lights[3];
           if (s.life > 0.05 && !s.hold && s.peak > 50) return;
           s.l.position.set(x, y, z);
-          s.peak = 22 * k * (0.8 + 0.12 * Math.sin(clock * 11) + 0.08 * Math.sin(clock * 17.3 + 1));
+          s.peak = (K.on ? 150 : 22) * k * (0.8 + 0.12 * Math.sin(clock * 11) + 0.08 * Math.sin(clock * 17.3 + 1));
           s.life = s.max = 0.2;
           s.hold = true;
         },
@@ -1015,6 +1124,10 @@ const DUST = [0.75, 0.52, 0.32];
           }
         },
 
+        clearTracks() {
+          marks.clear();
+        },
+
         setWind(x, z) {
           windV.x = x;
           windV.z = z;
@@ -1027,6 +1140,7 @@ const DUST = [0.75, 0.52, 0.32];
           DUST[1] = c[1] * 1.05;
           DUST[2] = c[2] * 1.05;
           tone();
+          marks.U.dust.value.setRGB(c[0], c[1], c[2]);
         },
 
         update(dt) {
@@ -1036,7 +1150,7 @@ const DUST = [0.75, 0.52, 0.32];
           }
           smog = Math.max(0, smog - dt * 0.012);
           clock += dt;
-          marks.update(dt, 1 + Math.hypot(windV.x, windV.z) * 0.15);
+          marks.update(dt, 1 + Math.max(0, Math.hypot(windV.x, windV.z) - 4) * 0.08);
           for (let i = later.length - 1; i >= 0; i--) {
             if ((later[i].t -= dt) <= 0) {
               const f = later[i].f;
@@ -1080,8 +1194,8 @@ const DUST = [0.75, 0.52, 0.32];
             s.x = s.nx;
             s.y = s.ny;
             s.z = s.nz;
-            glow.put(s.x, s.y, s.z, 4, 1.8, 0.6, 0.8, s.heavy ? 0.28 : 0.16, s.vx, s.vy, s.vz, 0.04);
-            if (s.heavy && Math.random() < dt * 25) cloud(s.x, s.y, s.z, { life: 1, s0: 0.3, s1: 1.3, a: 0.18, c0: GREY2, g: -1e4 });
+            glow.put(s.x, s.y, s.z, 4, 1.8, 0.6, 0.8, (K.on ? 1.8 : 1) * (s.heavy ? 0.28 : 0.16), s.vx, s.vy, s.vz, 0.04);
+            if ((s.heavy || K.on) && Math.random() < dt * (K.on ? 40 : 25)) cloud(s.x, s.y, s.z, { life: 1, s0: 0.3, s1: 1.3, a: 0.18, c0: GREY2, g: -1e4 });
           }
           smoke.update(dt, cam);
           glow.update(dt);
@@ -1142,8 +1256,7 @@ const DUST = [0.75, 0.52, 0.32];
         clear() {
           smoke.clear();
           glow.clear();
-          marks.clear();
-          bits.length = trails.length = tracers.length = later.length = 0;
+                    bits.length = trails.length = tracers.length = later.length = 0;
           bitMesh.count = 0;
           shells.clear();
           smog = 0;

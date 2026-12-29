@@ -199,7 +199,9 @@
       if (!p) return;
       const def = D.config.units[u.type];
       const h = handling(u.type);
-      const top = def ? def.speed : 1;
+      const immobile = D.Combat.isImmobile(u);
+      if (immobile) p.throttle = p.steer = 0;
+      const top = def ? D.Orders.speedOf(game, u) : 1;
       const target = p.throttle >= 0 ? p.throttle * top : p.throttle * top * 0.5;
       const braking = p.throttle === 0 || (p.speed !== 0 && Math.sign(target) !== Math.sign(p.speed));
       const rate = h.accel * (braking ? 1.8 : 1) * dt;
@@ -265,8 +267,7 @@
         o.facing = leader.facing;
         return;
       }
-      const def = D.config.units[o.type];
-      const speed = (def ? def.speed : 1) * (d > 3 ? 1.15 : 1);
+      const speed = D.Orders.speedOf(game, o) * (d > 3 ? 1.15 : 1);
       // Steer directly when the way is clear; path around obstacles otherwise.
       let clear = d < 8;
       if (clear) {
@@ -398,7 +399,7 @@
 
     /**
      * Fire the piloted vehicle's weapon.
-     * aim: { targetId?, x, y } in map tiles.
+     * aim: { targetId?, part?, x, y } in map tiles. part aims at 'track' or 'crew'.
      */
     fire(game, u, aim) {
       if (!u || !u.pilot || u.hp <= 0) return { ok: false, reason: 'pilot' };
@@ -411,7 +412,7 @@
       if (t) {
         const c = center(t);
         if (D.Combat.inWeaponRange(w, Math.hypot(c.x - u.x, c.y - u.y))) {
-          return D.Combat.fireManual(game, u, t, c.x, c.y);
+          return D.Combat.fireManual(game, u, t, c.x, c.y, aim.part);
         }
         x = c.x;
         y = c.y;
@@ -441,7 +442,7 @@
       const escort = new Set(u.pilot.escort);
       const out = [];
       for (const o of game.units) {
-        if (o === u || o.owner !== u.owner || o.hp <= 0 || o.pilot || !isArmed(o)) continue;
+        if (o === u || o.owner !== u.owner || o.hp <= 0 || o.pilot || !isArmed(o) || D.Combat.isImmobile(o)) continue;
         const d = Math.hypot(o.x - u.x, o.y - u.y);
         if (d <= SQUAD_RADIUS || (escort.has(o.id) && d <= ESCORT_LEASH)) out.push(o);
       }

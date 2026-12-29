@@ -185,6 +185,8 @@
       SPICE_HEAVY: 4,
       CLIFF: 5,
     },
+    /** Share of full speed vehicles keep off rock and concrete. */
+    sandSpeed: 0.6,
 
     /**
      * Gameplay roster — defined in js/data/buildings.js and js/data/units.js.
