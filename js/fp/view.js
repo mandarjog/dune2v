@@ -480,6 +480,37 @@
     };
   }
 
+  /**
+   * The ambient occlusion pass draws the scene a second time, right after the scene
+   * pass. Nothing has moved in between and its normal material reads no shadows, so
+   * it reuses the matrices and shadow maps of that pass. It also remembers only the
+   * few objects it hides, where the stock pass records the visibility of every one.
+   */
+  function reuseSceneWork(pass) {
+    const hidden = [], was = [];
+    const hide = (o) => {
+      if (o.visible === false) return;
+      if (o.isPoints || o.isLine) {
+        hidden.push(o); was.push(o.visible);
+        o.visible = false;
+        return;
+      }
+      const c = o.children;
+      for (let i = 0; i < c.length; i++) hide(c[i]);
+    };
+    pass.overrideVisibility = () => hide(pass.scene);
+    pass.restoreVisibility = () => {
+      for (let i = 0; i < hidden.length; i++) hidden[i].visible = was[i];
+      hidden.length = was.length = 0;
+    };
+    const draw = pass.renderOverride.bind(pass);
+    pass.renderOverride = (r, material, target, color, alpha) => {
+      const s = pass.scene, sm = r.shadowMap, matrices = s.matrixWorldAutoUpdate, shadows = sm.autoUpdate;
+      s.matrixWorldAutoUpdate = sm.autoUpdate = false;
+      try { draw(r, material, target, color, alpha); } finally { s.matrixWorldAutoUpdate = matrices; sm.autoUpdate = shadows; }
+    };
+  }
+
   function initScene() {
     if (renderer) return;
     renderer = new THREE.WebGLRenderer({ canvas: els.canvas, antialias: false, powerPreference: 'high-performance' });
@@ -511,6 +542,7 @@
     nearShadows = D.FPShadows.create(THREE, scene, camera, sun);
     fx = D.FPEffects.create(THREE, scene);
     weather = D.FPWeather.create(THREE, scene);
+    D.FPShadows.splitCasters(renderer);
     prelink = D.FPPrelink.install(THREE, renderer);
     lit = D.FPRain.lights(THREE, sun, hemi, scene);
     pennants = D.FPWW1.flags(scene);
@@ -525,6 +557,7 @@
     ao = new A.GTAOPass(scene, camera, 1, 1);
     ao.updateGtaoMaterial({ radius: 1.6, distanceExponent: 1.5, thickness: 1.5, scale: 1.1, samples: 12 });
     ao.blendIntensity = 0.85;
+    reuseSceneWork(ao);
     // Keep the sky, horizon, smoke and falling sand out of the ambient occlusion depth pass.
     const hide = ao.overrideVisibility.bind(ao);
     ao.overrideVisibility = () => {

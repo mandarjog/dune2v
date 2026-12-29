@@ -75,6 +75,28 @@
   D.FPShadows = {
     TEXEL: (2 * R) / SIZE,
 
+    /**
+     * three.js draws every shadow caster with one depth material, and looks its program
+     * up again each time a skinned or instanced caster follows a plain one. Give each
+     * such kind an identical copy of its own. Install before D.FPPrelink.
+     */
+    splitCasters(renderer) {
+      const draw = renderer.renderBufferDirect, copies = [];
+      renderer.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
+        if (scene === null && (object.isSkinnedMesh || object.isInstancedMesh) && material.isMeshDepthMaterial &&
+            object.customDepthMaterial === undefined && material.alphaTest === 0 && !material.displacementMap) {
+          const k = object.isSkinnedMesh ? 0 : object.instanceColor ? 1 : 2;
+          const c = copies[k] || (copies[k] = material.clone());
+          c.side = material.side;
+          c.map = material.map;
+          c.alphaMap = material.alphaMap;
+          c.wireframe = material.wireframe;
+          material = c;
+        }
+        return draw.call(this, camera, scene, geometry, material, object, group);
+      };
+    },
+
     create(THREE, scene, camera, sun) {
       install(THREE);
       const light = new THREE.DirectionalLight(0x000000, 0);
