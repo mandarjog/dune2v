@@ -420,6 +420,37 @@
       }`,
   };
 
+  /**
+   * Only the scene pass draws edges that need multisampling. The composer would
+   * otherwise run every full-screen pass after it through multisampled targets
+   * too, so keep one such target for the scene and two plain ones for the rest.
+   */
+  function keepMultisamplingToScene(c) {
+    const sceneRT = c.renderTarget2;
+    const first = c.renderTarget1;
+    first.samples = 0;
+    first.depthBuffer = false;
+    const second = first.clone();
+    c.swapBuffers = () => {
+      const was = c.readBuffer;
+      c.readBuffer = c.writeBuffer;
+      c.writeBuffer = was === sceneRT ? second : was;
+    };
+    const render = c.render.bind(c);
+    c.render = (dt) => {
+      c.readBuffer = sceneRT;
+      c.writeBuffer = first;
+      render(dt);
+      c.readBuffer = sceneRT;
+      c.writeBuffer = first;
+    };
+    const setSize = c.setSize.bind(c);
+    c.setSize = (w, h) => {
+      setSize(w, h);
+      second.setSize(first.width, first.height);
+    };
+  }
+
   function initScene() {
     if (renderer) return;
     renderer = new THREE.WebGLRenderer({ canvas: els.canvas, antialias: false, powerPreference: 'high-performance' });
@@ -458,6 +489,7 @@
     const A = D.FPAssets.addons;
     const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
     composer = new A.EffectComposer(renderer, rt);
+    keepMultisamplingToScene(composer);
     composer.addPass(new A.RenderPass(scene, camera));
     ao = new A.GTAOPass(scene, camera, 1, 1);
     ao.updateGtaoMaterial({ radius: 1.6, distanceExponent: 1.5, thickness: 1.5, scale: 1.1, samples: 12 });
