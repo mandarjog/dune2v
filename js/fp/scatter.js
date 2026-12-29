@@ -371,7 +371,7 @@
       m.frustumCulled = false;
       m.matrixAutoUpdate = false;
       // Drawn once, in the main pass; the ambient occlusion pass that follows skips them.
-      m.onAfterRender = () => { m.visible = false; };
+      m.onAfterRender = () => { if (!(D.FPPrelink && D.FPPrelink.walking)) m.visible = false; };
       group.add(m);
     }
     group.matrixAutoUpdate = false;

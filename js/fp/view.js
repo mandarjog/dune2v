@@ -15,6 +15,7 @@
   let renderer = null;
   let scene = null;
   let nearShadows = null;
+  let prelink = null;
   let camera = null;
   let sun = null;
   let sunDir = null;
@@ -483,6 +484,7 @@
     nearShadows = D.FPShadows.create(THREE, scene, camera, sun);
     fx = D.FPEffects.create(THREE, scene);
     weather = D.FPWeather.create(THREE, scene);
+    prelink = D.FPPrelink.install(THREE, renderer);
     lit = D.FPRain.lights(THREE, sun, hemi, scene);
     pennants = D.FPWW1.flags(scene);
     numbers = D.FPNumbers.batch(scene);
@@ -2601,6 +2603,7 @@
     st.alertSeq = game._alertSeq || 0;
     st.voiceAt = st.time + 3;
     st.enteredAt = st.time;
+    prelink(cmd ? null : weather.group);
     const wx = D.Weather.forGame(game);
     st.weatherSeq = wx.seq;
     st.weatherKind = wx.kind;
@@ -3297,6 +3300,7 @@
         terrainMap = null;
         for (const f of game.fx || []) seenFx.add(f);
         st.enteredAt = st.time - 1;
+        prelink();
         moodK = -1;
         applyMood();
         els.targetRing.visible = false;

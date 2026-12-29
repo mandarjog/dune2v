@@ -450,9 +450,10 @@ ${GROUND_AIR}
 
       // Reflections follow the sky in a few precomputed steps.
       const ENV_STEPS = 8;
-      function envFor(k, renderer) {
-        const i = Math.round(k * ENV_STEPS);
-        if (!envs[i]) {
+      /** Nothing is released before the last step is built, so the steps share their compiled shaders. */
+      function buildEnvs(renderer) {
+        const spent = [];
+        for (let i = 0; i <= ENV_STEPS; i++) {
           const e = i / ENV_STEPS;
           const m = D.FPMood.mix(e);
           paint(m, e, D.FPMood.sunDir(THREE, m));
@@ -466,10 +467,9 @@ ${GROUND_AIR}
           envScene.add(new THREE.Mesh(sky.geometry, envMat));
           const pmrem = new THREE.PMREMGenerator(renderer);
           envs[i] = pmrem.fromScene(envScene, 0.02).texture;
-          pmrem.dispose();
-          envMat.dispose();
+          spent.push(pmrem, envMat);
         }
-        return envs[i];
+        for (const x of spent) x.dispose();
       }
 
       return {
@@ -478,8 +478,8 @@ ${GROUND_AIR}
         /** Show the sky at blend k between Sunset (0) and Overcast (1). */
         apply(k, renderer) {
           // Build every reflection step up front so the drift never hitches.
-          for (let i = 0; i <= ENV_STEPS; i++) envFor(i / ENV_STEPS, renderer);
-          const env = envFor(k, renderer);
+          if (!envs[0]) buildEnvs(renderer);
+          const env = envs[Math.round(k * ENV_STEPS)];
           const m = D.FPMood.mix(k);
           const dir = D.FPMood.sunDir(THREE, m);
           paint(m, k, dir);

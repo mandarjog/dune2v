@@ -234,6 +234,7 @@
       const area = (bx - ax) * (cy - ay) + (cx - ax) * (ay - by);
       if (Math.abs(area) < 1e-8) continue;
       const x0 = Math.max(0, Math.ceil(Math.min(ax, bx, cx))), x1 = Math.min(nu - 1, Math.floor(Math.max(ax, bx, cx)));
+      if (x0 > x1) continue;
       const y0 = Math.max(0, Math.ceil(Math.min(ay, by, cy))), y1 = Math.min(nv - 1, Math.floor(Math.max(ay, by, cy)));
       for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
         const wb = ((x - ax) * (cy - ay) - (cx - ax) * (y - ay)) / area, wc = ((bx - ax) * (y - ay) - (x - ax) * (by - ay)) / area, wa = 1 - wb - wc;
@@ -253,43 +254,54 @@
   const norm = (a) => a.reduce((s, v) => s + v * v, 0);
   const nx2 = norm(sx), ny2 = norm(sy), nqx = norm(qx), nqy = norm(qy);
   const buf = new Float32Array(sx.length);
+  const K = sx.length;
+  const SX = Float64Array.from(sx), SY = Float64Array.from(sy), QX = Float64Array.from(qx), QY = Float64Array.from(qy);
+  // Sample columns and rows of the patch being tried, and the cell offsets they give.
+  const CORNER = [K - 1, GX - 1, K - GX, K >> 1];
+  const cols = new Int32Array(GX), rows = new Int32Array(GY), offs = new Int32Array(K);
 
-  /** Fit a gently sloping or bowed sheet to the surface under a patch centered on cell (i, j). */
-  function fit(G, i, j, hw, hh, o) {
-    const c = G.c, K = sx.length;
-    let sum = 0, wsum = 0, host = -1;
+  /**
+   * Fit a gently sloping or bowed sheet to the surface under a patch centered on cell (i, j).
+   * Gives up early when even a perfect fit could not lift `room` above zero.
+   */
+  function fit(G, i, j, hw, hh, o, room) {
+    const dep = G.dep, hosts = G.host, wt = G.wt, floor = o.floor;
+    const at0 = j * G.nu + i, host = hosts[at0 + offs[0]];
+    // The far corners turn most hopeless patches away at once.
+    for (let q = 0; q < 4; q++) {
+      const at = at0 + offs[CORNER[q]], d = dep[at];
+      if (d === -Infinity || d < floor || host !== hosts[at]) return null;
+    }
+    let sum = 0, wsum = 0;
     for (let k = 0; k < K; k++) {
-      const x = Math.round(i + (sx[k] * hw) / c), y = Math.round(j + (sy[k] * hh) / c);
-      if (x < 0 || y < 0 || x >= G.nu || y >= G.nv) return null;
-      const at = y * G.nu + x, d = G.dep[at];
-      if (d === -Infinity || d < o.floor) return null;
-      if (host < 0) host = G.host[at];
-      else if (host !== G.host[at]) return null;
-      buf[k] = d; sum += d; wsum += G.wt[at];
+      const at = at0 + offs[k], d = dep[at];
+      if (d === -Infinity || d < floor || host !== hosts[at]) return null;
+      buf[k] = d; sum += d; wsum += wt[at];
     }
     wsum /= K;
     if (wsum < o.least) return null;
     const a = sum / K;
+    if (room + wsum * 2.5 - (G.front - a) * G.fall < 0) return null;
     let b = 0, e = 0, f = 0, g = 0;
     for (let k = 0; k < K; k++) {
       const d = buf[k] - a;
-      b += d * sx[k]; e += d * sy[k]; f += d * qx[k]; g += d * qy[k];
+      b += d * SX[k]; e += d * SY[k]; f += d * QX[k]; g += d * QY[k];
     }
     b /= nx2; e /= ny2;
+    if (Math.abs(b / hw) > o.slope || Math.abs(e / hh) > (o.slopeV || o.slope)) return null;
     f = Math.max(-o.bow * hw, Math.min(0, f / nqx));
     g = Math.max(-o.bow * hh, Math.min(0, g / nqy));
     // Curl one way only.
     if (-f / (hw * hw) > -g / (hh * hh)) g = 0; else f = 0;
-    if (Math.abs(b / hw) > o.slope || Math.abs(e / hh) > (o.slopeV || o.slope)) return null;
+    const tol = o.tol * Math.max(hh * 2, o.give);
     let hi = -Infinity, lo = Infinity, rough = 0;
     for (let k = 0; k < K; k++) {
-      const r = buf[k] - (a + b * sx[k] + e * sy[k] + f * qx[k] + g * qy[k]);
+      const r = buf[k] - (a + b * SX[k] + e * SY[k] + f * QX[k] + g * QY[k]);
       if (r > hi) hi = r;
       if (r < lo) lo = r;
+      if (hi - lo > tol) return null;
       rough += Math.abs(r);
     }
-    const tol = o.tol * Math.max(hh * 2, o.give);
-    if (hi - lo > tol) return null;
     return { i, j, hw, hh, a: a + f * (qx[0] - 1) + g * (qy[0] - 1), b: b / hw, e: e / hh, bx: -f / (hw * hw), by: -g / (hh * hh), host, wsum, gap: (hi - lo) / tol, rough: rough / K / tol };
   }
 
@@ -298,19 +310,32 @@
     let best = null, top = -Infinity, front = -Infinity;
     for (const d of G.dep) if (d > front) front = d;
     const step = o.step ? Math.max(1, Math.round(o.step / G.c)) : Math.max(1, Math.round(Math.max(G.nu, G.nv) / 60));
+    const deep = Math.max(o.deep, 1e-3), deepest = o.deepest || Infinity;
+    G.front = front; G.fall = deepest === Infinity ? 0.8 / deep : 0;
     for (const k of o.sizes) for (const asp of [ASPECT, 1.35]) {
       const hh = (o.size * k) / 2, hw = hh * asp;
+      // Offsets from a whole cell round the same wherever the patch sits.
+      for (let q = 0; q < GX; q++) cols[q] = Math.round((sx[q] * hw) / G.c);
+      for (let q = 0; q < GY; q++) rows[q] = Math.round((sy[q * GX] * hh) / G.c);
+      for (let q = 0; q < K; q++) offs[q] = rows[(q / GX) | 0] * G.nu + cols[q % GX];
+      const base = k * 2.2 + (asp / ASPECT) * 0.5;
       for (let j = 0; j < G.nv; j += step) {
         const v = G.v0 + (j + 0.5) * G.c;
         if (o.v0 != null && (v - hh < o.v0 || v + hh > o.v1)) continue;
+        if (j + rows[0] < 0 || j + rows[GY - 1] >= G.nv) continue;
+        const offV = o.aim != null ? (Math.abs(v - o.aim) / o.reach) * (v > o.aim && o.above ? o.above : 1) : 0;
+        // A bowed sheet's center may stand a little proud of the front, which earns a bonus.
+        const slack = (o.bow * (hw + hh)) / deep + 1e-6;
         for (let i = 0; i < G.nu; i += step) {
-          const F = fit(G, i, j, hw, hh, o);
-          if (!F) continue;
+          if (i + cols[0] < 0 || i + cols[GX - 1] >= G.nu) continue;
           const u = G.u0 + (i + 0.5) * G.c;
-          let s = k * 2.2 + (asp / ASPECT) * 0.5 + F.wsum * 2.5 - F.gap * 0.6 - F.rough * 1.5 - Math.abs(F.b) * 0.5;
-          s -= Math.min(o.deepest || Infinity, ((front - F.a) / Math.max(o.deep, 1e-3)) * 0.8);
-          if (o.aim != null) s -= (Math.abs(v - o.aim) / o.reach) * (v > o.aim && o.above ? o.above : 1);
-          if (o.aimU != null) s -= (Math.abs(u - o.aimU) / (o.reachU || o.reach)) * 0.6;
+          const offU = o.aimU != null ? (Math.abs(u - o.aimU) / (o.reachU || o.reach)) * 0.6 : 0;
+          const F = fit(G, i, j, hw, hh, o, base - offV - offU + slack - top);
+          if (!F) continue;
+          let s = base + F.wsum * 2.5 - F.gap * 0.6 - F.rough * 1.5 - Math.abs(F.b) * 0.5;
+          s -= Math.min(deepest, ((front - F.a) / deep) * 0.8);
+          if (o.aim != null) s -= offV;
+          if (o.aimU != null) s -= offU;
           if (s > top && clear(G, F, o)) (top = s), (best = F);
         }
       }
