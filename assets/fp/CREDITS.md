@@ -28,9 +28,8 @@ Command view terrain textures (assets/cmd), also from [Poly Haven](https://polyh
 - scree: rocks_ground_01
 - cliff: cliff_side
 
-Ground sounds (assets/fp/ground.m4a), cut and filtered from CC0 recordings on Freesound:
+Ground sounds (assets/fp/ground.m4a). The sand is filtered audio from a clip generated with Grok Imagine. The rest is cut from CC0 recordings on Freesound:
 
-- sand: [SAND POUR](https://freesound.org/s/627070/) by nicoproson
 - driving on gravel: [car tire on gravel rear cu](https://freesound.org/s/577504/) by TRP
 - thrown gravel: [Gravel Impacts and Falls](https://freesound.org/s/179341/) by lolamadeus
 - pebbles striking: [Small Rock and Stone Hits](https://freesound.org/s/179365/) and [Small Rock and Stone Hits 2](https://freesound.org/s/179360/) by lolamadeus

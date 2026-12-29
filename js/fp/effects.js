@@ -422,121 +422,242 @@
     return t;
   }
 
-  /** One ribbon mesh holding every track mark, reused in a ring. */
-  function trackMarks(THREE, group) {
-    const MAX = 4000;
-    const LIFE = 180;
-    const RUT = 1.8; // ribbon width relative to the tread, leaving room for the lips
-    const S = 128;
-    const H = new Float32Array(S * S);
-    const A = new Float32Array(S * S);
-    for (let y = 0; y < S; y++) {
-      for (let x = 0; x < S; x++) {
-        const u = ((x + 0.5) / S - 0.5) * 2 * RUT; // 1 at the tread's edge
-        const v = (y + 0.5) / S;
-        // Tileable along v.
-        const c = Math.cos(v * TAU) * 1.3, s = Math.sin(v * TAU) * 1.3;
-        const n = D.FPTerrain.noise(u * 5 + c, 10 + s + u) - 0.5 + (D.FPTerrain.noise(u * 17 + s * 3, 40 + c * 3) - 0.5) * 0.5;
-        const e = Math.abs(u) + n * 0.18;
-        const tread = Math.sin((v * 4 + (Math.abs(u) - 0.5) * 0.25) * TAU);
-        const inside = clamp01((1.05 - e) / 0.3);
-        const lip = Math.exp(-(((e - 1.22) / 0.2) ** 2));
-        H[y * S + x] = -inside * 1 + inside * tread * 0.22 + lip * 0.55 + n * 0.35;
-        A[y * S + x] = clamp01((1.68 - e) / 0.45) * (0.85 + n * 0.3);
+  /** Smooth noise that tiles over (px, py) cells. */
+  function tileNoise(seed) {
+    return (x, y, px, py) => {
+      const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+      const h = (i, j) => {
+        let n = Math.imul(((i % px) + px) % px, 374761393) + Math.imul(((j % py) + py) % py, 668265263) + seed * 144269;
+        n = Math.imul(n ^ (n >>> 13), 1274126177);
+        return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+      };
+      const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+      const a = h(ix, iy) + (h(ix + 1, iy) - h(ix, iy)) * ux, b = h(ix, iy + 1) + (h(ix + 1, iy + 1) - h(ix, iy + 1)) * ux;
+      return a + (b - a) * uy;
+    };
+  }
+
+  // Shape of a rut, measured in half-widths of the tread.
+  const RUT = 2.6;      // how far the ribbon reaches, to hold the sand pushed aside
+  const PRINTS = 16;    // tread prints along one tile
+  const PRINT = 0.85;   // length of one print
+  const RUT_TILE = PRINTS * PRINT;
+
+  /**
+   * Relief a tread presses into dry sand. The first map holds slopes: of the rut and
+   * its banks in R and G, of the prints in B and A. The second holds depth, stirred
+   * sand and two noises that break it up.
+   */
+  function rutTextures(THREE) {
+    const W = 128, T = 768;
+    const N1 = tileNoise(11), N2 = tileNoise(23), N3 = tileNoise(37);
+    const sm = (a, b, v) => { const k = clamp01((v - a) / (b - a)); return k * k * (3 - 2 * k); };
+    const tile = (N, x, y, s, o) => { const p = Math.max(1, Math.round(RUT_TILE / s)); return N((x * p) / RUT_TILE + o, (y / RUT_TILE) * p, 4096, p); };
+    const f3 = (N, x, y, s, o) => tile(N, x, y, s, o) * 0.5 + tile(N, x, y, s / 2, o + 31) * 0.3 + tile(N, x, y, s / 4, o + 67) * 0.2;
+    const wav = (N, x, y, s, o) => (f3(N, x, y, s, o) - 0.5) * 2.4;
+
+    const body = new Float32Array(W * T), fine = new Float32Array(W * T);
+    const map = new Uint8Array(W * T * 4), map2 = new Uint8Array(W * T * 4);
+    let seed = 5;
+    const r = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const prints = [];
+    for (let i = 0; i < PRINTS; i++) prints.push({ k: 0.6 + r() * 0.6, wide: 0.85 + r() * 0.3 });
+
+    // Soft heaps of crumbled sand, thickest along the banks.
+    const clods = new Float32Array(W * T);
+    const cu = (2 * RUT) / W, cv = RUT_TILE / T;
+    for (let i = 0; i < 170; i++) {
+      const bank = i < 130, sd = r() < 0.5 ? -1 : 1;
+      const x = sd * (bank ? 0.95 + r() * 0.5 + r() * r() * 1.0 : r() * 0.9), y = r() * RUT_TILE;
+      const rad = bank ? 0.16 + r() * r() * 0.2 : 0.12 + r() * 0.08, ht = rad * (bank ? 0.14 + r() * 0.1 : 0.1), el = 0.8 + r() * 0.6;
+      const ru = Math.ceil((rad * el) / cu), rv = Math.ceil(rad / cv), cx = Math.round((x + RUT) / cu), cy = Math.round(y / cv);
+      for (let j = -rv; j <= rv; j++) for (let k = -ru; k <= ru; k++) {
+        const px = cx + k;
+        if (px < 0 || px >= W) continue;
+        const q = 1 - ((k * cu) / (rad * el)) ** 2 - ((j * cv) / rad) ** 2;
+        if (q <= 0) continue;
+        const at = ((cy + j + T) % T) * W + px;
+        clods[at] = Math.max(clods[at], ht * q * q);
       }
     }
-    const data = new Uint8Array(S * S * 4);
-    const at = (x, y) => H[((y + S) % S) * S + Math.max(0, Math.min(S - 1, x))];
-    for (let i = 0; i < S * S; i++) {
-      const x = i % S, y = (i / S) | 0;
-      const enc = (g) => Math.max(0, Math.min(255, 128 + g * 900));
-      data[i * 4] = enc(at(x + 1, y) - at(x - 1, y));
-      data[i * 4 + 1] = enc(at(x, y + 1) - at(x, y - 1));
-      data[i * 4 + 2] = clamp01(-H[i]) * 255;
-      data[i * 4 + 3] = A[i] * 255;
+
+    for (let y = 0; y < T; y++) {
+      const v = ((y + 0.5) / T) * RUT_TILE;
+      const sink = 1 + wav(N2, 7, v, 4.5, 0) * 0.25;
+      const S = [0, 100].map((o) => ({ wander: wav(N1, 3, v, 3.4, o) * 0.16 + (tile(N1, 9, v, 1.0, o + 50) - 0.5) * 0.12, heap: 0.5 + clamp01(0.5 + wav(N1, 5, v, 1.7, o + 200)) }));
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x, u = (((x + 0.5) / W) * 2 - 1) * RUT, E = S[u < 0 ? 0 : 1];
+        const e = Math.abs(u) + E.wander;
+        const bed = 1 - sm(0.62, 1.38, e); // sand slumps to a gentle wall
+        const bank = Math.exp(-(((e - 1.5) / (e < 1.5 ? 0.3 : 0.42)) ** 2)) * E.heap;
+        const edge = sm(RUT, RUT - 0.6, Math.abs(u));
+        const grain = (tile(N3, u + 10, v, 0.45, 90) - 0.5) * 1.6;
+        const stir = Math.max(bed, sm(2.45, 1.4, e));
+        const lump = (tile(N3, u + 10, v, 0.8, 0) + tile(N3, u + 10, v, 0.4, 40) * 0.5 - 0.75) * 0.09 * sm(0.7, 1.3, e) * sm(2.4, 1.6, e);
+        body[i] = (-0.36 * bed * sink + 0.17 * bank * sink + lump) * edge;
+
+        // A crumbled ridge of sand is left between each pair of track shoes.
+        const q = v / PRINT + (tile(N2, u + 20, v, 0.7, 300) - 0.5) * 0.14;
+        const P = prints[(Math.floor(q) + PRINTS) % PRINTS], f = q - Math.floor(q);
+        const ridge = Math.exp(-(((f - 0.42) / ((f < 0.42 ? 0.15 : 0.24) * P.wide)) ** 2));
+        const whole = 0.35 + 0.65 * sm(0.3, 0.65, f3(N2, u + 20, v, 0.9, 500));
+        fine[i] = (ridge * 0.08 * P.k * whole * (1 - sm(0.55, 0.95, e)) + clods[i] * stir + grain * 0.008 * stir) * edge;
+        map2[i * 4] = bed * edge * Math.min(1, 0.9 * sink) * 255;
+        map2[i * 4 + 1] = clamp01(Math.max(stir * 0.6, bank * 0.8) + grain * 0.3 * stir) * edge * 255;
+        const a = x / W, b = y / T;
+        map2[i * 4 + 2] = clamp01(0.5 + (N1(a * 8, b * 32, 8, 32) * 0.6 + N1(a * 24, b * 96, 24, 96) * 0.4 - 0.5) * 1.8) * 255;
+        map2[i * 4 + 3] = clamp01(0.5 + (N2(a * 3, b * 10, 3, 10) * 0.7 + N2(a * 9, b * 30, 9, 30) * 0.3 - 0.5) * 1.8) * 255;
+      }
     }
-    const tex = dataTex(THREE, data, S, S);
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.anisotropy = 8;
+    const enc = (g) => Math.max(0, Math.min(255, Math.round(128 + (g / 1.6) * 127)));
+    const put = (H, c) => {
+      for (let y = 0; y < T; y++) for (let x = 0; x < W; x++) {
+        const i = (y * W + x) * 4 + c, l = Math.max(0, x - 1), rt = Math.min(W - 1, x + 1);
+        map[i] = enc((H[y * W + rt] - H[y * W + l]) / ((rt - l) * cu));
+        map[i + 1] = enc((H[((y + 1) % T) * W + x] - H[((y + T - 1) % T) * W + x]) / (2 * cv));
+      }
+    };
+    put(body, 0);
+    put(fine, 2);
+    return [map, map2].map((m) => {
+      const t = dataTex(THREE, m, W, T);
+      t.wrapT = THREE.RepeatWrapping;
+      t.anisotropy = 8;
+      return t;
+    });
+  }
+
+  /** One ribbon mesh holding every track mark, reused in a ring. */
+  function trackMarks(THREE, group) {
+    const MAX = 12000;
+    const LIFE = 200;
+    const [relief, info] = rutTextures(THREE);
     const pos = new Float32Array(MAX * 12);
-    const uv = new Float32Array(MAX * 12); // u, v, time born
-    const side = new Float32Array(MAX * 8);
+    const uv = new Float32Array(MAX * 16);   // across -1..1, along in tiles, time born, strength
+    const side = new Float32Array(MAX * 16); // direction across, order laid, and a per-rut offset
     const idx = new Uint32Array(MAX * 6);
     for (let i = 0; i < MAX; i++) {
       const o = i * 4;
       idx.set([o, o + 1, o + 2, o + 2, o + 1, o + 3], i * 6);
     }
     const geo = new THREE.BufferGeometry();
-    const attrs = [['position', pos, 3], ['mark', uv, 3], ['across', side, 2]].map(([k, a, n]) => {
+    const attrs = [['position', pos, 3], ['mark', uv, 4], ['across', side, 4]].map(([k, a, n]) => {
       const at2 = new THREE.BufferAttribute(a, n).setUsage(THREE.DynamicDrawUsage);
       geo.setAttribute(k, at2);
       return at2;
     });
     geo.setIndex(new THREE.BufferAttribute(idx, 1));
-    const U = { map: { value: tex }, time: { value: 0 }, fogDen: { value: 0 }, sunDir: { value: new THREE.Vector3(0, 1, 0) }, dust: { value: new THREE.Color() }, overhead: { value: 0 },
+    const U = { relief: { value: relief }, info: { value: info }, time: { value: 0 }, laid: { value: 0 }, sunK: { value: 1 }, fogDen: { value: 0 }, sunDir: { value: new THREE.Vector3(0, 1, 0) }, overhead: { value: 0 },
       churn: { value: [0, 1, 2, 3].map(() => new THREE.Vector3()) } };
     const mesh = meshOf(THREE, group, geo, new THREE.ShaderMaterial({
       uniforms: U,
-      vertexShader: `attribute vec3 mark; attribute vec2 across; uniform float time; uniform float fogDen; uniform vec3 sunDir; uniform float overhead; uniform vec3 churn[4];
-        varying vec2 vUv; varying float vA; varying vec2 vSun;
-        void main(){ vUv = mark.xy; vec4 mv = viewMatrix * vec4(position, 1.0); float d = max(-mv.z, 0.0);
+      vertexShader: `attribute vec4 mark; attribute vec4 across; uniform float time; uniform float laid; uniform float fogDen; uniform vec3 sunDir; uniform float overhead; uniform vec3 churn[4];
+        varying vec4 vM; varying vec3 vSun; varying float vFar; varying float vWho;
+        void main(){ vec4 mv = viewMatrix * vec4(position, 1.0); float d = max(-mv.z, 0.0);
           vec2 along = vec2(across.y, -across.x);
-          vSun = vec2(dot(sunDir.xz, across), dot(sunDir.xz, along));
-          float age = time - mark.z;
-          vA = (1.0 - smoothstep(${(LIFE * 0.6).toFixed(1)}, ${LIFE}.0, age)) * (overhead > 1.5 ? 0.9 * (1.0 - smoothstep(260.0, 450.0, d)) : overhead > 0.5 ? 0.8 : 1.0 - smoothstep(100.0, 170.0, d)) * exp(-fogDen * fogDen * d * d);
-          for (int i = 0; i < 4; i++) if (churn[i].z > 0.0) vA *= smoothstep(churn[i].z * 0.8, churn[i].z, distance(position.xz, churn[i].xy));
+          vSun = vec3(dot(sunDir.xz, across.xy), dot(sunDir.xz, along), sunDir.y);
+          float age = clamp((time - mark.z) / ${LIFE}.0, 0.0, 1.0);
+          // The oldest marks also give way gradually before their place is reused.
+          float crowd = 1.0 - smoothstep(0.0, ${MAX / 4}.0, ${MAX}.0 - (laid - across.z));
+          float vis = (overhead > 1.5 ? 1.0 - smoothstep(260.0, 450.0, d) : overhead > 0.5 ? 1.0 : 1.0 - smoothstep(90.0, 170.0, d)) * exp(-fogDen * fogDen * d * d);
+          for (int i = 0; i < 4; i++) if (churn[i].z > 0.0) vis *= smoothstep(churn[i].z * 0.8, churn[i].z, distance(position.xz, churn[i].xy));
+          vWho = across.w;
+          vM = vec4(mark.x, mark.y, max(age, crowd), mark.w * vis);
+          vFar = overhead > 1.5 ? 0.6 * smoothstep(60.0, 200.0, d) : overhead;
           gl_Position = projectionMatrix * mv; }`,
-      fragmentShader: `uniform sampler2D map; uniform vec3 dust; varying vec2 vUv; varying float vA; varying vec2 vSun;
-        void main(){ vec4 t = texture2D(map, vUv);
-          float a = t.a * vA; if (a < 0.01) discard;
-          // Sunlight catches the walls and tread prints of the rut.
-          vec2 g = t.rg - 0.5;
-          float l = -dot(g, vSun) * 3.2;
-          float dark = clamp(t.b * 0.55 - l, 0.0, 0.85);
-          float lit = clamp(l - t.b * 0.3, 0.0, 0.6);
-          gl_FragColor = lit > 0.0 ? vec4(dust * 1.5, lit * a) : vec4(0.035, 0.02, 0.01, dark * a);
+      fragmentShader: `uniform sampler2D relief; uniform sampler2D info; uniform float sunK; varying vec4 vM; varying vec3 vSun; varying float vFar; varying float vWho;
+        void main(){
+          vec2 st = vec2(vM.x * 0.5 + 0.5, vM.y);
+          // Coarser noise that repeats far less often, so stretches differ.
+          vec2 wide = texture2D(info, vec2(vM.x * 0.11 + vWho, st.y * 0.137)).ag;
+          vec4 m = texture2D(info, st);
+          // Wind fills the rut steadily from the start, softening it and covering some patches sooner.
+          float age = vM.z;
+          vec4 g = (texture2D(relief, st, age * 4.0) - 128.0 / 255.0) * (1.6 * 255.0 / 127.0);
+          // Distant prints would shimmer at a low angle.
+          float crisp = 1.0 - smoothstep(0.12, 0.5, fwidth(vM.y) * ${PRINTS}.0);
+          float worn = clamp(age + (m.a * 0.4 + wide.x * 0.6 - 0.5) * 0.4 * smoothstep(0.0, 0.3, age), 0.0, 1.0);
+          float left = pow(1.0 - worn, 1.35) * (1.0 - smoothstep(0.8, 1.0, age)) * vM.w;
+          if (left < 0.004) discard;
+          float soft = 0.75 + 0.45 * wide.y;
+          // Prints crumble sooner than the rut fills.
+          vec2 s = (g.xy * soft * (1.0 + vFar * 0.4) + g.zw * (1.0 - worn * 0.7) * (0.65 + 0.7 * wide.x) * crisp) * left;
+          // Light on the pressed sand relative to the flat ground around it.
+          // Contrast is held in a useful range whether the sun is low or high.
+          float flatL = length(vSun.xy);
+          float rise = clamp(vSun.z / max(flatL, 0.01), 0.45, 1.1);
+          vec3 L = normalize(vec3(vSun.xy / max(flatL, 0.01), rise));
+          float sky = mix(0.55, 0.42, sunK);
+          float sun = max(dot(normalize(vec3(-s, 1.0)), L), 0.0) / L.z;
+          // The wall facing away from the sun shades the near side of the floor.
+          float e = vM.x * ${RUT.toFixed(2)};
+          float reach = 1.25 - min(1.6, 0.4 * left * abs(L.x) / L.z);
+          sun *= 1.0 - 0.45 * left * m.r * smoothstep(reach - 0.3, reach + 0.25, e * sign(L.x));
+          if (sun > 1.0) sun = 1.0 + 0.9 * ((sun - 1.0) / (sun - 0.1));
+          float k = sky + (1.0 - sky) * sun;
+          // Stirred, packed sand is a shade darker than undisturbed ground.
+          k *= 1.0 - (m.r * (0.2 - 0.1 * sunK + 0.1 * vFar) + m.g * (0.03 + 0.06 * m.b)) * left * soft;
+          vec3 c = k * mix(vec3(1.0), vec3(0.96, 0.98, 1.04), clamp((1.0 - k) * 2.5, 0.0, 1.0));
+          gl_FragColor = vec4(clamp(c, 0.3, 1.9) * 0.5, 1.0);
         }`,
-      transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
+      transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, toneMapped: false,
+      // Scales the sand beneath, which darkens or lightens it and keeps its grain.
+      blending: THREE.CustomBlending, blendSrc: THREE.DstColorFactor, blendDst: THREE.SrcColorFactor,
+      blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
     }), 0);
-    let head = 0;
-    let used = 0;
-    let dirty = false;
+    let laid = 0, dirty = [];
     geo.setDrawRange(0, 0);
     return {
       U,
-      add(a, b, wa, ground, v0, v1) {
+      /** Lay one stretch between ends { x, z, rx, rz, v, t, k }. Returns its number. */
+      add(a, b, half, ground, who) {
+        const head = laid % MAX;
         [a, b].forEach((e, j) => {
           for (let s = 0; s < 2; s++) {
-            const k = (s ? 1 : -1) * wa * RUT * 0.5;
+            const k = (s ? 1 : -1) * half * RUT;
             const x = e.x + e.rx * k, z = e.z + e.rz * k;
             const i = head * 4 + j * 2 + s;
             pos[i * 3] = x;
             pos[i * 3 + 1] = ground(x, z) + (K.on ? 0.15 : K.air ? 0.1 : 0.05);
             pos[i * 3 + 2] = z;
-            side[i * 2] = e.rx;
-            side[i * 2 + 1] = e.rz;
-            uv[i * 3] = s;
-            uv[i * 3 + 1] = j ? v1 : v0;
-            uv[i * 3 + 2] = U.time.value;
+            side[i * 4] = e.rx; side[i * 4 + 1] = e.rz; side[i * 4 + 2] = laid; side[i * 4 + 3] = who;
+            uv[i * 4] = s ? 1 : -1; uv[i * 4 + 1] = e.v; uv[i * 4 + 2] = e.t; uv[i * 4 + 3] = e.k;
           }
         });
-        dirty = true;
-        head = (head + 1) % MAX;
-        used = Math.min(MAX, used + 1);
+        const last = dirty[dirty.length - 1];
+        if (last && last[1] === head) last[1]++;
+        else dirty.push([head, head + 1]);
+        return laid++;
+      },
+      /** Weaken one end of a stretch laid earlier. */
+      ease(n, end, k) {
+        if (n < 0 || laid - n > MAX) return;
+        const head = n % MAX, i = head * 4 + end * 2;
+        uv[i * 4 + 3] = Math.min(uv[i * 4 + 3], k);
+        uv[i * 4 + 7] = uv[i * 4 + 3];
+        dirty.push([head, head + 1]);
       },
       update(dt, erode) {
-        U.time.value += dt * erode;
-        if (dirty) {
-          dirty = false;
-          for (const a of attrs) a.needsUpdate = true;
-          geo.setDrawRange(0, used * 6);
+        // While many tanks churn the sand, ruts wear faster so that few are cut short.
+        const back = MAX / 2;
+        const rush = laid > back ? 1 + 5 * clamp01(1 - (U.time.value - uv[((laid - back) % MAX) * 16 + 2]) / (LIFE * 0.6)) : 1;
+        U.time.value += dt * erode * rush;
+        if (dirty.length) {
+          for (const a of attrs) {
+            if (a.updateRanges.length + dirty.length >= 100) a.addUpdateRange(0, a.array.length);
+            else for (const [i, j] of dirty) a.addUpdateRange(i * 4 * a.itemSize, (j - i) * 4 * a.itemSize);
+            a.needsUpdate = true;
+          }
+          dirty = [];
+          geo.setDrawRange(0, Math.min(MAX, laid) * 6);
+          U.laid.value = laid;
         }
-        mesh.visible = used > 0;
+        mesh.visible = laid > 0;
       },
       clear() {
-        head = used = 0;
-        dirty = false;
+        laid = 0;
+        dirty = [];
         geo.setDrawRange(0, 0);
         mesh.visible = false;
       },
@@ -775,7 +896,7 @@ const DUST = [0.75, 0.52, 0.32];
          */
         overheadLook(eye, fog, lift, decals, h, fov) {
           const U = smoke.U;
-          const was = { K: Object.assign({}, K), over: marks.U.overhead.value, pull: U.pull.value, fog: U.fogDen.value, scale: glow.U.scale.value, dir: U.sunDir.value.clone(), sun: U.sunCol.value.clone(), amb: U.ambCol.value.clone() };
+          const was = { K: Object.assign({}, K), over: marks.U.overhead.value, sunK: marks.U.sunK.value, pull: U.pull.value, fog: U.fogDen.value, scale: glow.U.scale.value, dir: U.sunDir.value.clone(), sun: U.sunCol.value.clone(), amb: U.ambCol.value.clone() };
           const flat = [];
           if (!decals) for (const o of group.children) if (o.visible && o.material.polygonOffset) (o.visible = false), flat.push(o);
           K.on = true; K.air = null; K.smoke = 1.45;
@@ -793,7 +914,7 @@ const DUST = [0.75, 0.52, 0.32];
               Object.assign(K, was.K);
               glow.scale(1 / spark[0], 1 / spark[1]);
               glow.U.scale.value = was.scale;
-              marks.U.overhead.value = was.over;
+              marks.U.overhead.value = was.over; marks.U.sunK.value = was.sunK;
               U.pull.value = was.pull;
               U.fogDen.value = marks.U.fogDen.value = was.fog;
               U.lift.value = 0;
@@ -827,6 +948,7 @@ const DUST = [0.75, 0.52, 0.32];
           U.sunDir.value.copy(dir);
           marks.U.sunDir.value.copy(dir);
           const k = Math.min(1, power / 3.4);
+          marks.U.sunK.value = k;
           const direct = 0.12 + 0.5 * k;
           U.sunCol.value.set(sun[0] * direct * 1.1, sun[1] * direct * 1.1, sun[2] * direct * 1.1);
           const amb = 0.82 - 0.3 * k;
@@ -865,13 +987,13 @@ const DUST = [0.75, 0.52, 0.32];
           smog = Math.min(1, smog + 0.0008 * k);
         },
 
-        /** Lay track marks between two hull poses { x, z, d }. `run` carries the tread pattern along. */
+        /** Lay track marks between two hull poses { x, z, d }. `run` carries each rut on from call to call. */
         tracks(a, b, gauge, width, run) {
           if (!ground) return;
           const len = Math.hypot(b.x - a.x, b.z - a.z);
           const n = Math.max(1, Math.ceil(len / (K.on ? 3 : 0.9)));
-          const tile = 4 * Math.max(0.22, width * 0.5);
-          const step = ((Math.sign((b.x - a.x) * b.d.x + (b.z - a.z) * b.d.z) || 1) * len) / n / tile;
+          const half = Math.max(0.15, width / 2), tile = RUT_TILE * Math.max(0.24, Math.min(0.5, half));
+          const now = marks.U.time.value;
           const pose = (k, s) => {
             let dx = a.d.x + (b.d.x - a.d.x) * k, dz = a.d.z + (b.d.z - a.d.z) * k;
             const l = Math.hypot(dx, dz) || 1;
@@ -879,15 +1001,38 @@ const DUST = [0.75, 0.52, 0.32];
             dz /= l;
             return { x: a.x + (b.x - a.x) * k - dz * gauge * s, z: a.z + (b.z - a.z) * k + dx * gauge * s, rx: -dz, rz: dx };
           };
-          for (const s of [-1, 1]) {
-            let prev = pose(0, s);
-            for (let i = 0; i < n; i++) {
-              const next = pose((i + 1) / n, s);
-              marks.add(prev, next, width, ground, run[0] + step * i, run[0] + step * (i + 1));
-              prev = next;
+          [-1, 1].forEach((s, j) => {
+            let R = run[j];
+            if (!R) R = run[j] = { end: Object.assign(pose(0, s), { v: rr(0, 8), t: now, k: 0 }), who: rr(0.15, 0.85), on: 0, taper: Math.max(K.on ? 4 : 1.2, width * 3), tail: [] };
+            // After a halt the ages either side of the joint should not smear.
+            if (now - R.end.t > 3) R.end.t = now;
+            for (let i = 1; i <= n; i++) {
+              const A = R.end, B = pose(i / n, s);
+              const ex = B.x - A.x, ez = B.z - A.z, step = Math.hypot(ex, ez);
+              R.on += step;
+              B.v = A.v + (ex * B.rz - ez * B.rx) / tile;
+              B.t = now;
+              B.k = clamp01(R.on / R.taper);
+              R.tail.push({ n: marks.add(A, B, half, ground, R.who), step });
+              if (R.tail.length > 6) R.tail.shift();
+              R.end = B;
             }
+          });
+        },
+
+        /** Finish a pair of ruts where the sand runs out, thinning them away. */
+        endTracks(run) {
+          for (let j = 0; j < 2; j++) {
+            const R = run[j];
+            if (!R) continue;
+            let back = 0;
+            for (let i = R.tail.length - 1; i >= 0 && back < R.taper; i--) {
+              marks.ease(R.tail[i].n, 1, back / R.taper);
+              back += R.tail[i].step;
+              marks.ease(R.tail[i].n, 0, back / R.taper);
+            }
+            run[j] = null;
           }
-          run[0] = (run[0] + step * n) % 64;
         },
 
         /** Thick black smoke pouring from a crippled tank. */
@@ -1234,7 +1379,6 @@ const DUST = [0.75, 0.52, 0.32];
           DUST[1] = c[1] * 1.05;
           DUST[2] = c[2] * 1.05;
           tone();
-          marks.U.dust.value.setRGB(c[0], c[1], c[2]);
         },
 
         update(dt) {

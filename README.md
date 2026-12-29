@@ -160,7 +160,7 @@ In 3D every army fields First World War tanks and infantry: Atreides are America
 | Harvester | Holt Gas-Electric | A7V Überlandwagen | Mark IX |
 | MCV | Christie M1919 | A7V/U | Gun Carrier Mark I |
 
-Destroyed tanks stay on the field as burning wrecks, and fallen soldiers lie where they dropped. Tanks throw up dust, puff exhaust and leave track marks in the sand, and long fights thicken the haze.
+Destroyed tanks stay on the field as burning wrecks, and fallen soldiers lie where they dropped. Tanks throw up dust, puff exhaust and leave ruts in the sand that slowly fill back in, and long fights thicken the haze.
 
 The sky drifts between **Sunset** and **Overcast**. Each change takes three minutes, and the sky holds at each extreme for one minute. Each game starts at one of them at random. In **Mass armies (test)**, or with `?debug=1`, the **Sky** button and the **L** key jump to the other one. `?mood=sunset` or `?mood=overcast` starts with that sky and also enables the switch.
 

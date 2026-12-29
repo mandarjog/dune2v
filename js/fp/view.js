@@ -1194,11 +1194,12 @@
       }
     }
     const m = v.mark;
-    if (!m) v.mark = { x, z, d, run: [0] };
+    if (!m) v.mark = { x, z, d, run: [null, null] };
     else {
       const step = Math.hypot(x - m.x, z - m.z);
       if (step > (cmd ? 3 : 1.2) || (!cmd && step > 0.5 && d.x * m.d.x + d.z * m.d.z < 0.995)) {
         if (step < (cmd ? 12 : 6) && groundKind({ x: F().toMapX(x), y: F().toMapY(z) }) === 'sand') fx.tracks(m, { x, z, d }, v.info.tread, v.info.treadW, m.run);
+        else fx.endTracks(m.run);
         m.x = x;
         m.z = z;
         m.d = d;
@@ -1274,7 +1275,7 @@
       live.add(u.id);
       if (cmd && !cmd.inView(F().toWorldX(u.x), F().toWorldZ(u.y), 40)) {
         const o = units.get(u.id);
-        if (o) (o.obj.visible = false), (o.drive = null), (o.mark = null), (o.still = false);
+        if (o) (o.obj.visible = false), (o.drive = null), o.mark && fx.endTracks(o.mark.run), (o.mark = null), (o.still = false);
         continue;
       }
       const v = unitView(u);
@@ -1392,6 +1393,7 @@
             for (const s of v.marks) numbers.add(s.host ? v.parts.turret.matrixWorld : v.obj.matrixWorld, s, u.id, camera.position);
           }
         } else {
+          if (v.mark) fx.endTracks(v.mark.run);
           v.mark = v.rolled = null;
           if (cmd && cmd.air && v.flag == null) v.flag = F().facingFromDir(breeze.x, breeze.z);
         }

@@ -18,7 +18,7 @@
   let ground = null; // recorded sound of driving, laid out as in CLIPS: [start, length, count]
   let groundLoad = null;
   let rolling = null;
-  const CLIPS = { sand: [0.5, 7, 1], gravel: [8.55, 7, 1], kick: [16.1, 1.1, 6], scatter: [23, 0.7, 4], knock: [26, 0.22, 8] };
+  const CLIPS = { sand: [0.5, 12, 1], gravel: [13.55, 7, 1], kick: [21.1, 1.1, 6], scatter: [28, 0.7, 4], knock: [31, 0.22, 8] };
 
   function loadGround() {
     if (groundLoad || !global.fetch) return;
@@ -238,7 +238,7 @@
     }
   }
 
-  const GROUND = { sand: 0.32, gravel: 0.32, kick: 0.2, scatter: 0.22, knock: 0.22 };
+  const GROUND = { sand: 0.4, gravel: 0.32, kick: 0.2, scatter: 0.22, knock: 0.22 };
   /** Keep repeats of the driver's own ground sounds apart, and thin out those of others. */
   function rest(kind, p, gap) {
     const key = kind + (p ? 'Other' : 'Me'), t = ctx.currentTime;
@@ -375,16 +375,20 @@
         r.f.frequency.setTargetAtTime(1800 + k * 6000, t, 0.3);
         r.s.playbackRate.setTargetAtTime(0.75 + k * 0.3, t, 0.3);
       };
-      set(rolling.sand, GROUND.sand * sand);
+      // Near full pace this clip plays just as recorded, and slower it only mellows a little.
+      const ks = k, r = rolling.sand;
+      r.g.gain.setTargetAtTime(GROUND.sand * sand * Math.sqrt(ks), t, k > 0.02 ? 0.25 : 0.35);
+      r.f.frequency.setTargetAtTime(3000 + ks * 11000, t, 0.3);
+      r.s.playbackRate.setTargetAtTime(0.85 + ks * 0.15, t, 0.3);
       set(rolling.gravel, GROUND.gravel * gravel);
       // Sand swallows the grind of the tracks.
-      rolling.soft = 0.7 * sand + 0.5 * gravel;
+      rolling.soft = 0.85 * sand + 0.5 * gravel;
     },
 
     /** A spill of sand thrown off the tracks. */
     sand(k, p) {
       if (!ground || !allow('sand', p || null, 0.5) || !rest('sand', p, 0.45)) return;
-      clip('kick', out(p), GROUND.kick * (0.5 + 0.5 * k) * (0.7 + Math.random() * 0.4), 0.85 + Math.random() * 0.25);
+      clip('kick', out(p), GROUND.kick * (0.5 + 0.5 * k) * (0.7 + Math.random() * 0.4), 0.92 + Math.random() * 0.16);
     },
 
     /** Gravel scattered from under the tracks. */
