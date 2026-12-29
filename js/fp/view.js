@@ -453,6 +453,33 @@
     };
   }
 
+  /**
+   * Bloom would add its glow onto the scene in a full-screen pass of its own, and
+   * without ambient occlusion that pass lands in the multisampled scene target.
+   * The tone-mapping pass reads the scene anyway, so it adds the same glow there.
+   */
+  function foldBloomIntoOutput(bloom, output) {
+    const m = output.material, glow = (output.uniforms.tBloom = { value: null });
+    m.fragmentShader = m.fragmentShader
+      .replace('uniform sampler2D tDiffuse;', 'uniform sampler2D tDiffuse; uniform sampler2D tBloom;')
+      .replace('gl_FragColor = texture2D( tDiffuse, vUv );', `gl_FragColor = texture2D( tDiffuse, vUv );
+			vec4 glow = texture2D( tBloom, vUv );
+			gl_FragColor.rgb += glow.rgb * glow.a;
+			gl_FragColor.a += glow.a;`);
+    const quad = bloom.fsQuad, draw = quad.render.bind(quad);
+    quad.render = (r) => { if (quad.material !== bloom.blendMaterial) draw(r); };
+    // Leave the scene target unbound too; only that last blend would touch it.
+    const render = bloom.render.bind(bloom);
+    let bind = null, sceneRT = null;
+    const bindUnlessScene = function (t, face, level) { if (t !== sceneRT) bind.call(this, t, face, level); };
+    bloom.render = (r, write, read, dt, mask) => {
+      bind = r.setRenderTarget; sceneRT = read;
+      r.setRenderTarget = bindUnlessScene;
+      try { render(r, write, read, dt, mask); } finally { r.setRenderTarget = bind; }
+      glow.value = bloom.renderTargetsHorizontal[0].texture;
+    };
+  }
+
   function initScene() {
     if (renderer) return;
     renderer = new THREE.WebGLRenderer({ canvas: els.canvas, antialias: false, powerPreference: 'high-performance' });
@@ -517,8 +544,10 @@
       D.FPSoldiers.shade(true);
     };
     composer.addPass(ao);
-    composer.addPass(new A.UnrealBloomPass(new THREE.Vector2(256, 256), 0.4, 0.45, 2.2));
-    composer.addPass(new A.OutputPass());
+    const bloom = new A.UnrealBloomPass(new THREE.Vector2(256, 256), 0.4, 0.45, 2.2), output = new A.OutputPass();
+    foldBloomIntoOutput(bloom, output);
+    composer.addPass(bloom);
+    composer.addPass(output);
     grade = new A.ShaderPass(GRADE);
     composer.addPass(grade);
 
