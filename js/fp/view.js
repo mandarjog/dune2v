@@ -2065,6 +2065,7 @@
       if (close && D.FPScars) D.FPScars.number(v, v.marks, b.id);
     }
     if (!cmd) numbers.end();
+    if (!cmd && D.FPFooting) D.FPFooting.sync(THREE, game, terrain, buildings);
     for (const [id, v] of buildings) {
       if (!live.has(id)) {
         if (v.rubble) v.rubble.dispose();

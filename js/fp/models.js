@@ -826,6 +826,7 @@
       for (let i = 0; i < 3; i++) { const a = (i / 3) * Math.PI * 2; m.box(P.wheel, r * 1.0, 0.1, r * 0.4, Math.cos(a) * r * 0.5, 0.12, Math.sin(a) * r * 0.5, 0.3, -a, 0, 0); }
     });
     const smoke = [];
+    const ways = []; // [side, along, half width, wide]: where a ramp meets the slab in the ground view
     if (type === 'concrete') {
       b.box(P.slab, w - 0.2, 1.6, d - 0.2, 0, -0.6, 0, 0, 0, 0, 0.05);
       root.add(b.build('body'));
@@ -939,6 +940,7 @@
             // The canopy stays over the slab.
             const room = (f < 2 ? hd - Math.abs(z) - bd / 2 : hw - Math.abs(x) - bw / 2) - 0.4 - 0.65;
             door(W, f, u, base, dw, dh, 0.65, low ? 0 : Math.max(0.2, Math.min(0.6, room)));
+            if ((f < 2 ? hd - (f & 1 ? -z : z) - bd / 2 : hw - (f & 1 ? -x : x) - bw / 2) < 5.5) ways.push([f, (f < 2 ? x : z) + u, dw / 2 + 0.3, 0]);
             if (dh + 0.6 > bh * 0.62 - 0.5) continue;
           }
           const ww = Math.min(bay - 1.5, 3.4);
@@ -1053,6 +1055,7 @@
           b.box(P.trim, w * 0.82, 0.3, 1.0, 0, base + 3.25, z);
           b.box(P.wall2, 0.3, 2.6, 2.2, w * 0.4 + 0.05, base + 1.3, z, 0, 0, 0, 0.05);
           b.box(P.dark, 0.35, 2.2, 1.6, w * 0.4 + 0.08, base + 1.1, z);
+          ways.push([2, z, 1.1, 0]);
           for (let i = -1; i <= 1; i++) b.cyl(P.steel, 0.25, 0.3, 0.8, i * 4, base + 3.5, z + 1.2, 0, 0, 0, 8);
         }
         smoke.push([4, base + 4, -hd * 0.4 + 1.2]);
@@ -1063,6 +1066,7 @@
         const heavy = type === 'heavyFactory';
         const bh = heavy ? 7 : 5.5;
         block(w * 0.85, bh, d * 0.8, 0, 0, { doors: { 1: 1, 2: -1, 3: -1 }, roof: true });
+        ways.push([0, 0, w * 0.18, 1]);
         b.box(P.dark, w * 0.36, bh * 0.7, 0.4, 0, base + bh * 0.35, d * 0.4 + 0.2, 0, 0, 0, 0.05);
         for (let i = 0; i < 8; i++) b.box(P.steel, w * 0.36, 0.08, 0.5, 0, base + 0.5 + (i * bh * 0.65) / 8, d * 0.4 + 0.25, 0, 0, 0, 0);
         for (const s of [-1, 1]) b.box(P.hazard, 0.4, bh * 0.72, 0.5, s * (w * 0.18 + 0.2), base + bh * 0.36, d * 0.4 + 0.2, 0, 0, 0, 0.03);
@@ -1093,6 +1097,7 @@
       }
       case 'repairYard':
         b.box(P.clad2, w * 0.8, 0.2, d * 0.8, 0, base + 0.1, 0);
+        ways.push([0, 0, w * 0.2, 1], [1, 0, w * 0.2, 1]);
         for (const x of [-hw * 0.8, hw * 0.8]) for (const z of [-hd * 0.7, hd * 0.7]) b.box(P.wall, 1.0, 7, 1.0, x, base + 3.5, z, 0, 0, 0, 0.1);
         for (const x of [-hw * 0.8, hw * 0.8]) b.box(P.clad, 1.1, 1.1, d * 0.75, x, base + 7, 0, 0, 0, 0, 0.1);
         mover('slide', 0, base + 7.4, 0, hd * 0.5, (m) => {
@@ -1157,7 +1162,7 @@
       else if (o.material === mats.glass) o.material = mats.bglass;
     }
     root.add(body);
-    root.userData = { height, smoke };
+    root.userData = { height, smoke, ways };
     return root;
   }
 
