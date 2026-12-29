@@ -14,6 +14,7 @@
   let loading = null;
   let renderer = null;
   let scene = null;
+  let nearShadows = null;
   let camera = null;
   let sun = null;
   let sunDir = null;
@@ -479,6 +480,7 @@
     sun.shadow.normalBias = 0.04;
     sun.shadow.radius = 3;
     scene.add(sun, sun.target);
+    nearShadows = D.FPShadows.create(THREE, scene, camera, sun);
     fx = D.FPEffects.create(THREE, scene);
     weather = D.FPWeather.create(THREE, scene);
     lit = D.FPRain.lights(THREE, sun, hemi, scene);
@@ -2800,7 +2802,8 @@
     const seen = own && own.obj.visible;
     if (own) own.obj.visible = false;
     backdrop.airPass(true);
-    composer.render(dt);
+    if (cmd || st.flight) composer.render(dt);
+    else nearShadows.render(composer, dt, terrain);
     backdrop.airPass(false);
     if (own) own.obj.visible = seen;
     D.FPRecorder.frame();
