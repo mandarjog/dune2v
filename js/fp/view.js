@@ -466,14 +466,16 @@
     const fog = scene.fog.color;
     const d = m.dust;
     fog.setRGB(m.fog[0] + (d[0] * 0.62 - m.fog[0]) * haze, m.fog[1] + (d[1] * 0.55 - m.fog[1]) * haze, m.fog[2] + (d[2] * 0.5 - m.fog[2]) * haze);
-    const thick = st.flight ? 0.004 : 0.012;
+    const thick = st.flight ? 0.004 : 0.0115;
     const base = fogDensity() * (1 + s.wind * 0.45 + smog * 0.7) + s.rain * 0.0022;
     scene.fog.density = base + (thick - base) * k;
-    sun.intensity = m.sunIntensity * (1 - k * 0.75) * (1 - smog * 0.1);
-    hemi.intensity = m.hemiIntensity * (1 + k * 0.2);
+    sun.intensity = m.sunIntensity * (1 - k * 0.78) * (1 - smog * 0.1);
+    hemi.intensity = m.hemiIntensity * (1 + k * 0.3);
     scene.environmentIntensity = m.env * (1 - k * 0.3);
     sun.color.setRGB(m.sun[0], m.sun[1], m.sun[2]);
     hemi.color.setRGB(m.hemiSky[0], m.hemiSky[1], m.hemiSky[2]);
+    // Light inside a sandstorm is filtered through the dust.
+    if (k > 0) hemi.color.lerp(fog, 0.6 * k);
     D.FPRain.shade(s, lit, 1);
     if (terrain.soak) terrain.soak(D.FPRain.wetU.uWet.value[0]);
     // Wet weather drains the warmth from the picture.
@@ -487,7 +489,7 @@
     breeze.z += (s.dir.y * v - breeze.z) * ease;
     fx.setWind(breeze.x, breeze.z);
     fx.setLight(sunDir, m.sun, sun.intensity, m.hemiSky);
-    weather.setLight(sunDir, m.glowStrength * (1 - k * 0.7), sun.color);
+    weather.setLight(sunDir, m.glowStrength * (1 - k * 0.7), sun.color, m.glowStrength);
     backdrop.air(m, sunDir, (1 - 0.8 * k) * (1 - 0.9 * s.rain) * (1 - 0.3 * smog), game.map, !cmd && !st.flight);
     if (cmd) cmd.light(s, dt, fogDensity());
     if (over()) return;

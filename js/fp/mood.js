@@ -193,6 +193,8 @@ ${GROUND_AIR}
       vec3 gSky = c;
       c = mix(c, fogCol, (1.0 - smoothstep(-0.02, 0.06, d.y)) * 0.85);
       c = mix(c, fogCol * (1.0 + max(d.y, 0.0) * 0.25), storm * 0.92);
+      vec3 dustGlow = glow * glowK * smoothstep(0.3, 1.0, storm) * (pow(s, 4.0) * 0.15 + pow(s, 20.0) * 0.2) * smoothstep(0.0, 0.15, d.y);
+      c += dustGlow;
       if (rain > 0.005) c = mix(c, thunderhead(d, fogCol), rain);
       if (gOn > 0.5) {
         vec3 gA = gAir(fogCol, d);
@@ -200,7 +202,7 @@ ${GROUND_AIR}
         float gTop = 0.09 + 0.06 * gF * gF;
         float gV = 1.0 - smoothstep(0.0, gTop, d.y);
         c = mix(gSky, gA, gV * gV);
-        c = mix(c, gA * (1.0 + max(d.y, 0.0) * 0.25), storm * 0.92);
+        c = mix(c, gA * (1.0 + max(d.y, 0.0) * 0.25), storm * 0.92) + dustGlow;
         if (rain > 0.005) c = mix(c, thunderhead(d, gA), rain);
       }
       gl_FragColor = vec4(c, 1.0);

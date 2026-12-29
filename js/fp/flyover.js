@@ -683,6 +683,7 @@
       const base = [L(0.47, 0.34), L(0.375, 0.35), L(0.31, 0.37)];
       const storm = [d[0] * 0.62, d[1] * 0.55, d[2] * 0.5];
       S.scene.fog.color.setRGB(mix(base[0], storm[0], haze), mix(base[1], storm[1], haze), mix(base[2], storm[2], haze));
+      if (st > 0) S.hemi.color.lerp(S.scene.fog.color, 0.6 * st);
       const wet = s.rain || 0;
       D.FPRain.shade(s, S.lit || (S.lit = D.FPRain.lights(S.THREE, S.sun, S.hemi, S.scene)), 1);
       const more = 1 + s.wind * 0.45 + smog * 0.7;
@@ -697,7 +698,7 @@
       air.uAirK.value.set(exp2, L(0.0002, 0.00032) * more, m.glowStrength * 0.2 * (1 - st) * (1 - wet), REACH * 0.95);
       sky.hor.uniforms.haze.value = mix(L(0.42, 0.55), 1, Math.min(1, st + s.wind * 0.08 + smog * 0.1 + wet * 0.6));
       S.fx.setLight(dir, sunC, S.sun.intensity, m.hemiSky);
-      S.weather.setLight(dir, m.glowStrength * (1 - st * 0.7), S.sun.color);
+      S.weather.setLight(dir, m.glowStrength * (1 - st * 0.7), S.sun.color, m.glowStrength);
       world.U.uSun.value.copy(dir);
     },
     placeSun() {
