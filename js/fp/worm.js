@@ -6,14 +6,17 @@
 (function (global) {
   'use strict';
   const D = (global.Dune2 = global.Dune2 || {});
-  const SIDES = 72;
+  const TAU = Math.PI * 2;
+  const SIDES = 96;
   const W = SIDES + 1;
-  const RADIUS = 9;
+  const RADIUS = 10.8;
+  const GIRTH = RADIUS / 9; // the teeth were laid out for a radius of 9
+  const SEG = 7.4; // length of one armour segment
   const LENGTH = 84; // outer body length from lip to buried tail
   const RIGID = 14.5; // length of the stiff head section that holds the teeth
-  const REPEAT = 26; // meters per repeat of the hide texture
+  const TILES = 4; // repeats of the hide texture around the body
+  const REPEAT = (TAU * RADIUS * 1.03) / TILES; // meters per repeat of the hide texture
   const SCALE = 1.35; // world meters per model unit
-  const TAU = Math.PI * 2;
 
   let shared = null;
   const clamp01 = (v) => Math.max(0, Math.min(1, v));
@@ -48,17 +51,28 @@
   /** Faint three-lobed outline of the maw. */
   const lobe = (a, d) => 1 + Math.cos((a - Math.PI / 2) * 3) * 0.025 * (1 - smooth(2, 16, d));
 
-  /** Rows of the surface from the back of the throat, out over the rolled lip, to the tail. */
+  /** Rows of the surface from the back of the throat, out over the blunt rim, to the tail. */
   function profile() {
     const rows = THROAT.slice().reverse().map(([d, r]) => ({ d, r, inner: 1, kind: 'throat' }));
-    for (let i = 0; i <= 8; i++) {
-      const t = i / 8;
-      rows.push({ d: 0.8 - Math.sin(t * Math.PI) * 1.3, r: 0.875 - Math.cos(t * Math.PI) * 0.085, inner: clamp01(1 - t * 1.6), kind: 'lip' });
+    for (let i = 0; i <= 10; i++) {
+      const t = i / 10;
+      const c = Math.cos(t * Math.PI);
+      // A heavy, blunt rim around the maw.
+      rows.push({ d: 1.0 - Math.pow(Math.sin(t * Math.PI), 0.9) * 1.5, r: 0.885 - Math.sign(c) * Math.pow(Math.abs(c), 0.9) * 0.095, inner: clamp01(1 - t * 2), kind: 'lip' });
     }
-    for (let d = 1.5; d <= LENGTH; d += 0.7) {
-      rows.push({ d, r: 0.96 + 0.1 * smooth(1, 9, d) + 0.08 * smooth(30, 70, d), inner: 0, kind: 'body' });
+    for (let d = 1.5; d <= LENGTH; d += d < 66 ? 0.52 : 1.5) {
+      // A near-constant cylinder, thickening slowly toward the buried end.
+      rows.push({ d, r: 0.98 + 0.04 * smooth(1, 8, d) + 0.08 * smooth(12, 60, d), inner: 0, kind: 'body' });
     }
     return rows;
+  }
+
+  /**
+   * One armour segment over f in [0, 1): tucked in under the segment ahead, swelling
+   * toward its trailing edge, then dropping into the next crease.
+   */
+  function segment(f) {
+    return f < 0.82 ? -0.4 + 0.72 * (1 - Math.pow(1 - f / 0.82, 2.2)) : 0.32 - 0.72 * smooth(0.82, 1, f);
   }
 
   /**
@@ -70,6 +84,7 @@
     const n = rows.length * W;
     const P = new Float32Array(n * 3);
     const H = new Float32Array(n);
+    const info = new Float32Array(n * 4); // distance from the lip, segment phase, inside, relief
     rows.forEach((row, j) => {
       const d = Math.max(0, row.d);
       for (let s = 0; s <= SIDES; s++) {
@@ -77,33 +92,35 @@
         const a = ((s % SIDES) / SIDES) * TAU;
         let c = row.d;
         let h;
-        const wobble = (around(a, 2, 8, 3, 23) - 0.5) * 1.6 + (around(a, 3, 24, 3, 29) - 0.5) * 0.6;
+        const wobble = (around(a, 2, 8, 3, 23) - 0.5) * 1.5 + (around(a, 3, 28, 3, 29) - 0.5) * 0.9;
+        const warp = (around(a, d, 5, 18, 3) - 0.5) * 3.2 + (around(a, d, 20, 7, 7) - 0.5) * 1.1;
+        // Segments lengthen gradually toward the buried end.
+        const q = row.d - 5 + warp;
+        const ph = (q - 0.003 * q * Math.abs(q)) / SEG;
         if (row.kind === 'throat') {
           c += wobble * (1 - smooth(1, 4, d));
-          h = Math.sin(a * 18 + around(a, d, 8, 4, 31) * 4) * 0.18 * clamp01(row.r * 2);
+          h = Math.sin(a * 18 + around(a, d, 8, 4, 31) * 4) * 0.2 * clamp01(row.r * 2);
         } else {
-          // A ragged rim around the maw.
-          const edge = row.kind === 'lip' ? 1 : 1 - smooth(1, 9, d);
-          const outer = row.kind === 'lip' ? 0 : smooth(0.5, 5, d);
+          // A chipped rim around the maw.
+          const edge = row.kind === 'lip' ? 1 : 1 - smooth(1, 8, d);
+          const outer = row.kind === 'lip' ? 0 : smooth(0.8, 4, d);
           c += wobble * edge;
-          h = ((around(a, 0, 18, 3, 5) - 0.5) * 0.7 + (around(a, 1, 30, 3, 9) - 0.5) * 0.3) * (1 - outer) * (1 - row.inner * 0.6);
+          h = ((around(a, 0, 14, 3, 5) - 0.5) * 0.7 + (around(a, 1, 36, 3, 9) - 0.5) * 0.4) * (1 - outer) * (1 - row.inner * 0.6);
           if (outer > 0) {
-            const warp = (around(a, d, 7, 14, 3) - 0.5) * 5;
-            const big = around(a, d + warp, 9, 6, 17) - 0.5;
-            const mid = around(a + warp * 0.03, d, 26, 2.2, 41) - 0.5;
-            // Wrinkles run mostly around the body.
-            const crease = Math.pow(1 - Math.abs(around(a, d + warp * 0.6, 14, 1.5, 73) * 2 - 1), 3);
-            // Broad, soft ring folds with a crease between them.
-            const ph = (d - 6 + warp * 0.25) / 9;
             const f = ph - Math.floor(ph);
-            const edgeDist = Math.min(f, 1 - f) * 9;
-            const fold = (Math.sin(f * Math.PI) * 0.55 - 0.55 * Math.exp(-((edgeDist / 1.0) ** 2))) * smooth(5, 9, d);
-            h += (big * 0.6 + mid * 0.4 - crease * 0.3 + fold * (0.55 + 0.9 * around(a, d, 10, 8, 55))) * outer;
+            // Segments stand out in places and wear smooth in others.
+            const seg = segment(f) * smooth(4, 8, d) * (0.5 + 1.0 * around(a, d, 8, 10, 55));
+            const broad = (around(a, d, 7, 12, 17) - 0.5) * 0.6;
+            // Ridges and furrows that run along the body.
+            const ridge = Math.pow(1 - Math.abs(around(a + warp * 0.02, d, 26, 9, 41) * 2 - 1), 2) - 0.35;
+            const knob = (around(a, d, 40, 2.4, 61) - 0.5) * 0.3;
+            h += (seg + broad + ridge * 0.25 + knob) * outer;
           }
         }
         const rad = RADIUS * row.r * lobe(a, d) + (row.r ? h : 0);
         P.set([Math.cos(a) * rad, Math.sin(a) * rad, c], i * 3);
         H[i] = h;
+        info.set([row.d, ph, row.inner, clamp01(h * 0.9 + 0.5)], i * 4);
       }
     });
 
@@ -130,55 +147,174 @@
         const len = Math.hypot(x, y, z);
         if (len < 1e-6) N.set([0, 0, -1], i * 3);
         else N.set([x / len, y / len, z / len], i * 3);
-        uv.set([(s / SIDES) * 2, vlen / REPEAT], i * 2);
-        // Baked shading in grooves, under the belly and deep in the throat; dust on the back.
+        uv.set([(s / SIDES) * TILES, vlen / REPEAT], i * 2);
+        // Baked shading in grooves, under the belly and deep in the throat.
         const up = Math.sin((m / SIDES) * TAU);
-        let k = 0.85 + Math.max(-0.4, Math.min(0.15, H[i] * 0.45));
-        k *= 1 - 0.3 * clamp01(-up);
+        let k = 0.9 + Math.max(-0.3, Math.min(0.12, H[i] * 0.4));
+        k *= 1 - 0.28 * clamp01(-up);
         k *= (1 - row.inner * 0.45) * Math.pow(1 - deep, 1.6);
-        const dust = row.inner ? 0 : clamp01(up) * 0.12;
-        col.set([k * (1 + dust + row.inner * 0.05), k * (1 + dust * 0.5 - row.inner * 0.15), k * (1 - row.inner * 0.25)], i * 3);
+        col.set([k * (1 + row.inner * 0.05), k * (1 - row.inner * 0.15), k * (1 - row.inner * 0.25)], i * 3);
         if (j < rows.length - 1 && s < SIDES) idx.push(i, i + 1, i + W, i + 1, i + W + 1, i + W);
       }
     });
-    return { rows, n, P, N, uv, col, idx };
+    return { rows, n, P, N, uv, col, info, idx };
   }
 
-  /** Concentric rings of long, thin teeth in the head frame: lip at z = 0, throat toward +z. */
+  /** Tileable fractal noise in four independent channels. */
+  function noiseTexture(THREE) {
+    const S = 256;
+    const data = new Uint8Array(S * S * 4);
+    const rnd = seeded(91);
+    for (let ch = 0; ch < 4; ch++) {
+      const acc = new Float32Array(S * S);
+      let amp = 1;
+      for (let cells = 4; cells <= 64; cells *= 2, amp *= 0.55) {
+        const g = Float32Array.from({ length: cells * cells }, rnd);
+        for (let y = 0; y < S; y++) {
+          const fy = (y / S) * cells, iy = Math.floor(fy), ty = smooth(0, 1, fy - iy);
+          const y0 = iy * cells, y1 = ((iy + 1) % cells) * cells;
+          for (let x = 0; x < S; x++) {
+            const fx = (x / S) * cells, ix = Math.floor(fx), tx = smooth(0, 1, fx - ix), x1 = (ix + 1) % cells;
+            const top = g[y0 + ix] + (g[y0 + x1] - g[y0 + ix]) * tx;
+            const bot = g[y1 + ix] + (g[y1 + x1] - g[y1 + ix]) * tx;
+            acc[y * S + x] += (top + (bot - top) * ty) * amp;
+          }
+        }
+      }
+      let lo = Infinity, hi = -Infinity;
+      for (const q of acc) (lo = Math.min(lo, q)), (hi = Math.max(hi, q));
+      for (let i = 0; i < acc.length; i++) data[i * 4 + ch] = clamp01(((acc[i] - lo) / (hi - lo) - 0.5) * 1.5 + 0.5) * 255;
+    }
+    const tex = new THREE.DataTexture(data, S, S);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.generateMipmaps = true;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  /**
+   * Weathered, cracked hide over overlapping segments, with wrinkles fine enough to
+   * give the body its size and sand caught in the creases, on the back and at the foot.
+   */
+  function hideMaterial(THREE, T, grain) {
+    const m = new THREE.MeshStandardMaterial({ map: T.diff, normalMap: T.nor, normalScale: new THREE.Vector2(1.5, 1.5), color: new THREE.Color(1.05, 0.97, 0.88), roughness: 0.93, vertexColors: true });
+    const U = { tGrain: { value: grain }, uWorm: { value: new THREE.Vector3() } }; // foot height, freshness, time
+    m.userData.U = U;
+    m.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, U);
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute vec4 info; varying vec4 vW; varying vec2 vWG;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = info; vWG = vec2(position.y, objectNormal.y);');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform sampler2D tGrain; uniform vec3 uWorm; varying vec4 vW; varying vec2 vWG;')
+        .replace('#include <map_fragment>', `
+          const vec3 wL = vec3(0.3, 0.59, 0.11);
+          vec2 wUv = vMapUv;
+          vec2 wFine = wUv * vec2(3.0, 3.0) + vec2(0.37, 0.61);
+          vec3 wA = texture2D(map, wUv).rgb;
+          vec3 wB = texture2D(map, wFine).rgb;
+          float wDist = length(vViewPosition);
+          float wNear = 1.0 - smoothstep(60.0, 220.0, wDist);
+          vec3 wTex = wA * mix(vec3(1.0), clamp(wB / 0.25, 0.45, 1.7), 0.25 + 0.35 * wNear);
+          float wLum = dot(wTex, wL);
+          vec4 wN = texture2D(tGrain, wUv * 0.5);
+          vec4 wM = texture2D(tGrain, wUv * 1.5 + 0.21);
+          // Grain drawn out along the body.
+          float wStr = texture2D(tGrain, wUv * vec2(4.0, 0.45)).b;
+          float wOut = 1.0 - vW.z;
+          float wBody = smoothstep(4.0, 8.0, vW.x) * wOut;
+          float wSegK = wBody * (0.3 + 0.7 * smoothstep(0.3, 0.65, wN.g));
+          float wPh = vW.y + (wM.r - 0.5) * 0.1 + (wLum - 0.25) * 0.08;
+          float wF = fract(wPh);
+          float wCrease = (1.0 - smoothstep(0.01, 0.1 + 0.07 * wN.g, wF < 0.6 ? wF : (1.0 - wF) * 2.6)) * wSegK;
+          float wEdge = smoothstep(0.55, 0.82, wF) * (1.0 - smoothstep(0.84, 0.95, wF)) * wSegK;
+          // Fine wrinkles circling each segment.
+          float wWr = sin((wPh * 9.0 + wM.g * 4.0 + wN.b * 2.0) * 6.2832);
+          float wWrK = wBody * (0.3 + 0.7 * wNear) * smoothstep(0.4, 0.75, wM.a);
+
+          vec3 wC = wTex * diffuse;
+          wC = mix(vec3(dot(wC, wL)), wC, mix(1.0, 0.8, wOut)) * mix(vec3(1.0), vec3(0.98, 0.97, 0.98), wOut);
+          wC *= mix(vec3(0.86, 0.87, 0.9), vec3(1.16, 1.1, 1.03), wN.r);
+          wC *= 0.88 + 0.24 * wStr;
+          wC *= 1.04 + 0.16 * wEdge - 0.5 * wCrease;
+          wC *= 1.0 + 0.07 * wWr * wWrK;
+          diffuseColor.rgb = wC;
+
+          float wRough = (wLum - 0.25) * 2.2;
+          float wHeld = (1.0 - smoothstep(0.02, 0.3, wF)) * smoothstep(0.0, 0.05, wF) * wBody * smoothstep(0.38, 0.62, wN.g + wRough * 0.5 + (wStr - 0.5) * 0.5);
+          float wBack = smoothstep(0.45, 0.95, vWG.y + (wN.a - 0.5) * 0.7 + wRough * 0.4) * 0.45;
+          float wRun = texture2D(tGrain, vec2(wUv.x * 3.0, vW.x / 60.0 - uWorm.z * 0.05)).g;
+          float wFilm = smoothstep(0.68, 0.9, wRun + uWorm.y * 0.15 + wRough * 0.3) * uWorm.y * 0.45;
+          float wFoot = (1.0 - smoothstep(1.0, 7.0, vWG.x - uWorm.x + (wN.b - 0.5) * 8.0 + (wStr - 0.5) * 5.0 + wRough * 3.0)) * 0.8;
+          float wSand = clamp(max(max(wHeld * 0.75, wBack), max(wFilm, wFoot)), 0.0, 1.0) * wOut;
+          float wOcc = 1.0 - 0.4 * wCrease;`)
+        .replace('#include <color_fragment>', `
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.5, 0.36, 0.23) * (0.85 + 0.3 * wM.r + wRough * 0.4) * (1.0 - 0.3 * wCrease), wSand);
+          #include <color_fragment>`)
+        .replace('#include <normal_fragment_maps>', `
+          vec3 mapN = texture2D(normalMap, wUv).xyz * 2.0 - 1.0;
+          vec3 wN2 = texture2D(normalMap, wFine).xyz * 2.0 - 1.0;
+          mapN.xy = (mapN.xy * 1.3 + wN2.xy * (0.5 + 0.7 * wNear)) * (1.0 - 0.55 * wSand);
+          // Sharpen the lip of each segment and the wrinkles across it.
+          float wStep = smoothstep(0.78, 0.9, wF) * (1.0 - smoothstep(0.93, 1.0, wF));
+          mapN.y += (wStep * 0.5 - (1.0 - smoothstep(0.0, 0.2, wF)) * 0.25) * wSegK + cos((wPh * 9.0 + wM.g * 4.0 + wN.b * 2.0) * 6.2832) * 0.14 * wWrK;
+          normal = normalize(tbn * mapN);`)
+        .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+          float wDeep = mix(1.0, 1.0 - smoothstep(3.0, 10.0, vW.x), step(0.99, vW.z));
+          reflectedLight.directDiffuse *= wDeep * mix(1.0, wOcc, 0.6);
+          reflectedLight.directSpecular *= wDeep * wOcc;
+          reflectedLight.indirectSpecular *= wOcc;`);
+    };
+    m.customProgramCacheKey = () => 'fp-worm-hide';
+    return m;
+  }
+
+  /** Concentric rings of hooked teeth in the head frame: lip at z = 0, throat toward +z. */
   function buildTeeth(THREE) {
     const rnd = seeded(5);
     const pos = [];
     const col = [];
-    const rings = [[1.8, 110, 2.7], [2.8, 110, 2.9], [3.9, 105, 2.9], [5.1, 95, 2.7], [6.4, 85, 2.4], [7.8, 72, 2.0], [9.2, 58, 1.6], [10.6, 44, 1.2]];
-    for (const [depth, count, size] of rings) {
+    // Slightly stouter teeth in front, finer bristles behind them.
+    const rings = [[1.7, 84, 2.6, 1.35], [2.6, 96, 2.9, 1.2], [3.6, 100, 2.9, 1.05], [4.7, 90, 2.8, 1], [6.1, 82, 2.5, 1], [7.6, 70, 2.1, 1], [9.1, 56, 1.6, 1], [10.6, 44, 1.2, 1]];
+    for (const [depth, count, size, heft] of rings) {
       const shade = Math.pow(1 - smooth(1, 11, depth), 1.5);
       for (let i = 0; i < count; i++) {
         const a = ((i + rnd()) / count) * TAU;
         const c = Math.cos(a);
         const s = Math.sin(a);
-        const z = depth + (rnd() - 0.5) * 0.7;
-        const r0 = throatRadius(z) * lobe(a, z) + 0.45;
-        const len = size * (0.65 + rnd() * 0.6);
-        const inward = len * 0.82;
-        const back = len * (0.55 + rnd() * 0.3);
-        const skew = (rnd() - 0.5) * 0.5;
-        const w = 0.16 + rnd() * 0.08;
+        const z = depth + (rnd() - 0.5) * 0.8;
+        const r0 = throatRadius(z) * lobe(a, z) + 0.55;
+        const len = size * GIRTH * (0.6 + rnd() * 0.7);
+        const inward = len * 0.85;
+        const back = len * (0.45 + rnd() * 0.35);
+        const skew = (rnd() - 0.5) * 0.8;
+        const w = (0.13 + rnd() * 0.1) * GIRTH * heft;
         const at = (r, q, zz) => [c * r - s * q, s * r + c * q, zz];
-        const mid = at(r0 - inward * 0.55, skew * 0.5, z + back * 0.35);
-        const tip = at(r0 - inward, skew, z + back);
-        const ring = ([x, y, zz], k) => [[x - s * w * k, y + c * w * k, zz], [x + s * w * k, y - c * w * k, zz], [x, y, zz - w * 1.4 * k]];
-        const A = ring(at(r0, 0, z), 1);
-        const B = ring(mid, 0.65);
-        const l = shade * (0.6 + rnd() * 0.5);
-        const tri = (p, q, r, k0, k1, k2) => {
+        // Hooked: straight in at first, then curling back down the throat.
+        const sec = (t, k) => {
+          const [x, y, zz] = at(r0 - inward * (1 - Math.pow(1 - t, 1.4)), skew * t, z + back * t * t);
+          return [[x - s * w * k, y + c * w * k, zz + w * 0.5 * k], [x + s * w * k, y - c * w * k, zz + w * 0.5 * k], [x, y, zz - w * 1.5 * k]];
+        };
+        const A = sec(0, 1);
+        const B = sec(0.4, 0.72);
+        const C = sec(0.72, 0.42);
+        const tip = sec(1, 0)[0];
+        const l = shade * (0.5 + rnd() * 0.7);
+        const tri = (p, q, r, k0, k1, k2, e) => {
           pos.push(...p, ...q, ...r);
-          for (const k of [k0, k1, k2]) col.push(k * l, k * l * 0.9, k * l * 0.76);
+          const f = e === 0 ? 0.6 : e === 1 ? 1 : 0.8; // each face catches light differently
+          for (const k of [k0, k1, k2]) col.push(k * l * f, k * l * f * 0.9, k * l * f * 0.76);
         };
         for (let e = 0; e < 3; e++) {
           const f = (e + 1) % 3;
-          tri(A[e], A[f], B[e], 0.35, 0.35, 0.8);
-          tri(A[f], B[f], B[e], 0.35, 0.8, 0.8);
-          tri(B[e], B[f], tip, 0.8, 0.8, 1.15);
+          tri(A[e], A[f], B[e], 0.15, 0.15, 0.7, e);
+          tri(A[f], B[f], B[e], 0.15, 0.7, 0.7, e);
+          tri(B[e], B[f], C[e], 0.7, 0.7, 1.05, e);
+          tri(B[f], C[f], C[e], 0.7, 1.05, 1.05, e);
+          tri(C[e], C[f], tip, 1.05, 1.05, 1.3, e);
         }
       }
     }
@@ -255,7 +391,7 @@
   function resources(THREE) {
     if (shared) return shared;
     const T = D.FPAssets.tex.worm;
-    const skin = new THREE.MeshStandardMaterial({ map: T.diff, normalMap: T.nor, normalScale: new THREE.Vector2(1.5, 1.5), color: new THREE.Color(1.05, 0.97, 0.88), roughness: 0.95, vertexColors: true });
+    const grain = noiseTexture(THREE);
     const tooth = new THREE.MeshStandardMaterial({ color: 0xb8a890, roughness: 0.6, vertexColors: true, side: THREE.DoubleSide });
     const S = D.FPAssets.tex.sand;
     const sand = new THREE.MeshStandardMaterial({ map: S.diff, normalMap: S.nor, color: new THREE.Color(1.6, 1.15, 0.75), roughness: 1 });
@@ -279,7 +415,7 @@
       const drop = 0.35 + rnd() * 0.9;
       streams.push({ d: 1.5 + Math.pow(rnd(), 1.2) * 40, a: i % 2 ? -drop : Math.PI + drop, w: 1.6 + rnd() * 3, seed: rnd() });
     }
-    shared = { skin, tooth, sand, mound, hide: buildHide(), teeth: buildTeeth(THREE), streak: streakTexture(THREE), streams };
+    shared = { T, grain, spare: [], tooth, sand, mound, hide: buildHide(), teeth: buildTeeth(THREE), streak: streakTexture(THREE), streams };
     return shared;
   }
 
@@ -290,8 +426,9 @@
     geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(H.n * 3), 3).setUsage(THREE.DynamicDrawUsage));
     geo.setAttribute('uv', new THREE.BufferAttribute(H.uv, 2));
     geo.setAttribute('color', new THREE.BufferAttribute(H.col, 3));
+    geo.setAttribute('info', new THREE.BufferAttribute(H.info, 4));
     geo.setIndex(H.idx);
-    const mesh = new THREE.Mesh(geo, R.skin);
+    const mesh = new THREE.Mesh(geo, R.spare.pop() || hideMaterial(THREE, R.T, R.grain));
     mesh.frustumCulled = false;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
@@ -326,9 +463,9 @@
   }
 
   // The body behind the stiff head, as (forward, up) offsets from the worm's position.
-  const NECK = [-12, 18];
-  const SPINE = [[-25, 20.5], [-34, 18.5], [-41, 13], [-46, 5], [-50, -5], [-55, -17], [-62, -30], [-72, -44]];
-  const PIVOT = 48; // how far behind the worm's position the body leaves the sand
+  const NECK = [-12, 20.5];
+  const SPINE = [[-24, 22.3], [-34, 20], [-42, 14], [-47.5, 5.5], [-51.5, -5], [-56.5, -18], [-64, -32], [-74, -46]];
+  const PIVOT = 49.5; // how far behind the worm's position the body leaves the sand
   const HOLE = 70; // distance along the spine to just below ground
   const SAMPLES = 100; // one frame per meter
 
@@ -438,6 +575,9 @@
 
     dispose(v) {
       v.tube.geometry.dispose();
+      // Kept for the next worm, so the hide's program is not compiled again.
+      if (shared.spare.length < 2) shared.spare.push(v.tube.material);
+      else v.tube.material.dispose();
       v.falls.geometry.dispose();
       v.falls.material.dispose();
     },
@@ -493,7 +633,7 @@
       const mx = x - hd.x * back;
       const mz = z - hd.z * back;
       v.mound.position.set(mx, terrain.heightAt(mx, mz) - 0.3, mz);
-      const ms = w.phase === 'dive' ? 32 : 11 + rumble * 3 + lift * 18;
+      const ms = w.phase === 'dive' ? 36 : 11 + rumble * 3 + lift * 22;
       v.mound.scale.set(ms, (w.phase === 'dive' ? 6 * rumble + lift * 6 : 2 + rumble * 3 + lift * 7) + shake, ms);
       v.mound.rotation.y = v.t * 0.3;
       v.heap.visible = lift > 0.05;
@@ -517,7 +657,7 @@
           return out.set(fwd.x * (f + shift), floor * clamp01(i / 4) + h + bob, fwd.z * (f + shift)).addScaledVector(right, sway);
         };
         // The maw leans down toward its prey.
-        const pitch = -0.3 + Math.sin(v.t * 0.9) * 0.06;
+        const pitch = -0.28 + Math.sin(v.t * 0.9) * 0.05;
         const yaw = Math.sin(v.t * 0.6) * 0.08;
         const look = fwd.clone().multiplyScalar(Math.cos(pitch)).addScaledVector(right, yaw);
         look.y = Math.sin(pitch);
@@ -557,6 +697,7 @@
           v.frames.set([P.x, P.y, P.z, A.x, A.y, A.z, B.x, B.y, B.z, T.x, T.y, T.z], i * 12);
         }
         placeHide(v, R.hide);
+        v.tube.material.userData.U.uWorm.value.set(floor, 1 - smooth(1.5, 5, v.age), v.t);
         placeStreams(v, R, terrain);
         const dc = fx.dustColor;
         if (dc) v.falls.material.uniforms.tint.value.setRGB(dc[0] * 0.95, dc[1] * 0.95, dc[2] * 0.95);
