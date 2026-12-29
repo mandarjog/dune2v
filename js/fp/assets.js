@@ -9,7 +9,7 @@
     rock: ['diff', 'nor', 'arm'],
     dsand: ['diff', 'nor'],
     gravel: ['diff', 'nor'],
-    dcliff: ['diff', 'nor'],
+    cliffwall: ['diff', 'nor'],
     drock: ['diff', 'nor', 'arm'],
     armor: ['diff', 'nor', 'arm'],
     steel: ['diff', 'nor', 'arm'],
@@ -74,7 +74,7 @@
         const set = (D.FPAssets.tex[name] = {});
         for (const m of maps) {
           jobs.push(
-            retry(() => loader.loadAsync(url(BASE + name + '_' + m + '.jpg'))).then((t) => {
+            retry(() => loader.loadAsync(url(name === 'cliffwall' ? 'assets/cmd/cliff_' + (m === 'nor' ? 'nor_gl' : m) + '.jpg' : BASE + name + '_' + m + '.jpg'))).then((t) => {
               t.wrapS = t.wrapT = THREE.RepeatWrapping;
               t.anisotropy = 8;
               t.colorSpace = m === 'diff' && name !== 'ww1' ? THREE.SRGBColorSpace : THREE.NoColorSpace;

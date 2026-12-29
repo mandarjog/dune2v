@@ -111,8 +111,8 @@
         nRock: { value: T.drock.nor },
         tBed: { value: T.rock.diff },
         nBed: { value: T.rock.nor },
-        tCliff: { value: T.dcliff.diff },
-        nCliff: { value: T.dcliff.nor },
+        tCliff: { value: T.cliffwall.diff },
+        nCliff: { value: T.cliffwall.nor },
       });
       sh.vertexShader = sh.vertexShader
         .replace(
@@ -137,7 +137,7 @@
           float pn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
             return mix(mix(ph(i),ph(i+vec2(1,0)),f.x), mix(ph(i+vec2(0,1)),ph(i+vec2(1,1)),f.x), f.y); }
           vec3 tn(sampler2D s, vec2 uv){ return texture2D(s, uv).xyz * 2.0 - 1.0; }
-          vec3 gNrm; float gRough;
+          vec3 gNrm; float gRough; vec3 gCliffN = vec3(0.0); float gCliffK = 0.0;
           ${W.wetGLSL}
           float wetCloud = 1.0;
           // Rings spreading from where drops land.
@@ -216,20 +216,93 @@
            vec3 tintG = mix(vec3(1.14, 0.9, 0.78), vec3(0.84, 0.92, 1.02), smoothstep(0.3, 0.7, hue));
            groundCol *= tintG * (0.8 + macro * 0.45) * 1.1;
 
-           vec3 bw = pow(abs(vWNrm), vec3(4.0)); bw /= (bw.x + bw.y + bw.z);
-           vec3 cp = vWPos / 22.0;
-           vec3 cq = vWPos / 9.0 + 0.37;
-           vec3 cliffCol = texture2D(tCliff, cp.zy).rgb * bw.x + texture2D(tCliff, cp.xz).rgb * bw.y + texture2D(tCliff, cp.xy).rgb * bw.z;
-           vec3 cliff2 = texture2D(tCliff, cq.zy).rgb * bw.x + texture2D(tCliff, cq.xz).rgb * bw.y + texture2D(tCliff, cq.xy).rgb * bw.z;
-           cliffCol = mix(cliffCol, cliff2, 0.45);
-           cliffCol = mix(vec3(0.41, 0.28, 0.14), cliffCol, 0.7) * (0.8 + macro * 0.4);
-           vec3 nC = tn(nCliff, cp.zy) * bw.x + tn(nCliff, cp.xz) * bw.y + tn(nCliff, cp.xy) * bw.z;
-
            float edge = (micro - 0.5) * 0.5 + (macro - 0.5) * 0.4;
            float wG = smoothstep(0.3, 0.7, vLayers.x + edge * (1.0 - abs(vLayers.x * 2.0 - 1.0)));
            float slope = 1.0 - vWNrm.y;
            float wC = clamp(max(vLayers.y, smoothstep(0.25, 0.45, slope)), 0.0, 1.0);
            float wSp = clamp(vLayers.z * (0.6 + micro * 0.8), 0.0, 1.0);
+
+           // Cliff walls: bedded sandstone, cut by gullies, with sand lying on the ledges and at the foot.
+           vec3 cliffCol = vec3(0.0);
+           vec3 nC = vec3(0.0, 0.0, 1.0);
+           vec3 cdx = dFdx(vWPos), cdy = dFdy(vWPos);
+           if (wC > 0.0) {
+             vec3 cn = normalize(vWNrm);
+             vec3 bw = pow(abs(cn) * vec3(1.5, 1.0, 1.5), vec3(6.0)); bw /= (bw.x + bw.y + bw.z);
+             float cDist = length(vViewPosition);
+             float cNear = 1.0 - smoothstep(40.0, 140.0, cDist);
+             float cMid = 1.0 - smoothstep(150.0, 420.0, cDist);
+             // Gullies run down the fall line.
+             vec2 gp = wp / 9.0;
+             float g0 = vn(gp) * 0.65 + vn(gp * 2.6 + 5.0) * 0.35;
+             float gX = vn(gp + vec2(0.12, 0.0)) * 0.65 + vn(gp * 2.6 + vec2(5.31, 5.0)) * 0.35;
+             float gZ = vn(gp + vec2(0.0, 0.12)) * 0.65 + vn(gp * 2.6 + vec2(5.0, 5.31)) * 0.35;
+             vec2 gGrad = vec2(gX - g0, gZ - g0) / 1.08;
+             // Beds of uneven thickness, warped and broken up along the wall.
+             float along = (wp.x + wp.y * 0.7) / 14.0;
+             float brk = vn(vec2(along, vWPos.y / 5.0) + 31.0);
+             float bedY = vWPos.y / 4.0 + (vn(wp / 50.0) - 0.5) * 2.0 + (g0 - 0.5) * 0.7 + (vn(wp / 4.0) - 0.5) * 0.2;
+             bedY += 0.35 * sin(bedY * 1.7);
+             float bedI = floor(bedY), bedF = fract(bedY);
+             float bedR2 = h21(vec2(bedI, 19.0));
+             float bedAA = clamp((length(cdx) + length(cdy)) * 0.4, 0.03, 0.3);
+             float bedOn = (0.35 + 0.65 * smoothstep(0.25, 0.6, brk)) * cMid;
+             float lip = smoothstep(0.0, 0.35 + bedAA, bedF) * (1.0 - smoothstep(0.75 - bedAA, 1.0, bedF));
+
+             const float S1 = 1.0 / 13.0, S2 = 1.0 / 5.0, S3 = 1.0 / 37.0;
+             vec3 cp = vWPos * S1 + vec3(g0 * 0.15, g0 * 0.05, g0 * 0.15);
+             vec3 cq = vWPos * S2 + 0.37;
+             vec3 cr = vWPos * S3 + 0.61;
+             vec3 ax = cdx * S1, ay = cdy * S1, bx = cdx * S2, by = cdy * S2, ex = cdx * S3, ey = cdy * S3;
+             const vec3 CL = vec3(0.3, 0.55, 0.15);
+             float wallL = (dot(textureGrad(tCliff, cp.zy, ax.zy, ay.zy).rgb, CL) * bw.x + dot(textureGrad(tCliff, cp.xy, ax.xy, ay.xy).rgb, CL) * bw.z) / 0.117;
+             float bigL = (dot(textureGrad(tBed, cr.zy, ex.zy, ey.zy).rgb, CL) * bw.x + dot(textureGrad(tBed, cr.xy, ex.xy, ey.xy).rgb, CL) * bw.z) / 0.162 + bw.y;
+             float topL = dot(textureGrad(tBed, cp.xz * 1.3, ax.xz * 1.3, ay.xz * 1.3).rgb, CL) / 0.162;
+             float L = (wallL + topL) * mix(1.0, clamp(bigL, 0.5, 1.6), 0.45);
+             float L2 = 1.0;
+             vec2 t1 = textureGrad(nCliff, cp.zy, ax.zy, ay.zy).xy * 2.0 - 1.0;
+             vec2 t2 = textureGrad(nCliff, cp.xy, ax.xy, ay.xy).xy * 2.0 - 1.0;
+             vec2 t3 = textureGrad(nBed, cp.xz * 1.3, ax.xz * 1.3, ay.xz * 1.3).xy * 2.0 - 1.0;
+             vec2 e1 = textureGrad(nBed, cr.zy, ex.zy, ey.zy).xy * 2.0 - 1.0;
+             vec2 e2 = textureGrad(nBed, cr.xy, ex.xy, ey.xy).xy * 2.0 - 1.0;
+             vec3 pert = vec3(0.0, t1.y, t1.x) * bw.x + vec3(t2.x, t2.y, 0.0) * bw.z + vec3(t3.x, 0.0, t3.y) * bw.y;
+             pert += (vec3(0.0, e1.y, e1.x) * bw.x + vec3(e2.x, e2.y, 0.0) * bw.z) * 0.7;
+             if (cNear > 0.0) {
+               float f = (dot(textureGrad(tBed, cq.zy, bx.zy, by.zy).rgb, CL) * bw.x
+                 + dot(textureGrad(tBed, cq.xz, bx.xz, by.xz).rgb, CL) * bw.y
+                 + dot(textureGrad(tBed, cq.xy, bx.xy, by.xy).rgb, CL) * bw.z) / 0.162;
+               L2 = mix(1.0, f, 0.6 * cNear);
+               vec2 u1 = textureGrad(nBed, cq.zy, bx.zy, by.zy).xy * 2.0 - 1.0;
+               vec2 u2 = textureGrad(nBed, cq.xy, bx.xy, by.xy).xy * 2.0 - 1.0;
+               vec2 u3 = textureGrad(nBed, cq.xz, bx.xz, by.xz).xy * 2.0 - 1.0;
+               pert += (vec3(0.0, u1.y, u1.x) * bw.x + vec3(u2.x, u2.y, 0.0) * bw.z + vec3(u3.x, 0.0, u3.y) * bw.y) * 0.9 * cNear;
+             }
+             float steep = smoothstep(0.12, 0.45, slope);
+             float band = smoothstep(0.0, 1.0, vn(vec2(bedY * 1.3, 3.5)));
+             vec3 stoneT = mix(vec3(0.25, 0.13, 0.06), vec3(0.29, 0.19, 0.11), mix(0.45, band, steep));
+             stoneT *= mix(1.0, (0.85 + brk * 0.3) * (1.0 + (bedR2 - 0.5) * 0.16 * bedOn), steep);
+             float Lc = clamp(1.0 + (L * L2 - 1.0) * 1.6, 0.2, 2.2);
+             cliffCol = stoneT * Lc * (0.85 + macro * 0.3);
+             // Hollows and the undersides of beds hold shade.
+             float hollow = smoothstep(0.25, 0.7, g0);
+             float cav = mix(1.0, 0.6 + 0.5 * hollow, steep) * mix(1.0, 0.7 + 0.38 * lip, steep * bedOn);
+             cav *= mix(0.65, 1.08, smoothstep(0.45, 1.25, L));
+             cliffCol *= cav;
+             // Each bed juts out a little: its top faces up, its underside down.
+             float ledge = (smoothstep(0.65, 0.9, bedF) * (1.0 - smoothstep(0.9, 1.0, bedF)) * 0.9 - (1.0 - smoothstep(0.0, 0.35, bedF)) * 0.7) * steep * bedOn;
+             vec3 cN = normalize(cn + pert * 1.6 - vec3(gGrad.x, 0.0, gGrad.y) * 6.0 * steep + vec3(0.0, ledge, 0.0));
+             // Sand settles on upward faces and banks up against the foot of the wall.
+             float ragC = (L - 1.0) * 0.3 + (g0 - 0.5) * 0.5 + (micro - 0.5) * 0.15;
+             float onLedge = smoothstep(0.88, 1.0, mix(cn.y, cN.y, 0.4) + ragC * 0.2) * 0.5;
+             float foot = (1.0 - smoothstep(0.15, 0.7, vLayers.y + ragC)) * step(0.0001, vLayers.y);
+             float driftC = clamp(max(onLedge, foot), 0.0, 1.0);
+             // Ripples drawn from above smear on a slope, so the banked sand is smoother there.
+             vec3 bank = mix(sandCol, vec3(0.50, 0.335, 0.175) * (0.9 + macro * 0.2) * mix(1.0, clamp(L2, 0.75, 1.25), 0.5), steep * 0.8);
+             vec3 under = mix(bank, groundCol, wG);
+             cliffCol = mix(cliffCol / 0.85, under, driftC);
+             gCliffN = normalize(mix(cN, normalize(cn + pert * 0.25), driftC * 0.8));
+             gCliffK = wC * (1.0 - driftC * (0.7 - 0.6 * steep));
+           }
 
            vec3 spiceCol = vec3(0.55, 0.13, 0.03) * (0.45 + sl * 1.4);
            vec3 col = mix(sandCol, spiceCol, wSp * 0.85);
@@ -311,6 +384,7 @@
            vec3 tX = normalize(cross(wn, vec3(0.0, 0.0, 1.0)));
            vec3 tZ = cross(tX, wn);
            vec3 pn = normalize(wn + (tX * gNrm.x + tZ * gNrm.y) * 0.9);
+           if (gCliffK > 0.0) pn = normalize(mix(pn, gCliffN, gCliffK));
            normal = normalize((viewMatrix * vec4(pn, 0.0)).xyz);
            if (uWet.x > 0.0) {
              // Soften the fine relief the sky is mirrored in, so it never sparkles.
@@ -337,19 +411,250 @@
     return mat;
   }
 
-  function rockGeometry(THREE, seed, detail) {
-    const g = new THREE.IcosahedronGeometry(1, detail == null ? 3 : detail);
-    const p = g.attributes.position;
-    const v = new THREE.Vector3();
-    for (let i = 0; i < p.count; i++) {
-      v.fromBufferAttribute(p, i);
-      const n = fbm(v.x * 1.3 + seed + v.y * 0.7, v.z * 1.3 + seed * 2 + v.y);
-      const strata = Math.sin(v.y * 9 + n * 3) * 0.05;
-      const s = 0.7 + n * 0.6 + strata;
-      p.setXYZ(i, v.x * s, Math.max(-0.3, v.y * s * 0.75), v.z * s);
+  function noise3(x, y, z) {
+    const iz = Math.floor(z);
+    let f = z - iz;
+    f = f * f * (3 - 2 * f);
+    const a = noise(x + iz * 37.3, y + iz * 17.1);
+    const b = noise(x + (iz + 1) * 37.3, y + (iz + 1) * 17.1);
+    return a + (b - a) * f;
+  }
+
+  /**
+   * A weathered block of desert rock: fracture faces with worn edges, beds that jut and recede,
+   * and a foot that runs deep enough to stay buried on a slope. `cav` holds how open each point is.
+   */
+  function rockGeometry(THREE, seed, detail, small) {
+    const src = new THREE.IcosahedronGeometry(1, detail);
+    const sp = src.attributes.position;
+    const rnd = (k) => hash(seed * 7 + k, seed * 3 + k * 11);
+    const kind = seed % 3;
+    // Block, slab and wedge proportions.
+    const ex = [1.25, 1.3, 1.18][kind], ey = [0.85, 0.76, 0.92][kind], ez = [1.15, 1.18, 1.12][kind];
+    const cuts = [];
+    const nCuts = small ? 6 : 9;
+    for (let k = 0; k < nCuts; k++) {
+      const a = (k / nCuts) * 6.283 + rnd(k) * 0.9;
+      const up = k === 0 ? 0.95 : -0.05 + rnd(k + 20) * 0.75;
+      const c = Math.sqrt(1 - up * up);
+      cuts.push({ x: Math.cos(a) * c, y: up, z: Math.sin(a) * c, d: k === 0 ? 0.78 + rnd(k + 40) * 0.12 : 0.74 + rnd(k + 40) * 0.2 });
     }
-    g.computeVertexNormals();
+    const cracks = [];
+    for (let k = 0; k < (small ? 1 : 3); k++) {
+      const a = rnd(k + 60) * 6.283, up = rnd(k + 70) * 0.8 - 0.2;
+      const c = Math.sqrt(1 - up * up);
+      cracks.push({ x: Math.cos(a) * c, y: up, z: Math.sin(a) * c, o: (rnd(k + 80) - 0.5) * 0.9 });
+    }
+    const bedTilt = (rnd(99) - 0.5) * 0.5;
+    const beds = 2.5 + rnd(98) * 2.5;
+    const depth = small ? 0.6 : 0.5;
+    const smin = (a, b, k) => {
+      const h = Math.max(k - Math.abs(a - b), 0) / k;
+      return Math.min(a, b) - h * h * k * 0.25;
+    };
+    const shape = (x, y, z) => {
+      // Below the waist the block carries straight on down.
+      const low = Math.max(0, -y);
+      const yy = y < 0 ? 0 : y;
+      const hl = Math.hypot(x, z) || 1e-4;
+      const dx = y < 0 ? x / hl : x, dz = y < 0 ? z / hl : z;
+      let r = 1.12;
+      for (const c of cuts) {
+        const t = dx * c.x + yy * c.y + dz * c.z;
+        if (t > 0.05) r = smin(r, c.d / t, small ? 0.25 : 0.2);
+      }
+      const px = dx * r, py = (y < 0 ? -low * 0.3 : y * r), pz = dz * r;
+      const n1 = noise3(px * 1.6 + seed, py * 1.6, pz * 1.6) - 0.5;
+      const n2 = small ? 0 : noise3(px * 4.2 + seed, py * 4.2, pz * 4.2) - 0.5;
+      const n3 = small ? 0 : noise3(px * 9 + seed, py * 9, pz * 9) - 0.5;
+      let d = n1 * 0.18 + n2 * 0.08 + n3 * 0.03;
+      let open = 0.85 + n1 * 0.5 + n2 * 1.5;
+      if (!small) {
+        const by = (py + px * bedTilt) * beds + n1 * 0.8;
+        const bi = Math.floor(by), bf = by - bi;
+        const jut = (hash(bi + 50, seed) - 0.5) * 0.07;
+        const side = 1 - smooth(0.6, 0.95, yy);
+        const groove = 1 - smooth(0, 0.22, Math.min(bf, 1 - bf));
+        d += (jut - groove * 0.035) * side;
+        open -= groove * 0.2 * side;
+      }
+      for (const c of cracks) {
+        const t = Math.abs(px * c.x + py * c.y + pz * c.z - c.o + n1 * 0.25 + n2 * 0.1);
+        const g = 1 - smooth(0.0, small ? 0.2 : 0.1, t);
+        d -= g * (small ? 0.08 : 0.07) * smooth(-0.1, 0.3, y);
+        open -= g * 0.35;
+      }
+      r += d * (0.4 + 0.6 * smooth(0, 0.4, y)) + low * 0.1;
+      const oy = y < 0 ? -low * depth : y * r * ey;
+      return [dx * r * ex, oy, dz * r * ez, Math.max(0.25, Math.min(1.1, open))];
+    };
+
+    const count = sp.count;
+    const P = new Float32Array(count * 3), C = new Float32Array(count);
+    const key = new Int32Array(count);
+    const seen = new Map();
+    for (let i = 0; i < count; i++) {
+      const x = sp.getX(i), y = sp.getY(i), z = sp.getZ(i);
+      const id = Math.round(x * 1e4) + ',' + Math.round(y * 1e4) + ',' + Math.round(z * 1e4);
+      let j = seen.get(id);
+      if (j === undefined) {
+        j = i;
+        seen.set(id, i);
+        const l = Math.hypot(x, y, z);
+        const o = shape(x / l, y / l, z / l);
+        P[i * 3] = o[0]; P[i * 3 + 1] = o[1]; P[i * 3 + 2] = o[2]; C[i] = o[3];
+      } else {
+        P[i * 3] = P[j * 3]; P[i * 3 + 1] = P[j * 3 + 1]; P[i * 3 + 2] = P[j * 3 + 2]; C[i] = C[j];
+      }
+      key[i] = j;
+    }
+    src.dispose();
+    // Fit every shape to about the same footprint.
+    let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9, top = 0;
+    for (let i = 0; i < count; i++) {
+      x0 = Math.min(x0, P[i * 3]); x1 = Math.max(x1, P[i * 3]);
+      z0 = Math.min(z0, P[i * 3 + 2]); z1 = Math.max(z1, P[i * 3 + 2]);
+      top = Math.max(top, P[i * 3 + 1]);
+    }
+    const fx = [2.3, 2.45, 2.15][kind] / (x1 - x0), fz = [2.15, 2.1, 2.0][kind] / (z1 - z0), fy = [0.8, 0.7, 0.88][kind] / top;
+    for (let i = 0; i < count; i++) {
+      P[i * 3] = (P[i * 3] - (x0 + x1) / 2) * fx;
+      P[i * 3 + 2] = (P[i * 3 + 2] - (z0 + z1) / 2) * fz;
+      if (P[i * 3 + 1] > 0) P[i * 3 + 1] *= fy;
+    }
+    // Smooth across worn curves, keep the sharper breaks.
+    const F = new Float32Array(count);
+    const around = new Map();
+    for (let t = 0; t < count / 3; t++) {
+      const i = t * 9;
+      const ux = P[i + 3] - P[i], uy = P[i + 4] - P[i + 1], uz = P[i + 5] - P[i + 2];
+      const vx = P[i + 6] - P[i], vy = P[i + 7] - P[i + 1], vz = P[i + 8] - P[i + 2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const l = Math.hypot(nx, ny, nz) || 1;
+      F[t * 3] = nx / l; F[t * 3 + 1] = ny / l; F[t * 3 + 2] = nz / l;
+      for (let k = 0; k < 3; k++) {
+        const id = key[t * 3 + k];
+        let a = around.get(id);
+        if (!a) around.set(id, (a = []));
+        a.push(t);
+      }
+    }
+    const N = new Float32Array(count * 3);
+    const crease = small ? 0.5 : 0.6;
+    for (let i = 0; i < count; i++) {
+      const t = (i / 3) | 0;
+      let nx = 0, ny = 0, nz = 0;
+      for (const u of around.get(key[i])) {
+        const dt = F[t * 3] * F[u * 3] + F[t * 3 + 1] * F[u * 3 + 1] + F[t * 3 + 2] * F[u * 3 + 2];
+        if (dt < crease) continue;
+        nx += F[u * 3]; ny += F[u * 3 + 1]; nz += F[u * 3 + 2];
+      }
+      const l = Math.hypot(nx, ny, nz) || 1;
+      N[i * 3] = nx / l; N[i * 3 + 1] = ny / l; N[i * 3 + 2] = nz / l;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(P, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+    g.setAttribute('cav', new THREE.BufferAttribute(C, 1));
     return g;
+  }
+
+  /** Triplanar desert stone for boulders and loose stones, with sand banked against the foot. */
+  function rockMaterial(THREE) {
+    const T = D.FPAssets.tex;
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
+    mat.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, {
+        tStone: { value: T.rock.diff },
+        nStone: { value: T.rock.nor },
+        aStone: { value: T.rock.arm },
+        tWall: { value: T.cliffwall.diff },
+        nWall: { value: T.cliffwall.nor },
+        tGrit: { value: T.sand.diff },
+      });
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', `#include <common>
+          attribute float cav; attribute vec4 seat; attribute vec4 seat2; attribute vec3 groundN; attribute vec3 tintC; varying vec3 vTint;
+          varying vec3 vRP; varying vec3 vRN; varying vec4 vSeat; varying vec4 vSeat2; varying vec3 vGroundN;`)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+          #ifdef USE_INSTANCING
+          mat4 rM = modelMatrix * instanceMatrix;
+          vRP = (rM * vec4(transformed, 1.0)).xyz;
+          vRN = normalize(mat3(rM) * objectNormal);
+          vSeat = vec4(vRP.y - (seat.x * vRP.x + seat.y * vRP.z + seat.z), seat.w, cav, 0.0);
+          vGroundN = normalize(vec3(-seat.x, 1.0, -seat.y)); vTint = vec3(1.0);
+          #else
+          vRP = (modelMatrix * vec4(transformed, 1.0)).xyz;
+          vRN = normalize(mat3(modelMatrix) * objectNormal);
+          vSeat = seat;
+          vGroundN = groundN; vTint = tintC;
+          #endif
+          vSeat2 = seat2;`);
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', `#include <common>
+          uniform sampler2D tStone, nStone, aStone, tWall, nWall, tGrit;
+          varying vec3 vRP; varying vec3 vRN; varying vec4 vSeat; varying vec4 vSeat2; varying vec3 vGroundN; varying vec3 vTint;
+          float rh(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+          float rn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+            return mix(mix(rh(i),rh(i+vec2(1,0)),f.x), mix(rh(i+vec2(0,1)),rh(i+vec2(1,1)),f.x), f.y); }
+          vec3 rN; float rAO; float rRough;`)
+        .replace('#include <map_fragment>', `
+          vec3 wn = normalize(vRN);
+          vec3 bw = pow(abs(wn), vec3(5.0)); bw /= (bw.x + bw.y + bw.z);
+          float rS = vSeat.y, rSmall = vSeat2.w;
+          // Texture scale follows the size of the stone, in meters.
+          float sc = 1.0 / mix(clamp(rS * 0.8, 3.0, 6.0), clamp(rS * 2.4, 0.5, 1.6), rSmall);
+          vec3 tp = vRP * sc + vSeat2.z * 7.0;
+          const vec3 LUM = vec3(0.3, 0.55, 0.15);
+          vec3 c1 = texture2D(tStone, tp.zy).rgb * bw.x + texture2D(tStone, tp.xz).rgb * bw.y + texture2D(tStone, tp.xy).rgb * bw.z;
+          vec2 n1 = texture2D(nStone, tp.zy).xy * 2.0 - 1.0, n2 = texture2D(nStone, tp.xz).xy * 2.0 - 1.0, n3 = texture2D(nStone, tp.xy).xy * 2.0 - 1.0;
+          vec3 pert = vec3(0.0, n1.y, n1.x) * bw.x + vec3(n2.x, 0.0, n2.y) * bw.y + vec3(n3.x, n3.y, 0.0) * bw.z;
+          vec2 arm = texture2D(aStone, tp.zy).rg * bw.x + texture2D(aStone, tp.xz).rg * bw.y + texture2D(aStone, tp.xy).rg * bw.z;
+          float L = dot(c1, LUM) / 0.162;
+          float rDist = length(vViewPosition);
+          vec3 tq = vRP * sc * 3.1 + 0.31;
+          vec2 m1 = texture2D(nStone, tq.zy).xy * 2.0 - 1.0, m2 = texture2D(nStone, tq.xz).xy * 2.0 - 1.0, m3 = texture2D(nStone, tq.xy).xy * 2.0 - 1.0;
+          float fine = 1.0 - smoothstep(15.0, 60.0, rDist);
+          pert += (vec3(0.0, m1.y, m1.x) * bw.x + vec3(m2.x, 0.0, m2.y) * bw.y + vec3(m3.x, m3.y, 0.0) * bw.z) * 0.7 * fine;
+          // Bedding shows on the flanks of the larger blocks.
+          vec3 tw = vRP * sc * 0.55 + vSeat2.z * 3.0;
+          float wl = (dot(texture2D(tWall, tw.zy).rgb, LUM) * bw.x + dot(texture2D(tWall, tw.xy).rgb, LUM) * bw.z) / 0.117 + bw.y;
+          vec2 w1 = texture2D(nWall, tw.zy).xy * 2.0 - 1.0, w3 = texture2D(nWall, tw.xy).xy * 2.0 - 1.0;
+          float bedK = (1.0 - rSmall) * 0.8;
+          pert += (vec3(0.0, w1.y, w1.x) * bw.x + vec3(w3.x, w3.y, 0.0) * bw.z) * bedK;
+          L = mix(L, L * 0.6 + clamp(wl, 0.4, 1.8) * 0.4 * (1.0 - bw.y) + L * 0.4 * bw.y, bedK);
+
+          float broad = rn(vRP.xz * sc * 1.5 + vRP.y * sc);
+          vec3 stoneT = mix(vec3(0.40, 0.225, 0.105), vec3(0.36, 0.25, 0.16), vSeat2.z * 0.8);
+          stoneT = mix(stoneT, vec3(0.36, 0.25, 0.17) * (0.8 + vSeat2.z * 0.4), rSmall);
+          vec3 rc = stoneT * clamp(1.0 + (L - 1.0) * 1.2, 0.2, 2.2) * (0.9 + broad * 0.2) * vTint;
+          float open = vSeat.z;
+          rAO = clamp(open * mix(0.7, 1.15, arm.r), 0.35, 1.0);
+          rc *= mix(0.7, 1.05, smoothstep(0.4, 1.0, open));
+          rN = normalize(wn + pert * 1.4);
+
+          // Sand drifted against the foot, and a dusting on top.
+          float hgt = vSeat.x / max(rS, 0.15);
+          float rag = (L - 1.0) * 0.12 + (rn(vRP.xz / max(rS, 0.3) * 1.8) - 0.5) * 0.3;
+          float foot = (1.0 - smoothstep(0.0, 0.1, hgt + rag * 0.5 - 0.03)) * (1.0 - rSmall * 0.5) * (1.0 - 0.6 * smoothstep(0.3, 0.8, vSeat2.y));
+          float dust = smoothstep(0.7, 0.98, rN.y + rag * 0.8) * mix(0.4, 0.15, rSmall);
+          float grit = clamp(dot(texture2D(tGrit, (vRP.xz + vRP.y * vec2(0.6, 0.8)) / 2.2).rgb, vec3(0.333)) / 0.213, 0.7, 1.3);
+          vec3 sandC = vec3(0.5, 0.35, 0.19) * grit;
+          vec3 soilC = vec3(0.36, 0.21, 0.09) * grit;
+          vec3 under = mix(mix(sandC, soilC, vSeat2.x), vec3(0.27, 0.17, 0.1) * grit, smoothstep(0.3, 0.8, vSeat2.y));
+          // Contact shade just above where stone meets ground.
+          rc *= mix(0.82, 1.0, smoothstep(0.0, 0.3, hgt));
+          rc = mix(rc, mix(sandC, soilC, vSeat2.x * 0.6), dust);
+          rc = mix(rc, under, foot);
+          rN = normalize(mix(rN, vGroundN, foot * 0.6));
+          rAO = mix(rAO, 1.0, foot);
+          rRough = mix(0.8, 0.97, arm.g);
+          diffuseColor.rgb *= rc;`)
+        .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = rRough * roughness;')
+        .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(rN, 0.0)).xyz);')
+        .replace('#include <aomap_fragment>', `reflectedLight.indirectDiffuse *= rAO; reflectedLight.indirectSpecular *= rAO;`);
+    };
+    return mat;
   }
 
   D.FPTerrain = {
@@ -478,14 +783,7 @@
       const group = new THREE.Group();
       group.add(mesh, backdrop);
 
-      const rockTex = D.FPAssets.tex.drock;
-      const rockMat = new THREE.MeshStandardMaterial({
-        map: rockTex.diff,
-        normalMap: rockTex.nor,
-        roughnessMap: rockTex.arm,
-        aoMap: rockTex.arm,
-        color: 0xffffff,
-      });
+      const rockMat = rockMaterial(THREE);
       // Boulders along cliffs and scattered stones on rock.
       const spots = [];
       for (let ty = 1; ty < h - 1; ty++) {
@@ -507,24 +805,137 @@
       const e = new THREE.Euler();
       const tint = new THREE.Color();
       const stones = [];
+      // Place and heading of every stone.
+      const placed = [];
       for (let variant = 0; variant < 6; variant++) {
         const small = variant >= 3;
         const list = spots.filter((b, i) => i % 3 === variant % 3 && b.s < 1 === small);
-        const geo = small ? rockGeometry(THREE, variant * 13 + 1, 1) : rockGeometry(THREE, variant * 13 + 1);
-        const inst = new THREE.InstancedMesh(geo, rockMat, Math.max(1, list.length));
         list.forEach((b, i) => {
           const o = b.o ? 7 : 0;
           const x = F.toWorldX(b.tx + 0.1 + hash(b.tx + o, b.ty) * 0.8);
           const z = F.toWorldZ(b.ty + 0.1 + hash(b.ty + o, b.tx) * 0.8);
-          q.setFromEuler(e.set(0, hash(i, variant) * 6.28, 0));
-          m4.compose(new THREE.Vector3(x, heightAt(x, z) - b.s * 0.1, z), q, new THREE.Vector3(b.s, b.s * (small ? 0.7 : 1), b.s * 0.85));
-          inst.setMatrixAt(i, m4);
-          if (small) stones.push({ inst, i, x, z });
-          const k = 0.7 + hash(i, variant + 40) * 0.5;
-          inst.setColorAt(i, tint.setRGB(k, k * (0.9 + hash(i, 3) * 0.15), k * (0.85 + hash(i, 5) * 0.2)));
+          placed.push({ s: b.s, small, x, z, i, variant, yaw: hash(i, variant) * 6.28 });
         });
+      }
+      const up = new THREE.Vector3(0, 1, 0);
+      const tilt = new THREE.Quaternion();
+      const nrm = new THREE.Vector3();
+      const groundMix = (x, z) => {
+        const ci = Math.max(0, Math.min(nx - 1, Math.round((x / F.TILE) * SUB)));
+        const cj = Math.max(0, Math.min(ny - 1, Math.round((z / F.TILE) * SUB)));
+        const ck = (cj * nx + ci) * 4;
+        return [layers[ck], layers[ck + 1]];
+      };
+      const tintOf = (b) => {
+        const k = 0.82 + hash(b.i, b.variant + 40) * 0.32;
+        return tint.setRGB(k, k * (0.93 + hash(b.i, 3) * 0.12), k * (0.9 + hash(b.i, 5) * 0.18));
+      };
+      const pick = (b, n) => Math.floor(hash(Math.floor(b.x * 3), Math.floor(b.z * 3)) * n);
+
+      // Large boulders are bedded one by one: each one's foot follows the ground it rests on.
+      const big = placed.filter((b) => !b.small);
+      if (big.length) {
+        const BIG = 6;
+        const shapes = [];
+        for (let v = 0; v < BIG; v++) shapes.push(rockGeometry(THREE, v * 17 + 3, big.length > 150 ? 4 : 7, false));
+        const n = shapes[0].attributes.position.count;
+        const total = n * big.length;
+        const P = new Float32Array(total * 3), N = new Float32Array(total * 3), C = new Float32Array(total * 3);
+        const S1 = new Float32Array(total * 4), S2 = new Float32Array(total * 4), G = new Float32Array(total * 3);
+        const pt = new THREE.Vector3(), nm = new THREE.Vector3(), nm3 = new THREE.Matrix3();
+        big.forEach((b, bi) => {
+          const { x, z, s } = b;
+          const geo = shapes[pick(b, BIG)].attributes;
+          const r = s * 0.7;
+          const g0 = heightAt(x, z);
+          const gx = (heightAt(x + r, z) - heightAt(x - r, z)) / (2 * r);
+          const gz = (heightAt(x, z + r) - heightAt(x, z - r)) / (2 * r);
+          nrm.set(-gx * 0.75, 1, -gz * 0.75).normalize();
+          tilt.setFromUnitVectors(up, nrm);
+          q.setFromEuler(e.set(0, b.yaw, 0)).premultiply(tilt);
+          const sy = s * (0.9 + hash(b.i, b.variant + 70) * 0.2);
+          const sx = s * (0.95 + hash(b.i, b.variant + 71) * 0.12);
+          const scl = new THREE.Vector3(sx, sy, s * 0.9);
+          m4.compose(new THREE.Vector3(x, g0, z), q, scl);
+          // Sink the block until most of its rim is in the ground.
+          const gaps = [];
+          for (let k = 0; k < 12; k++) {
+            const a = (k / 12) * 6.283;
+            pt.set(Math.cos(a) * 0.85, 0, Math.sin(a) * 0.85).applyMatrix4(m4);
+            gaps.push(pt.y - heightAt(pt.x, pt.z));
+          }
+          gaps.sort((u, v) => u - v);
+          const sink = Math.max(0, Math.min(s * 0.4, gaps[8])) + s * 0.06;
+          m4.compose(new THREE.Vector3(x, g0 - sink, z), q, scl);
+          nm3.getNormalMatrix(m4);
+          const [lay, cl] = groundMix(x, z);
+          const seed = hash(b.i, b.variant + 90);
+          tintOf(b);
+          const gl = Math.hypot(gx, 1, gz);
+          for (let i = 0; i < n; i++) {
+            const o = bi * n + i;
+            const ly = geo.position.getY(i);
+            pt.fromBufferAttribute(geo.position, i).applyMatrix4(m4);
+            nm.fromBufferAttribute(geo.normal, i).applyMatrix3(nm3).normalize();
+            const g = heightAt(pt.x, pt.z);
+            // Whatever of the foot is still in the air reaches down to the ground; the crown keeps its shape.
+            const bend = 1 - smooth(-0.4, 0.25, ly);
+            const drop = Math.max(0, Math.min(s * 0.5, pt.y - (g + (ly + 0.1) * sy)));
+            let y = pt.y - drop * bend;
+            if (ly < -0.35) y = Math.min(y, g - s * 0.1);
+            P[o * 3] = pt.x; P[o * 3 + 1] = y; P[o * 3 + 2] = pt.z;
+            N[o * 3] = nm.x; N[o * 3 + 1] = nm.y; N[o * 3 + 2] = nm.z;
+            C[o * 3] = tint.r; C[o * 3 + 1] = tint.g; C[o * 3 + 2] = tint.b;
+            S1[o * 4] = y - g; S1[o * 4 + 1] = s; S1[o * 4 + 2] = geo.cav.getX(i); S1[o * 4 + 3] = 0;
+            S2[o * 4] = lay; S2[o * 4 + 1] = cl; S2[o * 4 + 2] = seed; S2[o * 4 + 3] = 0;
+            G[o * 3] = -gx / gl; G[o * 3 + 1] = 1 / gl; G[o * 3 + 2] = -gz / gl;
+          }
+        });
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(P, 3));
+        geo.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+        geo.setAttribute('tintC', new THREE.BufferAttribute(C, 3));
+        geo.setAttribute('seat', new THREE.BufferAttribute(S1, 4));
+        geo.setAttribute('seat2', new THREE.BufferAttribute(S2, 4));
+        geo.setAttribute('groundN', new THREE.BufferAttribute(G, 3));
+        const rocks = new THREE.Mesh(geo, rockMat);
+        rocks.castShadow = true;
+        rocks.receiveShadow = true;
+        rocks.name = 'boulders';
+        group.add(rocks);
+      }
+
+      const SMALL = 4;
+      for (let v = 0; v < SMALL; v++) {
+        const list = placed.filter((b) => b.small && pick(b, SMALL) === v);
+        if (!list.length) continue;
+        const geo = rockGeometry(THREE, v * 17 + 5, 2, true);
+        const inst = new THREE.InstancedMesh(geo, rockMat, list.length);
+        const seat = new Float32Array(list.length * 4);
+        const seat2 = new Float32Array(list.length * 4);
+        list.forEach((b, i) => {
+          const { x, z, s } = b;
+          const r = s * 0.8;
+          const g0 = heightAt(x, z);
+          const gx = (heightAt(x + r, z) - heightAt(x - r, z)) / (2 * r);
+          const gz = (heightAt(x, z + r) - heightAt(x, z - r)) / (2 * r);
+          // Lean with the slope and bed the stone into it.
+          nrm.set(-gx * 0.8, 1, -gz * 0.8).normalize();
+          tilt.setFromUnitVectors(up, nrm);
+          q.setFromEuler(e.set(0, b.yaw, 0)).premultiply(tilt);
+          m4.compose(new THREE.Vector3(x, g0 - s * 0.08, z), q, new THREE.Vector3(s, s * 0.8, s * 0.9));
+          inst.setMatrixAt(i, m4);
+          stones.push({ inst, i, x, z });
+          inst.setColorAt(i, tintOf(b));
+          const [lay, cl] = groundMix(x, z);
+          // Ground height under the stone, as a plane through its center.
+          seat.set([gx, gz, g0 - gx * x - gz * z, s], i * 4);
+          seat2.set([lay, cl, hash(b.i, b.variant + 90), 1], i * 4);
+        });
+        geo.setAttribute('seat', new THREE.InstancedBufferAttribute(seat, 4));
+        geo.setAttribute('seat2', new THREE.InstancedBufferAttribute(seat2, 4));
         inst.count = list.length;
-        inst.castShadow = !small;
+        inst.castShadow = false;
         inst.receiveShadow = true;
         inst.name = 'boulders';
         group.add(inst);
