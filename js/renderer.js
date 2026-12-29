@@ -670,6 +670,7 @@
 
       // Magazine pips under combat vehicles when Recharge is on
       if (
+        !L && // the 3D command view draws its own gauges
         u.weapon &&
         u.weapon.ammoMax &&
         D.config.features.recharge &&
@@ -729,7 +730,7 @@
         ctx.restore();
       }
 
-      if (u.hp < u.hpMax) {
+      if (!L && u.hp < u.hpMax) {
         D.Renderer.drawHpBar(s.x - half, s.y - half - 6, size, u.hp / u.hpMax);
       }
       if (u._repairing) {

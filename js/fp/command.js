@@ -270,6 +270,7 @@
       const el = (L(30, 42) * Math.PI) / 180, az = (L(235, 160) * Math.PI) / 180;
       lightDir.set(Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az));
       const st = s.storm, smog = S.fx.smog;
+      if (S.fx !== noFx) D.CmdUnits.setMurk(st || 0);
       sunC[0] = L(1, 0.9); sunC[1] = L(0.78, 0.92); sunC[2] = L(0.58, 0.97);
       S.sun.color.setRGB(sunC[0], sunC[1], sunC[2]);
       S.sun.intensity = L(3.3, 1.9) * (1 - st * 0.6) * (1 - smog * 0.1);
@@ -395,7 +396,7 @@
       }
       R.drawBuilding(game, b);
     }
-    for (const u of game.units) if (R.shouldDrawUnit(game, u)) R.drawUnit(game, u);
+    gauges(ctx, me, bare);
     if (game.selection.box) {
       const b = game.selection.box;
       ctx.fillStyle = 'rgba(160,255,170,0.08)';
@@ -406,6 +407,104 @@
       ctx.strokeRect(b.x0 + 0.5, b.y0 + 0.5, b.x1 - b.x0, b.y1 - b.y0);
       ctx.setLineDash([]);
     }
+  }
+
+  // ---------- unit gauges: health, with the magazine beneath ----------
+  const inks = new Map();
+  function ink(r) {
+    const C = D.config.colors, fill = r > 0.6 ? C.hpOk : r > 0.3 ? C.hpMid : C.hpLow;
+    let k = inks.get(fill);
+    if (!k) inks.set(fill, (k = { fill, top: '#' + new THREE.Color(fill).lerp(new THREE.Color(1, 1, 1), 0.2).getHexString() }));
+    return k;
+  }
+  const chosen = new Set();
+  const gS = {}, later = [], GS = { dpr: 1, grow: 1, h: 3, mag: 2, rim: 1 };
+  const snap = (a) => Math.round(a * GS.dpr) / GS.dpr;
+  function gauges(ctx, me, bare) {
+    const R = D.Renderer, mags = !!(D.config.features && D.config.features.recharge);
+    chosen.clear();
+    for (const id of game.selection.ids) chosen.add(id);
+    GS.dpr = ctx.getTransform ? ctx.getTransform().a || 1 : 1;
+    // The tactical window is shown small, so its gauges are drawn heavier.
+    GS.grow = bare ? 1.6 : 1;
+    GS.h = bare ? 5 : rig.zoom > 1.6 ? 4 : 3;
+    GS.mag = bare ? 2.5 : rig.zoom > 1.6 ? 2 : 1.5;
+    GS.rim = bare ? 1.5 : 1;
+    // A handful of chosen units always show their state; a whole army only where it is hurt.
+    const few = chosen.size <= 6;
+    later.length = 0;
+    for (const u of game.units) {
+      const sel = u.selected || chosen.has(u.id), bar = u.hp < u.hpMax || (sel && few);
+      const W = mags && u.weapon && u.weapon.ammoMax > 0 ? u.weapon : null;
+      let ammoA = 0;
+      if (W) {
+        const left = (W.ammo || 0) / W.ammoMax;
+        if (sel && few) ammoA = 1;
+        else if (sel) ammoA = Math.max(0, Math.min(1, (W.ammoMax - W.ammo) * 1.5));
+        // Unchosen: ours once a good part is spent, theirs only when nearly dry.
+        else if (u.owner === me) ammoA = Math.max(0, Math.min(1, (0.75 - left) * 6)) * 0.8;
+        else ammoA = Math.max(0, Math.min(1, (0.3 - left) * 8)) * 0.6;
+      }
+      const odd = u.stuck || u._repairing || (sel && u.order && u.order.type === 'attack-ground');
+      if (!bar && ammoA <= 0 && !odd) continue;
+      if (!unitScreen(u, gS) || gS.x < -64 || gS.y < -64 || gS.x > vw + 64 || gS.y > vh + 64) continue;
+      if (!R.shouldDrawUnit(game, u)) continue;
+      if (odd) R.drawUnit(game, u);
+      if (!bar && ammoA <= 0) continue;
+      const v = S.units.get(u.id);
+      if (sel) { later.push(u, v, ammoA, bar); continue; }
+      gauge(ctx, u, v, bar, ammoA, false);
+    }
+    // Chosen units' gauges sit on top of the rest.
+    for (let i = 0; i < later.length; i += 4) gauge(ctx, later[i], later[i + 1], later[i + 3], later[i + 2], true);
+    later.length = 0;
+    ctx.globalAlpha = 1;
+  }
+  function gauge(ctx, u, v, bar, ammoA, sel) {
+    const p = v.obj.position, s = v.shift, man = v.info.infantry;
+    const x0 = p.x + (s ? s[0] : 0), y0 = p.y + (s ? s[1] : 0), z0 = p.z + (s ? s[2] : 0);
+    const { grow, h, mag, rim } = GS;
+    // Above the far top edge of the unit, whatever way it faces.
+    if (man) proj(x0, y0 + 6.2, z0 - 3.4, gS);
+    else proj(x0, y0 + v.info.height, z0 - v.info.len * 0.3, gS);
+    const span = (man ? 6.5 : Math.max(6, v.info.len * 0.8)) * gS.k;
+    const w = Math.round(Math.max(16 * grow, Math.min(40 * grow, span * (grow > 1 ? 1.3 : 1))) / 2) * 2;
+    const total = (bar ? h : 0) + (ammoA > 0 ? mag + (bar ? rim : 0) : 0);
+    const x = snap(gS.x - w / 2), y = snap(gS.y - total - grow);
+    let row = y;
+    if (bar) {
+      const r = Math.max(0, Math.min(1, u.hp / u.hpMax)), k = ink(r), f = Math.max(rim * 2, snap(w * r));
+      ctx.globalAlpha = sel || r < 0.5 ? 1 : 0.92;
+      ctx.fillStyle = 'rgba(12,10,8,0.78)';
+      ctx.fillRect(x - rim, y - rim, w + rim * 2, h + rim * 2);
+      ctx.fillStyle = k.fill;
+      ctx.fillRect(x, y, f, h);
+      ctx.fillStyle = k.top;
+      ctx.fillRect(x, y, f, rim);
+      if (w >= 24) {
+        ctx.fillStyle = 'rgba(12,10,8,0.4)';
+        for (let i = 1; i < 4; i++) ctx.fillRect(snap(x + (w * i) / 4), y, rim, h);
+      }
+      row = y + h + rim;
+    }
+    if (ammoA > 0) {
+      const W = u.weapon, n = Math.max(1, Math.min(8, W.ammoMax | 0)), am = Math.max(0, W.ammo || 0);
+      ctx.globalAlpha = ammoA;
+      ctx.fillStyle = bar ? 'rgba(12,10,8,0.7)' : 'rgba(12,10,8,0.5)';
+      ctx.fillRect(x - rim, row - (bar ? 0 : rim), w + rim * 2, mag + (bar ? rim : rim * 2));
+      ctx.fillStyle = '#dcc08a';
+      const step = (w + rim) / n, full = Math.min(n, Math.floor(am));
+      for (let i = 0; i < full; i++) {
+        const a = snap(x + i * step), b = i === n - 1 ? x + w : snap(x + (i + 1) * step) - rim;
+        ctx.fillRect(a, row, b - a, mag);
+      }
+      if (full < n && am > full) {
+        const a = snap(x + full * step), b = full === n - 1 ? x + w : snap(x + (full + 1) * step) - rim;
+        ctx.globalAlpha = ammoA * 0.45;
+        ctx.fillRect(a, row, (b - a) * (am - full), mag);
+      }
+    }
+    ctx.globalAlpha = 1;
   }
 
   const tmpS = {};

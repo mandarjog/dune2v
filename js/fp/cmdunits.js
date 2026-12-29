@@ -127,7 +127,7 @@
     K.shade = [(bb.max.x - bb.min.x) * 1.45 + 1.6, (bb.max.z - bb.min.z) * 1.2 + 1.8, (bb.min.z + bb.max.z) / 2];
     delete K.info.scheme;
     const mat = (band) => {
-      const m = D.FPArmor.material(Object.assign({}, scheme, { side: { col, band } }));
+      const m = clearThrough(D.FPArmor.material(Object.assign({}, scheme, { side: { col, band } })), 'sideCol * (0.3 + 0.7 * mark)');
       paints.push({ v: m.userData.sideBand, w: band[1], k: band[3] });
       paint(paints[paints.length - 1]);
       return m;
@@ -153,6 +153,26 @@
     kinds.set(key, K);
     return K;
   }
+  // In a sandstorm, live units seen from the command camera keep more of their form and side color.
+  const murk = { value: 0 };
+  let murkK = 0;
+  function clearThrough(m, tint) {
+    const prev = m.onBeforeCompile, key = m.customProgramCacheKey;
+    m.onBeforeCompile = (sh, r) => {
+      prev.call(m, sh, r);
+      sh.uniforms.uMurk = murk;
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform float uMurk;')
+        .replace('#include <fog_fragment>', `if (uMurk > 0.0) {
+          float grey = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, max(mix(vec3(grey), gl_FragColor.rgb, 1.3), 0.0) * 0.88 + ${tint} * 0.1, uMurk);
+        }
+        ` + THREE.ShaderChunk.fog_fragment.replace(/(float fogFactor = 1\.0 - exp\([^;]*;)/, '$1 fogFactor *= 1.0 - 0.5 * uMurk;'));
+    };
+    m.customProgramCacheKey = () => key.call(m) + '-murk';
+    return m;
+  }
+
   // While seen from the ornithopter, armies keep near their true size and quieter paint.
   let air = null; // the camera position during flight
   const paints = [];
@@ -214,15 +234,16 @@
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide });
     mat.onBeforeCompile = (sh) => {
       sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute float team; attribute vec4 look; varying float vOpen;')
+        .replace('#include <common>', '#include <common>\nattribute float team; attribute vec4 look; varying float vOpen; varying vec3 vTeam;')
         .replace('#include <color_vertex>', `#include <color_vertex>
           // look: rgb is this man's own shade of cloth, a how much earth is on his legs.
           vec3 cloth = color.rgb * look.rgb;
           cloth = mix(cloth, vec3(0.2, 0.15, 0.1), look.a * (1.0 - smoothstep(0.0, 0.7, position.y)) * 0.5);
           vOpen = mix(0.55, 1.0, smoothstep(0.0, 1.5, position.y));
-          vColor.rgb = mix(cloth, instanceColor.rgb * (0.55 + color.g * 3.2), team);`);
+          vColor.rgb = mix(cloth, instanceColor.rgb * (0.55 + color.g * 3.2), team);
+          vTeam = instanceColor.rgb * (0.15 + team);`);
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying float vOpen;')
+        .replace('#include <common>', '#include <common>\nvarying float vOpen; varying vec3 vTeam;')
         .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * 0.05;')
         .replace('#include <aomap_fragment>', `#include <aomap_fragment>
           reflectedLight.indirectDiffuse *= vOpen * 1.25;
@@ -231,6 +252,7 @@
           reflectedLight.directSpecular *= 0.4;`);
     };
     mat.customProgramCacheKey = () => 'cmd-soldier';
+    clearThrough(mat, 'vTeam');
 
     const clips = { carry: ['carry', 1, 0.2], ready: ['rifle-idle', 1, 0.5], ease: ['carry', 1, 0.8], run: ['rifle-run', 10], fire: ['rifle-fire', 3], die: ['death-d', 6] };
     const C = { dur: {}, sets: {} };
@@ -380,6 +402,7 @@
         .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= 0.8 + vF * 0.25;');
     };
     fm.customProgramCacheKey = () => 'cmd-flag';
+    clearThrough(fm, 'diffuseColor.rgb');
     const flag = batch(g, fm, false, true);
     return { blob, foot, flag, U };
   }
@@ -416,8 +439,14 @@
       if (eye) D.CmdUnits.setAir(null);
       try { return fn(); } finally { if (eye) D.CmdUnits.setAir(eye); }
     },
+    /** How thick the dust is over the command view, 0 to 1. */
+    setMurk(k) {
+      murkK = k;
+      murk.value = air ? 0 : k;
+    },
     setAir(eye) {
       air = eye || null;
+      murk.value = air ? 0 : murkK;
       paints.forEach(paint);
       drawn.blob.mesh.material.opacity = air ? 0.75 : 0.9;
       drawn.foot.mesh.material.opacity = air ? 0.65 : 0.8;
@@ -481,7 +510,8 @@
       const C = v.obj.crowd;
       C.anim = mps > 0.5 ? 'run' : aiming ? 'fire' : 'carry';
       const rate = C.anim === 'run' ? Math.max(0.8, Math.min(1.8, mps / (4.5 * (air ? AIR_MAN * 1.3 : MAN) * 0.6))) : 1;
-      for (const m of C.men) m.t += dt * rate;
+      // The first frame after the loop restarts can run slightly backwards; a negative clock has no pose.
+      for (const m of C.men) m.t += Math.max(0, dt) * rate;
     },
 
     wreck(v) {
