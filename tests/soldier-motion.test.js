@@ -34,7 +34,7 @@ describe('soldier stride', () => {
   });
 });
 
-describe('soldier turning', () => {
+describe('soldier turning and combat reactions', () => {
   let THREE;
   before(async () => {
     THREE = await import(pathToFileURL(path.join(__dirname, '..', 'js', 'vendor', 'three.module.min.js')).href);
@@ -67,7 +67,7 @@ describe('soldier turning', () => {
     const u = { x: 5, y: 5, hp: 10, owner: 'player', order: { type: 'move' } }, game = { units: [u] };
     const step = (speed = 0) => D.FPIdle.update(ss, 1 / 60, speed, false, u, game, root, { heightAt: () => 0 }, 10);
     const at = (s) => s.holder.getWorldPosition(new THREE.Vector3());
-    return { root, ss, step, at };
+    return { root, ss, step, at, u, game };
   }
 
   it('turns each man where he stands', () => {
@@ -91,5 +91,59 @@ describe('soldier turning', () => {
     step(7);
     for (let i = 0; i < 60; i++) { root.rotation.y = Math.max(-1.5, -(i + 1) * 0.13); root.position.x += 0.1; step(7); }
     for (const s of ss) assert.ok(Math.abs(s.holder.rotation.y) < 0.01);
+  });
+
+  const joint = (s, n) => s.model.worldToLocal(s.model.getObjectByName(n).getWorldPosition(new THREE.Vector3()));
+  // Follow the head through a reaction; returns its path from where it began.
+  function follow(ss, step, n = 150) {
+    const s = ss[0], h0 = joint(s, 'Head'), f0 = joint(s, 'LeftFoot');
+    let last = h0, peak = h0.clone(), jump = 0, slip = 0, low = 0;
+    for (let i = 0; i < n; i++) {
+      step();
+      const h = joint(s, 'Head');
+      jump = Math.max(jump, h.distanceTo(last));
+      slip = Math.max(slip, joint(s, 'LeftFoot').distanceTo(f0));
+      low = Math.max(low, h0.y - h.y);
+      if (h.distanceTo(h0) > peak.distanceTo(h0)) peak = h;
+      last = h;
+    }
+    return { moved: peak.clone().sub(h0), jump, slip, low, end: last.distanceTo(h0) };
+  }
+  const smooth = (r) => {
+    assert.ok(r.jump < 0.05, 'no snapping: ' + r.jump);
+    assert.ok(r.slip < 0.01, 'feet stay planted: ' + r.slip);
+    assert.ok(r.end < 0.005, 'settles back: ' + r.end);
+  };
+
+  it('recoils when a shot is fired', () => {
+    const { ss, step, u } = squad();
+    u.weapon = { cooldownLeft: 0 };
+    step();
+    u.weapon.cooldownLeft = 2.4;
+    const r = follow(ss, step);
+    assert.ok(r.moved.z < -0.02, 'rocks back');
+    smooth(r);
+  });
+
+  it('is knocked along the line of the shot that hit him', () => {
+    const { ss, step, u, game } = squad();
+    step();
+    // The man faces world -z; a round travelling toward world -x pushes him to his left (+x in asset space).
+    game.fx = [{ type: 'tracer', wk: 'bullet', x0: 8, y0: 5, x1: 5, y1: 5 }];
+    u.hp -= 4;
+    const r = follow(ss, step);
+    assert.ok(r.moved.x > 0.05, 'leans away from the shooter: ' + r.moved.x);
+    smooth(r);
+  });
+
+  it('ducks from a nearby blast and ignores a distant one', () => {
+    const { ss, step, game } = squad();
+    step();
+    game.fx = [{ type: 'explode', impact: true, wk: 'shell', x: 9, y: 5 }];
+    assert.ok(follow(ss, step, 30).moved.length() < 1e-9);
+    game.fx = [{ type: 'explode', impact: true, wk: 'shell', x: 5, y: 4.4 }];
+    const r = follow(ss, step, 200);
+    assert.ok(r.low > 0.15, 'ducks');
+    smooth(r);
   });
 });

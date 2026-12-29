@@ -824,6 +824,328 @@
     }
   }
 
+  // ---------- recoil, hits and blasts ----------
+
+  // Each channel is a critically damped spring knocked off rest by an impulse,
+  // seen through a second spring so that motion starts from rest. OMEGA sets
+  // the pace: the peak comes about 2.15/w seconds after the knock.
+  const KICK = 0, ROCK = 1, JOLTX = 2, JOLTZ = 3, TWIST = 4, HUNCH = 5, DUCK = 6, SHY = 7;
+  const OMEGA = [34, 17, 15, 15, 13, 8, 7, 7];
+  const LIMIT = [1.8, 1.8, 0.32, 0.32, 0.4, 1.3, 1.15, 1.2];
+  const NR = OMEGA.length;
+  const BLAST_R = 16; // metres
+
+  function knock(r, i, amp) {
+    // Soft cap, so that a burst of fire does not fold a man in half.
+    const w = OMEGA[i], g = w * Math.E * 1.25;
+    const now = Math.max(Math.abs(r.x[i]), Math.abs(r.p[i]) * 1.25 + Math.abs(r.v[i]) / g);
+    const room = clamp(1 - now / LIMIT[i], 0.1, 1);
+    r.v[i] += amp * room * g;
+    r.on = true;
+  }
+
+  function settleSprings(r, dt) {
+    let live = false;
+    // Short substeps keep the follower true when distant men update slowly.
+    const n = Math.max(1, Math.ceil(dt / 0.02)), h = dt / n;
+    for (let i = 0; i < NR; i++) {
+      let p = r.p[i], v = r.v[i], x = r.x[i], u = r.u[i];
+      if (p === 0 && v === 0 && x === 0 && u === 0) continue;
+      const w = OMEGA[i], w2 = w * 2, e = Math.exp(-w * h), e2 = e * e;
+      for (let k = 0; k < n; k++) {
+        let c = (v + w * p) * h;
+        p = (p + c) * e; v = (v - w * c) * e;
+        const o = x - p;
+        c = (u + w2 * o) * h;
+        x = p + (o + c) * e2; u = (u - w2 * c) * e2;
+      }
+      if (Math.abs(p) < 0.0015 && Math.abs(v) < 0.0015 * w && Math.abs(x) < 0.0015) p = v = x = u = 0;
+      else live = true;
+      r.p[i] = p; r.v[i] = v; r.x[i] = x; r.u[i] = u;
+    }
+    r.on = live;
+  }
+
+  function reactor(m) {
+    const A = () => new Float64Array(NR);
+    return m.react || (m.react = { p: A(), v: A(), x: A(), u: A(), on: false, wait: [], stand: m.ss[0].squadIdle.moving ? 0 : 1 });
+  }
+  function calm(m) {
+    const r = m.react;
+    if (r) { r.p.fill(0); r.v.fill(0); r.x.fill(0); r.u.fill(0); r.on = false; r.wait.length = 0; }
+  }
+
+  /** World direction into the asset space of man m. */
+  function toAsset(m, root, X, Z, out) {
+    const a = root.rotation.y + m.yaw, c = Math.cos(a), s = Math.sin(a);
+    out.x = -(X * c - Z * s); out.z = -(X * s + Z * c);
+    return out;
+  }
+
+  function recoil(m, k) {
+    const r = reactor(m), amp = k * (m.s.heavy ? 1.6 : 1) * rr(0.85, 1.15);
+    knock(r, KICK, amp);
+    knock(r, ROCK, amp);
+  }
+
+  /** Struck by a round travelling along (dx, dz) in asset space. */
+  function struck(m, dx, dz, k) {
+    const r = reactor(m), side = rnd() < 0.5 ? -1 : 1;
+    // The blow throws the shoulders along its line and wrenches them round;
+    // then he folds over the wound and gives at the knees.
+    knock(r, JOLTX, dx * 0.22 * k + side * 0.04 * k);
+    knock(r, JOLTZ, dz * 0.24 * k);
+    knock(r, TWIST, side * 0.26 * k);
+    knock(r, HUNCH, 0.9 * k);
+  }
+
+  /** A shell bursts; (dx, dz) points away from it in asset space. */
+  function cower(m, dx, dz, k) {
+    const r = reactor(m);
+    knock(r, DUCK, k);
+    knock(r, JOLTX, dx * 0.12 * k);
+    knock(r, JOLTZ, dz * 0.12 * k);
+    // Turn the face away from the burst.
+    knock(r, SHY, (Math.abs(dx) > 0.2 ? Math.sign(dx) : rnd() < 0.5 ? -1 : 1) * k);
+  }
+
+  function later(m, t, fn) {
+    if (t <= 0) fn(); else reactor(m).wait.push({ t, fn });
+  }
+
+  const battle = { seen: new WeakSet(), log: [], seq: 0, n: -1, tail: null, by: null, game: null, d: { x: 0, z: 0 } };
+
+  /** Gather fresh shots and bursts once, however many squads ask. */
+  function listen(game, q) {
+    const F = game.fx;
+    if (battle.game !== game) { battle.game = game; battle.log.length = 0; battle.n = -1; }
+    if (!F) return;
+    const tail = F[F.length - 1];
+    if (F.length === battle.n && tail === battle.tail && battle.by !== q) return;
+    battle.n = F.length; battle.tail = tail; battle.by = q;
+    const now = performance.now(), L = battle.log;
+    while (L.length && (now - L[0].at > 600 || L.length > 64)) L.shift();
+    for (let i = 0; i < F.length; i++) {
+      const f = F[i];
+      if (battle.seen.has(f)) continue;
+      battle.seen.add(f);
+      if (f.type === 'tracer') {
+        const dx = f.x1 - f.x0, dz = f.y1 - f.y0, l = Math.hypot(dx, dz) || 1;
+        L.push({ seq: ++battle.seq, at: now, x: f.x1 * 10, z: f.y1 * 10, dx: dx / l, dz: dz / l, blast: f.wk === 'rocket' ? 0.5 : 0 });
+      } else if (f.type === 'explode') {
+        if ((f.impact && f.wk !== 'shell') || f.kill === 'infantry' || f.color === '#c2a05a') continue;
+        const p = f.kill === 'building' ? 1.8 : f.kill === 'vehicle' ? 1.4 : f.heavy ? 1.3 : 1;
+        L.push({ seq: ++battle.seq, at: now, x: f.x * 10, z: f.y * 10, dx: 0, dz: 0, blast: p });
+      }
+    }
+  }
+
+  function feel(ss, q, u, game, root, hurt, dt) {
+    q.clock = (q.clock || 0) + dt;
+    listen(game, q);
+    const cd = (u.weapon && u.weapon.cooldownLeft) || 0;
+    const fresh = q.cd === undefined;
+    const fired = !fresh && cd > q.cd + 0.05;
+    q.cd = cd;
+    if (fresh) { q.seq = battle.seq; q.hits = 0; q.shotAt = -1e9; }
+    if (fired) q.shotAt = q.clock;
+    const X = root.position.x, Z = root.position.z, L = battle.log, d = battle.d;
+
+    if (fired) {
+      ss.forEach((s, i) => {
+        if (!s.holder.visible) return;
+        // The flash is at the first man's muzzle; his mate looses a round just after.
+        later(s.idle, i ? rr(0.3, 0.7) : 0, () => recoil(s.idle, i ? 0.8 : 1));
+      });
+    }
+
+    if (hurt > 0) {
+      let dx = 0, dz = 0, burst = false;
+      for (let i = L.length - 1; i >= 0; i--) {
+        const e = L[i];
+        if (Math.abs(e.x - X) > 12 || Math.abs(e.z - Z) > 12) continue;
+        if (e.dx || e.dz) { dx = e.dx; dz = e.dz; break; }
+        burst = true;
+        const ox = X - e.x, oz = Z - e.z, l = Math.hypot(ox, oz);
+        if (l > 1.5) { dx = ox / l; dz = oz / l; }
+        break;
+      }
+      if (!dx && !dz) {
+        // No line of fire known: take it from the front.
+        const a = root.rotation.y; dx = Math.sin(a); dz = Math.cos(a);
+      }
+      const who = ss.length > 1 && ss[1].holder.visible ? q.hits++ % ss.length : 0;
+      const k = clamp(0.75 + hurt / 20, 0.85, 1.25) * (burst ? 1.1 : 1);
+      ss.forEach((s, i) => {
+        if (!s.holder.visible) return;
+        toAsset(s.idle, root, dx, dz, d);
+        const ax = d.x, az = d.z;
+        if (i === who) struck(s.idle, ax, az, k);
+        else later(s.idle, rr(0.08, 0.16), () => cower(s.idle, ax, az, 0.35));
+      });
+    }
+
+    if (q.seq !== battle.seq) {
+      for (let i = 0; i < L.length; i++) {
+        const e = L[i];
+        if (e.seq <= q.seq || !e.blast) continue;
+        const R = BLAST_R * e.blast, ox = X - e.x, oz = Z - e.z;
+        if (Math.abs(ox) > R || Math.abs(oz) > R) continue;
+        const c = Math.cos(root.rotation.y), sn = Math.sin(root.rotation.y);
+        for (const s of ss) {
+          if (!s.holder.visible) continue;
+          const m = s.idle;
+          let ax = X + m.x * c + m.z * sn - e.x, az = Z - m.x * sn + m.z * c - e.z;
+          const l = Math.hypot(ax, az);
+          if (l > R) continue;
+          if (l < 0.3) { ax = sn; az = c; } else { ax /= l; az /= l; }
+          toAsset(m, root, ax, az, d);
+          const k = clamp(1.25 * (1 - l / R) + 0.15, 0.25, 1) * rr(0.85, 1.1), bx = d.x, bz = d.z;
+          later(m, 0.03 + l / 120 + rr(0, 0.08), () => cower(m, bx, bz, k));
+        }
+      }
+      q.seq = battle.seq;
+    }
+  }
+
+  function keepPose(m) {
+    if (m.posed) return;
+    for (let i = 0; i < NB; i++) m.saved[i].copy(m.bones[i].quaternion);
+    m.savedHip.copy(m.bones[0].position);
+    m.posed = true;
+  }
+
+  /** Re-bend a limb to reach `target`, keeping the twist and bend plane it had. */
+  function rebend(i, target, endQ) {
+    const { P, Q } = K, S = P[i], E = P[i + 1], H = P[i + 2];
+    const a = K.a.subVectors(E, S), b = K.b.subVectors(H, E);
+    const l1 = a.length(), l2 = b.length(), was = S.distanceTo(H);
+    const d = K.d.subVectors(target, S);
+    const len = clamp(d.length(), 0.1, Math.max(was, (l1 + l2) * 0.995));
+    d.normalize();
+    const along = (l1 * l1 - l2 * l2 + len * len) / (2 * len);
+    const h = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+    const side = K.k.copy(a).addScaledVector(d, -a.dot(d));
+    if (side.lengthSq() < 1e-8) side.set(0, i >= LEG[0] ? 0 : -1, i >= LEG[0] ? 1 : 0).addScaledVector(d, i >= LEG[0] ? -d.z : d.y);
+    side.normalize();
+    const E2 = K.c.copy(S).addScaledVector(d, along).addScaledVector(side, h);
+    const H2 = K.h.copy(S).addScaledVector(d, len);
+    const qa = K.q.setFromUnitVectors(a.normalize(), K.n.subVectors(E2, S).normalize());
+    b.applyQuaternion(qa).normalize();
+    const qb = K.q2.setFromUnitVectors(b, K.n.subVectors(H2, E2).normalize());
+    Q[i].premultiply(qa);
+    Q[i + 1].premultiply(qa).premultiply(qb);
+    Q[i + 2].copy(endQ);
+  }
+
+  /** Rotation that tips the upright toward (x, z) by their length in radians, then turns. */
+  function tip(out, x, z, yaw) {
+    const ang = Math.hypot(x, z);
+    if (ang > 1e-6) out.setFromAxisAngle(K.n.set(z / ang, 0, -x / ang), ang); else out.identity();
+    if (yaw) out.premultiply(K.q.setFromAxisAngle(K.n.set(0, 1, 0), yaw));
+    return out;
+  }
+
+  function react(m, dt, q) {
+    const r = m.react;
+    if (!r) return;
+    for (let i = r.wait.length - 1; i >= 0; i--) {
+      const w = r.wait[i];
+      if ((w.t -= dt) <= 0) { r.wait.splice(i, 1); w.fn(); }
+    }
+    r.stand = toward(r.stand, q.moving ? 0 : 1, dt * 4);
+    if (!r.on) return;
+    settleSprings(r, dt);
+    if (!r.on) return;
+    keepPose(m);
+    if (!K.foot) { K.foot = [new T.Vector3(), new T.Vector3()]; K.footQ = [new T.Quaternion(), new T.Quaternion()]; K.rq = [0, 1, 2, 3].map(() => new T.Quaternion()); K.rv = [0, 1, 2, 3, 4, 5].map(() => new T.Vector3()); }
+    const { P, Q } = K, B = m.bones, x = r.x;
+    const [R1, R2, R3, R4] = K.rq, [piv, dir, upv, shift, t0, t1] = K.rv;
+
+    // The pose as it stands, in asset space.
+    P[0].copy(B[0].position); Q[0].copy(B[0].quaternion);
+    for (let i = 1; i < NB; i++) { place(i); Q[i].multiplyQuaternions(Q[PARENT[i]], B[i].quaternion); }
+    for (let f = 0; f < 2; f++) { K.foot[f].copy(P[LEG[f] + 2]); K.footQ[f].copy(Q[LEG[f] + 2]); }
+
+    // A man sitting or running gives less.
+    const g = 1 - 0.6 * ease(m.low) * ease(m.w);
+    const st = ease(r.stand) * g * (1 - ease(m.low));
+    const kick = x[KICK], rock = x[ROCK], hunch = x[HUNCH] * g, duck = x[DUCK] * g, shy = x[SHY] * g;
+    const jx = x[JOLTX] * g, jz = x[JOLTZ] * g, tw = x[TWIST] * g;
+    const upper = lerp(0.6, 1, r.stand);
+
+    // Weight shifts over planted feet.
+    const mvx = jx * 0.22 * st, mvz = (jz * 0.22 - rock * 0.025 - hunch * 0.03) * st;
+    const drop = (hunch * 0.09 + duck * 0.26 + rock * 0.012 + Math.hypot(jx, jz) * 0.08) * st;
+    P[0].x += mvx; P[0].y -= drop; P[0].z += mvz;
+
+    const lx = jx * upper, lz = (jz - rock * 0.08 + hunch * 0.3 + duck * 0.38) * upper;
+    const yaw = (tw - rock * 0.13 + shy * 0.18) * upper;
+    tip(R1, lx * 0.45, lz * 0.45, yaw * 0.4);
+    tip(R2, lx * 0.55, lz * 0.55, yaw * 0.6);
+    place(SPINE); Q[SPINE].premultiply(R1);
+    place(CHEST); Q[CHEST].premultiply(R1).premultiply(R2);
+    tip(R3, 0, -kick * 0.1 + hunch * 0.22 + duck * 0.3 - jz * 0.5, shy * 0.6 - tw * 0.4);
+    place(NECK); Q[NECK].premultiply(R1).premultiply(R2).premultiply(K.q.identity().slerp(R3, 0.5));
+    place(HEAD); Q[HEAD].premultiply(R1).premultiply(R2).premultiply(R3);
+
+    // Arms ride with the chest; the rifle then moves as one piece in both hands.
+    for (let i = ARM[0]; i < LEG[0]; i++) { place(i); Q[i].premultiply(R1).premultiply(R2); }
+    const ri = ARM[1] + 2, li = ARM[0] + 2;
+    R4.multiplyQuaternions(Q[ri], m.s.rifle.quaternion);
+    dir.set(0, 0, 1).applyQuaternion(R4); upv.set(0, 1, 0).applyQuaternion(R4);
+    piv.copy(m.s.rifle.position).applyQuaternion(Q[ri]).add(P[ri]);
+    // How firmly the left hand holds the fore-end.
+    const along = t0.subVectors(P[li], piv).dot(dir);
+    const off = t0.addScaledVector(dir, -along).length();
+    const held = ease((0.24 - off) / 0.1);
+    piv.addScaledVector(dir, -0.28);
+    // Muzzle climbs about the butt; a folded body keeps some of its aim.
+    const climb = (kick * 0.13 + hunch * 0.22 + duck * 0.2 - rock * 0.03) * held;
+    const slew = (tw * 0.4 + kick * 0.02) * held;
+    K.n.crossVectors(dir, upv).normalize();
+    R3.setFromAxisAngle(K.n, climb).premultiply(K.q.setFromAxisAngle(K.b.set(0, 1, 0), slew));
+    shift.copy(dir).multiplyScalar(-kick * 0.065 * held);
+    shift.y -= (hunch * 0.05 + duck * 0.04) * held;
+    t1.subVectors(P[ri], piv).applyQuaternion(R3).add(piv).add(shift);
+    t0.subVectors(P[li], piv).applyQuaternion(R3).add(piv).add(shift);
+    if (held > 0) {
+      rebend(ARM[1], t1, R4.copy(Q[ri]).premultiply(R3));
+      rebend(ARM[0], t0, R4.copy(Q[li]).premultiply(R3));
+    }
+
+    const legs = drop > 1e-5 || mvx || mvz;
+    if (legs) for (let f = 0; f < 2; f++) {
+      const i = LEG[f];
+      place(i); place(i + 1); place(i + 2);
+      rebend(i, K.foot[f], K.footQ[f]);
+    }
+
+    B[0].position.copy(P[0]);
+    for (let i = 1; i < (legs ? NB : LEG[0]); i++) B[i].quaternion.copy(Q[PARENT[i]]).invert().multiply(Q[i]);
+  }
+
+  /** Let a reaction still showing ease out over the start of a fall. */
+  function easeOut(m) {
+    const s = m.s;
+    if (!m.react || !m.react.on || !m.posed || !s.mixer || m.w > 0) return;
+    const off = m.bones.map((b, i) => b.quaternion.clone().multiply(m.saved[i].clone().invert()));
+    const hip = m.bones[0].position.clone().sub(m.savedHip);
+    const step = s.mixer.update;
+    let t = 0;
+    s.mixer.update = function (dt) {
+      restore(m);
+      const out = step.call(this, dt);
+      t += dt / 0.35;
+      if (t >= 1) { delete s.mixer.update; return out; }
+      const k = 1 - ease(t);
+      keepPose(m);
+      for (let i = 1; i < NB; i++) m.bones[i].quaternion.premultiply(K.q.identity().slerp(off[i], k));
+      m.bones[0].position.addScaledVector(hip, k);
+      return out;
+    };
+  }
+
   // ---------- the world around ----------
 
   const world = { fights: [], by: null, left: 0 };
@@ -880,7 +1202,7 @@
       if (dist > FAR + (lead.squadIdle && lead.squadIdle.on ? 6 : 0)) {
         if (lead.squadIdle && lead.squadIdle.on) {
           lead.squadIdle.on = false;
-          for (const s of ss) { restore(s.idle); home(s.idle); s.idle.down = false; s.idle.calm = 0; }
+          for (const s of ss) { restore(s.idle); calm(s.idle); home(s.idle); s.idle.down = false; s.idle.calm = 0; }
         }
         for (const s of ss) D.FPSoldiers.update(s, dt, speed, aiming);
         return;
@@ -891,7 +1213,7 @@
         q = lead.squadIdle = { on: true, busy: false, alert: 0, tx: 0, tz: -10, scan: 0, hp: u.hp, order: u.order, since: 0, still: 0, yaw: root.rotation.y, px: root.position.x, pz: root.position.z, mx: 0, mz: 0, seen: 0 };
         ss.forEach((s, i) => make(s, i, ss));
       }
-      if (!q.on) { q.yaw = root.rotation.y; q.px = root.position.x; q.pz = root.position.z; }
+      if (!q.on) { q.cd = undefined; q.yaw = root.rotation.y; q.px = root.position.x; q.pz = root.position.z; }
       q.on = true;
       dt = Math.min(dt, 0.25);
       const swing = wrap(root.rotation.y - q.yaw);
@@ -902,6 +1224,7 @@
       survey(game, q, dt);
       if ((q.scan -= dt) <= 0) { q.scan = rr(0.4, 0.6); danger(q, u, game, root); }
       if (u.hp < q.hp - 0.01 || aiming) q.alert = 8;
+      feel(ss, q, u, game, root, u.hp < q.hp - 0.01 ? q.hp - u.hp : 0, dt);
       q.hp = u.hp;
 
       const moving = (q.moving = speed > 0.2);
@@ -924,16 +1247,20 @@
         const m = s.idle;
         if (!s.holder.visible) {
           if (m.w > 0 || m.posed) { restore(m); home(m); m.down = false; }
+          calm(m);
           continue;
         }
         restore(m);
         stepMan(m, dt, q, near);
         const was = s.cur;
+        // The man whose muzzle flashes keeps his rifle up while he is firing.
+        if (s === lead && aiming && q.clock - q.shotAt < 5 && s.cur !== 'rifle-reload' && (s.still + dt * m.rate) % 9 > 6.2) s.still = 0;
         D.FPSoldiers.update(s, moving ? dt : dt * m.rate, speed, aiming);
         // Mates setting off together do not march in step.
         if (s.cur !== was) { const a = s.actions[s.cur]; a.time = rnd() * a.getClip().duration; }
         if (m.w > 0) apply(m);
         leadTurn(m, dt, q);
+        react(m, dt, q);
       }
       // Shots leave from where the first man stands.
       if (q.muzzle === undefined) {
@@ -948,7 +1275,7 @@
     release(s) {
       const m = s.idle;
       if (!m) return;
-      restore(m); unmount(m);
+      easeOut(m); restore(m); unmount(m); calm(m);
       m.w = 0; m.low = 0;
     },
 
