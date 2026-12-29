@@ -316,8 +316,12 @@
     }`;
 
   const GROUND_LIFT = 'if (uPits > 0.5) transformed.y += churnAll(position.xz);';
+  const STONE_LIFT = `if (uPits > 0.5 && (st.w < 0.5 || st.w > 1.5)) {
+      float ch = churnAll(position.xz);
+      transformed.y += ch - smoothstep(0.1, 1.2, abs(ch)) * 2.2;
+    }`;
 
-  function patch(mat, key, U, vertHead, vertBody, fragHead, fragBody, lift) {
+  function patch(mat, key, U, vertHead, vertBody, fragHead, fragBody, lift, tail) {
     mat.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, U);
       sh.vertexShader = sh.vertexShader
@@ -331,8 +335,9 @@
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gR;')
         .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(normalize(gN), 0.0)).xyz);')
         .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += gE;')
+        .replace('#include <fog_fragment>', tail || '#include <fog_fragment>')
         .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directDiffuse *= mix(0.25, 1.0, gSh); reflectedLight.directSpecular *= gSh;')
-        .replace('#include <opaque_fragment>', GLSL_TAIL);
+        .replace('#include <opaque_fragment>', tail ? '#include <opaque_fragment>' : GLSL_TAIL);
     };
     mat.customProgramCacheKey = () => key;
     return mat;
@@ -1215,10 +1220,7 @@
     };
     for (const k of 'ABCDEF') U['uP' + k] = { value: Array.from({ length: PITS }, () => new THREE.Vector4()) };
     const ground = patch(new THREE.MeshStandardMaterial({ roughness: 1 }), 'cmd-ground', U, '', '', TERRAIN_HEAD, TERRAIN_BODY, GROUND_LIFT);
-    const STONE_LIFT = `if (uPits > 0.5 && (st.w < 0.5 || st.w > 1.5)) {
-      float ch = churnAll(position.xz);
-      transformed.y += ch - smoothstep(0.1, 1.2, abs(ch)) * 2.2;
-    }`;
+
     const stone = patch(new THREE.MeshStandardMaterial({ roughness: 1 }), 'cmd-stone', U, 'attribute vec4 st; varying vec4 vSt;', 'vSt = st;', STONE_HEAD, STONE_BODY, STONE_LIFT);
     const sunk = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
     sunk.onBeforeCompile = (sh) => {
@@ -1374,8 +1376,16 @@
       ground.dispose(); stone.dispose(); sunk.dispose(); far.material.dispose();
       for (const k of ['tMap', 'tF', 'tG', 'tRel']) U[k].value.dispose();
     }
-    return { group, heightAt, rideAt, roomAt, setPits, churnAt, surfaceAt, refreshSpice, clearStones, setFog, dispose, U, stats: { ms: performance.now() - t0, props: props.length } };
+    // The pieces another view needs to dress this same ground in materials of its own.
+    const kit = { stone, far, pad: PAD * TILE, mesh: vs, cliffDist: (x, z) => cd(cliffD, x, z) };
+    return { kit, group, heightAt, rideAt, roomAt, setPits, churnAt, surfaceAt, refreshSpice, clearStones, setFog, dispose, U, stats: { ms: performance.now() - t0, props: props.length } };
   }
 
-  D.CmdTerrain = { SHELF, PITS, preload, build, noise: fbm };
+  D.CmdTerrain = {
+    SHELF, PITS, preload, build, noise: fbm,
+    shader: { patch, groundHead: TERRAIN_HEAD, groundBody: TERRAIN_BODY, groundLift: GROUND_LIFT,
+      stoneHead: STONE_HEAD, stoneBody: STONE_BODY, churnHead: CHURN_VHEAD,
+      stoneLift: STONE_LIFT },
+    util: { chunk, gn, fbm, blur, rng, WX, WZ },
+  };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -42,6 +42,7 @@
       sideCol: c(scheme.side ? scheme.side.col : 0),
       sideBand: { value: new THREE.Vector4(...(scheme.side ? scheme.side.band : [0, 0, 0, 0])) },
     };
+    if (scheme.side) m.userData.sideBand = U.sideBand.value;
     m.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, U);
       sh.vertexShader = sh.vertexShader

@@ -13,7 +13,7 @@
   const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
   const windV = { x: 0, z: 0 };
   // Gains applied while the view is far overhead: 1 in first person.
-  const K = { on: false, thin: 0.75, smoke: 1, spark: 1, light: 1 };
+  const K = { air: null, on: false, thin: 0.75, smoke: 1, spark: 1, light: 1 };
 
   function fbm(x, y, n) {
     let s = 0, a = 0.5, t = 0;
@@ -112,13 +112,13 @@
 
   const CLOUD_VERT = `
     attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iA; attribute vec4 iB;
-    uniform vec3 sunDir; uniform float fogDen; uniform float pull;
+    uniform vec3 sunDir; uniform float fogDen; uniform float pull; uniform float lift;
     varying vec4 vCol; varying vec2 vUv; varying vec3 vSun; varying float vUp; varying float vH;
     varying vec4 vK; varying float vAhead; varying vec2 vQ;
     void main() {
       vCol = iCol;
       float size = iA.x, c = cos(iA.y), s = sin(iA.y);
-      vec4 mv = viewMatrix * vec4(iPos, 1.0);
+      vec4 mv = viewMatrix * vec4(iPos.x, iPos.y + lift, iPos.z, 1.0);
       float d = max(0.1, -mv.z);
       vec2 off = position.xy * size;
       off.y *= iB.w;
@@ -181,7 +181,7 @@
     varying vec4 vCol; varying vec2 vUv;
     void main() {
       vCol = iCol; vUv = position.xy * 2.0;
-      vec4 mv = viewMatrix * vec4(iPos, 1.0);
+      vec4 mv = modelViewMatrix * vec4(iPos, 1.0);
       float d = max(0.1, -mv.z);
       // Keep distant sparks at least a pixel wide, dimming them instead.
       float w = max(iA.x * 0.5, 0.9 * d / scale);
@@ -241,6 +241,7 @@
       fogCol: { value: new THREE.Color() },
       fogDen: { value: 0 },
       pull: { value: 0 },
+      lift: { value: 0 },
       sunDir: { value: new THREE.Vector3(0.5, 0.6, 0.6).normalize() },
       sunCol: { value: new THREE.Vector3(0.6, 0.5, 0.4) },
       ambCol: { value: new THREE.Vector3(0.55, 0.58, 0.62) },
@@ -297,7 +298,7 @@
           iCol[m * 4 + 2] = c0[2] + (c1[2] - c0[2]) * t;
           const fin = Math.min(1, p.age / (p.fin || Math.min(0.4, p.life * 0.12)));
           iCol[m * 4 + 3] = p.a * fin * (1 - t * t * 0.6) * Math.min(1, (1 - t) * 2.5) * (K.on ? (K.thin) : 1);
-          iA[m * 4] = (p.s0 + (p.s1 - p.s0) * Math.pow(t, 0.6)) * 1.15 * K.smoke;
+          iA[m * 4] = (p.s0 + (p.s1 - p.s0) * Math.pow(t, 0.6)) * 1.15 * (K.air ? 1 + Math.min(0.6, Math.max(0, Math.sqrt(p.key) - 40) / 300) : K.smoke);
           iA[m * 4 + 1] = p.rot;
           iA[m * 4 + 2] = p.tex;
           iA[m * 4 + 3] = t * 0.6;
@@ -326,6 +327,11 @@
     const put = (x, y, z, r, g, b, a, s, vx, vy, vz, st) => {
       if (m >= max) return;
       if (K.on) { s *= K.spark; st *= 2.2; }
+      else if (K.air) {
+        // Gunfire holds up a little better with distance from the air.
+        const far = Math.max(0, Math.min(1, (Math.sqrt((x - K.air.x) ** 2 + (y - K.air.y) ** 2 + (z - K.air.z) ** 2) - 30) / 300));
+        s *= 1.2 + far * 3.2; st *= 1.1 + far * 0.9;
+      }
       arr.iPos[m * 3] = x;
       arr.iPos[m * 3 + 1] = y;
       arr.iPos[m * 3 + 2] = z;
@@ -343,6 +349,19 @@
     return {
       U,
       put,
+      /** Resize this frame's sparks. */
+      scale(k, s) {
+        const n = geo.instanceCount;
+        if (!n) return;
+        for (let i = 0; i < n; i++) (arr.iA[i * 4] *= k), (arr.iStretch[i] *= s);
+        send(n);
+      },
+      /** Enlarge what was emitted this frame by k, or undo it. */
+      scale(k, s) {
+        const n = geo.instanceCount;
+        for (let i = 0; i < n; i++) (arr.iA[i * 4] *= k), (arr.iStretch[i] *= s);
+        send(n);
+      },
       spawn(p) {
         if (list.length >= max - 300) return;
         p.age = 0;
@@ -464,7 +483,7 @@
           vec2 along = vec2(across.y, -across.x);
           vSun = vec2(dot(sunDir.xz, across), dot(sunDir.xz, along));
           float age = time - mark.z;
-          vA = (1.0 - smoothstep(${(LIFE * 0.6).toFixed(1)}, ${LIFE}.0, age)) * (overhead > 0.5 ? 0.8 : 1.0 - smoothstep(100.0, 170.0, d)) * exp(-fogDen * fogDen * d * d);
+          vA = (1.0 - smoothstep(${(LIFE * 0.6).toFixed(1)}, ${LIFE}.0, age)) * (overhead > 1.5 ? 0.9 * (1.0 - smoothstep(260.0, 450.0, d)) : overhead > 0.5 ? 0.8 : 1.0 - smoothstep(100.0, 170.0, d)) * exp(-fogDen * fogDen * d * d);
           for (int i = 0; i < 4; i++) if (churn[i].z > 0.0) vA *= smoothstep(churn[i].z * 0.8, churn[i].z, distance(position.xz, churn[i].xy));
           gl_Position = projectionMatrix * mv; }`,
       fragmentShader: `uniform sampler2D map; uniform vec3 dust; varying vec2 vUv; varying float vA; varying vec2 vSun;
@@ -493,7 +512,7 @@
             const x = e.x + e.rx * k, z = e.z + e.rz * k;
             const i = head * 4 + j * 2 + s;
             pos[i * 3] = x;
-            pos[i * 3 + 1] = ground(x, z) + (K.on ? 0.15 : 0.05);
+            pos[i * 3 + 1] = ground(x, z) + (K.on ? 0.15 : K.air ? 0.1 : 0.05);
             pos[i * 3 + 2] = z;
             side[i * 2] = e.rx;
             side[i * 2 + 1] = e.rz;
@@ -558,7 +577,7 @@ const DUST = [0.75, 0.52, 0.32];
       /** Thin out effects when the battlefield is already crowded. */
       const budget = () => Math.max(0.2, Math.min(1, 1.5 - smoke.list.length / 1100));
       const count = (n) => Math.max(1, Math.round(n * budget()));
-      const distTo = (x, z) => (K.on ? 60 : Math.hypot(x - cam.x, z - cam.z));
+      const distTo = (x, z) => (K.on ? 60 : Math.hypot(x - cam.x, z - cam.z) * (K.air ? 0.6 : 1));
 
       const puff = (P, x, y, z, o) => {
         o.x = x;
@@ -610,7 +629,7 @@ const DUST = [0.75, 0.52, 0.32];
         for (let i = 0; i < P.count; i++) {
           const u = (uv.getX(i) - 0.5) * 2 * r, v = (uv.getY(i) - 0.5) * 2 * r;
           const px = x + u * c - v * s, pz = z + u * s + v * c;
-          P.setXYZ(i, px, ground(px, pz) + (K.on ? 0.2 : 0.06), pz);
+          P.setXYZ(i, px, ground(px, pz) + (K.on ? 0.2 : K.air ? 0.12 : 0.06), pz);
         }
         P.needsUpdate = true;
         m.userData.life = life || 40;
@@ -638,6 +657,7 @@ const DUST = [0.75, 0.52, 0.32];
         b.b = bl;
         b.flat = b.flat || 1;
         if (K.on) b.s *= 3;
+        else if (K.air) b.s *= 1.8;
         bits.push(b);
         return b;
       }
@@ -746,6 +766,53 @@ const DUST = [0.75, 0.52, 0.32];
           marks.U.overhead.value = on ? 1 : 0;
           smoke.U.pull.value = on ? 0.5 : 0;
           for (const o of lights) o.l.distance = on ? 80 : 45;
+        },
+
+        /**
+         * Dress this frame's effects for a look from overhead without advancing them.
+         * `decals` is false when ground marks were laid on another terrain.
+         * Returns the function that puts them back.
+         */
+        overheadLook(eye, fog, lift, decals, h, fov) {
+          const U = smoke.U;
+          const was = { K: Object.assign({}, K), over: marks.U.overhead.value, pull: U.pull.value, fog: U.fogDen.value, scale: glow.U.scale.value, dir: U.sunDir.value.clone(), sun: U.sunCol.value.clone(), amb: U.ambCol.value.clone() };
+          const flat = [];
+          if (!decals) for (const o of group.children) if (o.visible && o.material.polygonOffset) (o.visible = false), flat.push(o);
+          K.on = true; K.air = null; K.smoke = 1.45;
+          marks.U.overhead.value = 1;
+          U.pull.value = 0.5;
+          U.fogDen.value = marks.U.fogDen.value = fog;
+          U.lift.value = lift;
+          api.resize(h, fov);
+          const spark = was.K.air ? [3, 1.5] : [5.5, 2.2];
+          glow.scale(spark[0], spark[1]);
+          group.position.y = lift;
+          return {
+            ready() { smoke.update(0, eye.position); },
+            done() {
+              Object.assign(K, was.K);
+              glow.scale(1 / spark[0], 1 / spark[1]);
+              glow.U.scale.value = was.scale;
+              marks.U.overhead.value = was.over;
+              U.pull.value = was.pull;
+              U.fogDen.value = marks.U.fogDen.value = was.fog;
+              U.lift.value = 0;
+              U.sunDir.value.copy(was.dir); marks.U.sunDir.value.copy(was.dir);
+              U.sunCol.value.copy(was.sun); U.ambCol.value.copy(was.amb);
+              group.position.y = 0;
+              for (const o of flat) o.visible = true;
+              smoke.update(0, cam);
+            },
+          };
+        },
+
+        /** Effects seen from the ornithopter grow gently with distance. */
+        setAir(on) {
+          K.air = on ? cam : null;
+          K.light = on ? 1.5 : 1;
+          marks.U.overhead.value = on ? 2 : 0;
+          smoke.U.pull.value = on ? 0.15 : 0;
+          for (const o of lights) o.l.distance = on ? 60 : 45;
         },
 
         /** Where to look from and what lies below. */
@@ -981,7 +1048,7 @@ const DUST = [0.75, 0.52, 0.32];
           const heavy = kind === 'rocket';
           const dur = Math.max(0.05, dist / ((heavy ? 220 : 320) * (K.on ? 0.7 : 1)));
           const n = heavy ? 1 : 3;
-          const lit = heavy || Math.random() < (K.on ? 0.85 : 0.45);
+          const lit = heavy || Math.random() < (K.on ? 0.85 : K.air ? 0.65 : 0.45);
           for (let i = 0; i < n; i++) {
             const end = { x: b.x + (heavy ? 0 : rnd(0.7)), y: b.y + (heavy ? 0 : Math.abs(rnd(0.6)) - 0.3), z: b.z + (heavy ? 0 : rnd(0.7)) };
             if (lit && i === 0) tracers.push({ a: a.clone(), b: end, t: 0, dur, heavy });
@@ -1194,7 +1261,7 @@ const DUST = [0.75, 0.52, 0.32];
             s.x = s.nx;
             s.y = s.ny;
             s.z = s.nz;
-            glow.put(s.x, s.y, s.z, 4, 1.8, 0.6, 0.8, (K.on ? 1.8 : 1) * (s.heavy ? 0.28 : 0.16), s.vx, s.vy, s.vz, 0.04);
+            glow.put(s.x, s.y, s.z, 4, 1.8, 0.6, 0.8, (K.on ? 1.8 : K.air ? 1.4 : 1) * (s.heavy ? 0.28 : 0.16), s.vx, s.vy, s.vz, 0.04);
             if ((s.heavy || K.on) && Math.random() < dt * (K.on ? 40 : 25)) cloud(s.x, s.y, s.z, { life: 1, s0: 0.3, s1: 1.3, a: 0.18, c0: GREY2, g: -1e4 });
           }
           smoke.update(dt, cam);

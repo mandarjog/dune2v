@@ -7,6 +7,7 @@
   let ctx = null;
   let minimap = null;
   let mctx = null;
+  let mmScale = 1; // canvas pixels per minimap unit
   let terrainCanvas = null;
   let tctx = null;
   /** 1px/tile fog mask (shroud + dim) — much cheaper than per-tile fillRect */
@@ -779,15 +780,31 @@
       ctx.strokeRect(s.x + 0.5, s.y + 0.5, w - 1, h - 1);
     },
 
+    /** Size of the minimap in the units its markers are drawn in. */
+    minimapSize() {
+      return { w: minimap.width / mmScale, h: minimap.height / mmScale };
+    },
+
     drawMinimap(game) {
       if (!mctx || !minimap || !game.map) return;
       const map = game.map;
-      const mw = minimap.width;
-      const mh = minimap.height;
+      const view = live();
+      const pic = view && view.survey ? view.survey(game) : null;
+      // The rendered terrain gets twice the pixels; markers keep their units through a transform.
+      const scale = pic ? 2 : 1;
+      if (scale !== mmScale) {
+        minimap.width = (minimap.width / mmScale) * scale;
+        minimap.height = (minimap.height / mmScale) * scale;
+        mmScale = scale;
+        minimap.classList.toggle('mm-live', !!pic);
+        mctx.setTransform(scale, 0, 0, scale, 0, 0);
+      }
+      const mw = minimap.width / scale;
+      const mh = minimap.height / scale;
       const sx = mw / map.width;
       const sy = mh / map.height;
 
-      if (!D.Renderer._mmCache) {
+      if (!pic && !D.Renderer._mmCache) {
         const c = document.createElement('canvas');
         c.width = mw;
         c.height = mh;
@@ -799,7 +816,20 @@
       }
       mctx.fillStyle = '#000';
       mctx.fillRect(0, 0, mw, mh);
-      mctx.drawImage(D.Renderer._mmCache, 0, 0);
+      if (pic) {
+        const fade = pic.fade();
+        if (fade < 1) mctx.drawImage(pic.prev, 0, 0, mw, mh);
+        mctx.globalAlpha = fade;
+        mctx.drawImage(pic.image, 0, 0, mw, mh);
+        mctx.globalAlpha = 1;
+        // Concrete was part of the 2D terrain picture.
+        mctx.fillStyle = D.config.colors.concrete;
+        mctx.globalAlpha = 0.75;
+        for (const b of game.buildings) {
+          if (b.type === 'concrete' && b.buildProgress >= 1) mctx.fillRect(b.tileX * sx, b.tileY * sy, b.tileW * sx, b.tileH * sy);
+        }
+        mctx.globalAlpha = 1;
+      } else mctx.drawImage(D.Renderer._mmCache, 0, 0);
       if (D.Map.fogVisible(game) && game.fog && fogCanvas && fogCacheOwner === me(game)) {
         mctx.imageSmoothingEnabled = true;
         mctx.drawImage(fogCanvas, 0, 0, mw, mh);

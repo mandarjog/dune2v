@@ -291,6 +291,13 @@ body {
   flex-shrink: 0;
 }
 
+/* Rendered 3D terrain at double resolution, laid out as if it were still 200 pixels wide. */
+#minimap.mm-live {
+  image-rendering: auto;
+  contain: size;
+  contain-intrinsic-size: 200px 200px;
+}
+
 .section-title {
   color: var(--muted);
   font-size: 11px;

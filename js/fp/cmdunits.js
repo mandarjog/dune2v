@@ -109,7 +109,12 @@
     const scheme = info.scheme;
     const K = { info: Object.assign({}, info), parts: [], tree: new THREE.Group(), col };
     delete K.info.scheme;
-    const mat = (band) => D.FPArmor.material(Object.assign({}, scheme, { side: { col, band } }));
+    const mat = (band) => {
+      const m = D.FPArmor.material(Object.assign({}, scheme, { side: { col, band } }));
+      paints.push({ v: m.userData.sideBand, w: band[1], k: band[3] });
+      paint(paints[paints.length - 1]);
+      return m;
+    };
     K.parts.push({ path: [], batch: batch(hull, mat([(bb.min.z + bb.max.z) / 2 + info.len * 0.14, info.len * 0.1, info.height * 0.4, 0.4]), true), geo: hull });
     src.children.forEach((c) => {
       if (!(c.name === 'turret' || c.name === 'mount')) return;
@@ -126,6 +131,16 @@
     kinds.set(key, K);
     return K;
   }
+  // While seen from the ornithopter, armies keep near their true size and quieter paint.
+  let air = null; // the camera position during flight
+  const paints = [];
+  const AIR_MAN = 1.35;
+  function paint(P) {
+    P.v.y = P.w * (air ? 0.3 : 1);
+    P.v.w = P.k * (air ? 0.3 : 1);
+  }
+  /** Distant units grow a little, so they can still be made out from altitude. */
+  const reach = (p, far, most) => 1 + (most - 1) * Math.max(0, Math.min(1, (Math.hypot(p.x - air.x, p.y - air.y, p.z - air.z) - 70) / far));
   const clampSeat = (l) => Math.max(0.22, Math.min(0.36, l));
 
   // ---------- soldiers ----------
@@ -318,6 +333,17 @@
       drawn = decals();
     },
     group: () => group,
+    /** Run fn with units drawn in the command view's style even during a flight. */
+    asCommand(fn) {
+      const eye = air;
+      if (eye) D.CmdUnits.setAir(null);
+      try { return fn(); } finally { if (eye) D.CmdUnits.setAir(eye); }
+    },
+    setAir(eye) {
+      air = eye || null;
+      paints.forEach(paint);
+      drawn.blob.mesh.material.opacity = air ? 0.55 : 0.7;
+    },
 
     /** A stand-in with the same parts view.js expects. */
     unit(type, owner) {
@@ -325,7 +351,7 @@
         const K = farKind(type, owner);
         const o = K.tree.clone(true);
         o.userData = Object.assign({}, K.info);
-        const s = scaleFor(K.info);
+        const s = air ? 1.1 : scaleFor(K.info);
         o.scale.setScalar(s);
         const c = new THREE.Object3D(); c.name = 'contact'; o.add(c);
         o.crowd = { K, s };
@@ -338,17 +364,19 @@
       o.soldiers = [];
       const men = spots.map(([x, z], i) => ({ x, z, t: Math.random() * 3, yaw: (Math.random() - 0.5) * 0.25, k: 0.95 + Math.random() * 0.1, delay: i * 0.25 }));
       o.men = men;
-      const m = new THREE.Object3D(); m.name = 'muzzle'; m.position.set(spots[0][0] * MAN, 1.4 * MAN * 0.9, (spots[0][1] - 1) * MAN); o.add(m);
+      const m = new THREE.Object3D(); m.name = 'muzzle'; const M = air ? AIR_MAN : MAN;
+      m.position.set(spots[0][0] * M, 1.4 * M * 0.9, (spots[0][1] - 1) * M); o.add(m);
       const col = sideColor(owner), hsl = {};
       col.getHSL(hsl); col.setHSL(hsl.h, Math.min(0.8, hsl.s), Math.max(0.2, Math.min(0.3, hsl.l)));
       o.userData = { eye: [0, 1.7, 0], radius: 1.3, height: 1.9, len: 2.5, infantry: true };
-      o.crowd = { men, set: crowd.sets[D.FPWW1.nationOf(owner)] || Object.values(crowd.sets)[0], col, s: MAN * (type === 'trooper' ? 1.18 : type === 'saboteur' ? 1.1 : 0.98), anim: 'carry', dead: -1 };
+      o.crowd = { men, set: crowd.sets[D.FPWW1.nationOf(owner)] || Object.values(crowd.sets)[0], col, s: M * (type === 'trooper' ? 1.18 : type === 'saboteur' ? 1.1 : 0.98), anim: 'carry', dead: -1 };
+      if (air) col.lerp(new THREE.Color(0.12, 0.1, 0.07), 0.55);
       return o;
     },
 
     /** Fill in the derived fields the stock parts() cannot see. */
     scale(v) {
-      return v.info.infantry ? MAN : v.obj.crowd.s;
+      return v.info.infantry ? (air ? AIR_MAN : MAN) : v.obj.crowd.s;
     },
 
     begin() {},
@@ -360,7 +388,7 @@
     animate(v, dt, mps, aiming) {
       const C = v.obj.crowd;
       C.anim = mps > 0.5 ? 'run' : aiming ? 'fire' : 'carry';
-      const rate = C.anim === 'run' ? Math.max(0.8, Math.min(1.8, mps / (4.5 * MAN * 0.6))) : 1;
+      const rate = C.anim === 'run' ? Math.max(0.8, Math.min(1.8, mps / (4.5 * (air ? AIR_MAN * 1.3 : MAN) * 0.6))) : 1;
       for (const m of C.men) m.t += dt * rate;
     },
 
@@ -390,11 +418,23 @@
   };
   let _v, ID;
   function place(v, o, C, dt) {
+    if (air && C.K && !v.fallen) o.scale.setScalar(C.s * reach(o.position, 400, 1.45));
     o.updateMatrixWorld(true);
     if (C.K) {
       C.K.parts.forEach((p, i) => (C.wreck ? C.burnt[i] : p.batch).add(p.path.length ? o.children[p.path[0]].matrixWorld : o.matrixWorld));
-      tmp.makeScale(v.info.half * 2 + 2.2, 1, v.info.len + 2.4).setPosition(0, 0.25, 0).premultiply(o.matrixWorld);
+      const own = air ? C.K.info : v.info;
+      tmp.makeScale(own.half * 2 + 2.2, 1, own.len + 2.4).setPosition(0, 0.25, 0).premultiply(o.matrixWorld);
       if (!v.aloft) drawn.blob.add(tmp);
+      if (air) {
+        if (!C.wreck && v.flag != null) {
+          const s = v.info.staff || [0, C.K.info.height, 0];
+          const e = V3(0).set(s[0], s[1], s[2]).applyMatrix4(o.matrixWorld);
+          const k = 0.42 * o.scale.x;
+          tmp.makeRotationY(D.FPFrame.yaw(v.flag)).scale(V3(0).set(k, k, k)).setPosition(e);
+          drawn.flag.add(tmp, C.K.col, 0.8);
+        }
+        return;
+      }
       if (!C.wreck && v.flag != null) {
         const s = v.info.staff || [0, v.info.height, 0];
         const e = V3(0).set(s[0], s[1] + 0.5, s[2]).applyMatrix4(o.matrixWorld);
@@ -411,16 +451,17 @@
     const name = C.dead >= 0 ? 'die' : C.anim;
     const list = C.set[name], dur = crowd.dur[name];
     const yaw = o.rotation.y, cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const grow = air ? reach(o.position, 300, 1.7) : 1;
     for (const m of C.men) {
       let f;
       if (C.dead >= 0) f = Math.max(0, Math.min(list.length - 1, Math.floor(((C.dead - m.delay) / (dur * 0.8)) * list.length)));
       else f = Math.floor(((m.t / dur) % 1) * list.length) % list.length;
       const sp = C.s * 1.15;
       const x = o.position.x + (m.x * cy + m.z * sy) * sp, z = o.position.z + (-m.x * sy + m.z * cy) * sp;
-      const k = C.s * m.k;
+      const k = C.s * m.k * grow;
       tmp2.makeRotationY(yaw + m.yaw).scale(V3(k));
-      tmp.multiplyMatrices(name === 'die' && f > 3 ? ID : tilt, tmp2).setPosition(x, o.position.y, z);
-      list[f].add(tmp, C.col, name === 'die' ? 0.5 : 1.1);
+      tmp.multiplyMatrices(air || (name === 'die' && f > 3) ? ID : tilt, tmp2).setPosition(x, o.position.y, z);
+      list[f].add(tmp, C.col, name === 'die' ? 0.5 : air ? 0.9 : 1.1);
       if (name !== 'die' && !v.aloft) drawn.blob.add(tmp.makeScale(k * 0.7, 1, k * 0.7).setPosition(x, o.position.y + 0.3, z));
     }
   }

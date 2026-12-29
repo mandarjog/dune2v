@@ -72,8 +72,10 @@
     flight: null,
     cockpit: false,
   };
-  let cmd = null; // the live 3D command view while it owns the scene
-  const snd = new Proxy({}, { get: (_, k) => (cmd ? () => {} : D.FPAudio[k]) });
+  let lent = null;
+  let cmd = null; // the live 3D command view while it owns the scene, or the flyover borrowing its world
+  const over = () => !!cmd && !cmd.air; // seen through the command camera
+  const snd = new Proxy({}, { get: (_, k) => (cmd && !cmd.air ? () => {} : D.FPAudio[k]) });
   let craft = null;
   let markers = null;
 
@@ -460,7 +462,8 @@
     fx.setWind(breeze.x, breeze.z);
     fx.setLight(sunDir, m.sun, sun.intensity, m.hemiSky);
     weather.setLight(sunDir, m.glowStrength * (1 - k * 0.7), sun.color);
-    if (cmd) return cmd.light(s, dt, fogDensity());
+    if (cmd) cmd.light(s, dt, fogDensity());
+    if (over()) return;
     weather.update(s, camera.position, terrain, !!st.flight, dt);
     D.FPAudio.weather(s.wind, k);
     if (st.weatherSeq !== s.seq) {
@@ -1025,7 +1028,7 @@
       const a = parked[i];
       for (let j = i + 1; j < parked.length; j++) {
         const b = parked[j];
-        const r = (a.info.len + b.info.len) * (cmd ? 0.25 : 0.36);
+        const r = (a.info.len + b.info.len) * (over() ? 0.25 : 0.36);
         if (Math.abs(a.drive.x - b.drive.x) < r && Math.hypot(a.drive.x - b.drive.x, a.drive.z - b.drive.z) < r) a.driveOpts.cramped = b.driveOpts.cramped = true;
       }
     }
@@ -1100,6 +1103,25 @@
       // Remains have no collision, so clear them from under the player's hull.
       if (!r.man && !st.flight && dist < v.info.radius) retire(r, 1);
       pos.y = r.y - r.sink * (r.man ? (cmd ? 3 : 0.6) : v.info.height * 1.2);
+      if (cmd && cmd.air && !r.man) {
+        // From the air, wrecks burn and bang by how far off they really are.
+        const far = Math.hypot(pos.x - camera.position.x, pos.z - camera.position.z);
+        if (far < 650 || dist < 100) D.CmdUnits.draw(v, dt);
+        const heat = Math.max(0.25, 1 - r.age / 35);
+        r.emit -= dt;
+        if (r.emit <= 0 && !r.out && far < 500) {
+          r.emit = (far < 160 ? 0.16 + (1 - heat) * 0.2 : 0.4) / (1 + Math.min(0.6, Math.hypot(breeze.x, breeze.z) / 20));
+          const s = r.spots[Math.random() < 0.65 ? 0 : 1];
+          fx.burn(s.x, s.y, s.z, heat);
+        }
+        if ((r.bang -= dt) <= 0 && r.age < 18 && far < 500) {
+          r.bang = 3 + Math.random() * 6;
+          fx.cookOff(r.spots[0].x, r.spots[0].y, r.spots[0].z);
+          if (far < 100) snd.explode(r.spots[0], 0.3);
+        }
+        if (far < nd && heat > 0.3) (nd = far), (near = r);
+        continue;
+      }
       if (r.man && cmd) {
         if (dist < 100) D.CmdUnits.draw(v, dt);
         continue;
@@ -1192,7 +1214,7 @@
       const p = interp(u, alpha);
       let x = F().toWorldX(p.x);
       let z = F().toWorldZ(p.y);
-      let dist = cmd ? (cmd.inView(x, z, 30) ? (v.info.infantry ? 50 : 62) : 1e5) : Math.hypot(x - cx, z - cz);
+      let dist = cmd ? (cmd.inView(x, z, 30) ? (cmd.air ? cmd.detail(x, z, v.info.infantry) : v.info.infantry ? 50 : 62) : 1e5) : Math.hypot(x - cx, z - cz);
       const air = !!st.flight;
       const limit = v.info.infantry ? (air ? 200 : 150) : air ? 600 : VIEW_DIST;
       const def = D.config.units[u.type];
@@ -1241,7 +1263,7 @@
       if (!v.info.infantry && !cmd && speed01 > 0.05) bob = Math.sin(v.walk * 1.7) * 0.03 * speed01;
       v.obj.position.set(x, y + bob, z);
       v.obj.rotation.y = F().yaw(v.hull);
-      if (!v.info.infantry && dist < 160 && !(cmd && v.still && speed01 < 0.01)) {
+      if (!v.info.infantry && (dist < 160 || (cmd && cmd.air && dist < 1e5)) && !(cmd && v.still && speed01 < 0.01)) {
         const t = groundTilt(x, z, v.hull, v.info.len);
         const k = Math.min(1, dt * 8);
         v.tilt += (t.pitch - v.tilt) * k;
@@ -1300,7 +1322,10 @@
           const to = F().facingFromDir(wx, wz);
           v.flag = v.flag != null ? F().turnToward(v.flag, to, 5 * dt) : to;
           if (!isMe && !cmd) pennants.add(v.obj, v.flag, (u.id * 1.7) % 6.28);
-        } else v.mark = null;
+        } else {
+          v.mark = null;
+          if (cmd && cmd.air && v.flag == null) v.flag = F().facingFromDir(breeze.x, breeze.z);
+        }
         const hurt = 1 - u.hp / u.hpMax;
         if (u.critHits && dist < 260) {
           v.billow = (v.billow || 0) - dt;
@@ -1347,7 +1372,7 @@
     for (const b of game.buildings) {
       live.add(b.id);
       const v = buildingView(b);
-      const dist = cmd ? (cmd.inView(v.obj.position.x, v.obj.position.z, 50) ? 60 : 1e5) : Math.hypot(v.obj.position.x - camera.position.x, v.obj.position.z - camera.position.z);
+      const dist = cmd ? ((cmd.inViewBuilt || cmd.inView)(v.obj.position.x, v.obj.position.z, 50) ? 60 : 1e5) : Math.hypot(v.obj.position.x - camera.position.x, v.obj.position.z - camera.position.z);
       v.obj.visible = dist < (st.flight ? 800 : VIEW_DIST + 100) && D.Renderer.shouldDrawBuilding(game, b);
       if (!v.obj.visible) continue;
       setShadow(v, dist < SHADOW_DIST + 20);
@@ -1468,8 +1493,8 @@
       if (mx == null) continue;
       const wx = F().toWorldX(mx);
       const wz = F().toWorldZ(my);
-      const dist = cmd ? 60 : Math.hypot(wx - camera.position.x, wz - camera.position.z);
-      if (dist > 380) continue;
+      const dist = over() ? 60 : Math.hypot(wx - camera.position.x, wz - camera.position.z);
+      if (dist > (cmd ? 560 : 380)) continue;
       if (cmd && !cmd.sees(wx, wz, mx, my)) continue;
       if (f.type === 'muzzle') {
         const kind = f.wk || 'bullet';
@@ -1477,7 +1502,7 @@
         const v = sourceView(f.src);
         const d = F().dir(v ? v.aim : 0);
         if (v) v.kick = 1;
-        if (dist < 250) fx.muzzle(p, { x: d.x, y: 0, z: d.z }, kind, !!(v && v.info.infantry));
+        if (dist < (cmd ? 400 : 250)) fx.muzzle(p, { x: d.x, y: 0, z: d.z }, kind, !!(v && v.info.infantry));
         snd.shot(kind, p, f.src === st.unitId);
       } else if (f.type === 'tracer') {
         const kind = f.wk || 'bullet';
@@ -1485,12 +1510,12 @@
         if (kind === 'shell') continue;
         const hit = struck(f.x1, f.y1);
         if (f.partHit && !cmd) partHit(f.partHit, hullPoint(f.x1, f.y1, 1.2));
-        const b = hullPoint(f.x1, f.y1, hit === 'ground' ? 0.2 : cmd ? 2.5 : 1.2);
+        const b = hullPoint(f.x1, f.y1, hit === 'ground' ? 0.2 : over() ? 2.5 : 1.2);
         if (hit === 'armor') {
           // Strike the near side of the hull rather than its middle.
           const l = Math.hypot(a.x - b.x, a.z - b.z) || 1;
-          b.x += ((a.x - b.x) / l) * (cmd ? 2.5 : 1.4);
-          b.z += ((a.z - b.z) / l) * (cmd ? 2.5 : 1.4);
+          b.x += ((a.x - b.x) / l) * (over() ? 2.5 : 1.4);
+          b.z += ((a.z - b.z) / l) * (over() ? 2.5 : 1.4);
         }
         fx.tracer(a, b, kind, hit);
         if (kind === 'rocket') snd.explode(b, 0.3);
@@ -1525,7 +1550,7 @@
     const live = new Set();
     for (const s of game.projectiles || []) {
       live.add(s.id);
-      if (cmd && !cmd.sees(F().toWorldX(s.x), F().toWorldZ(s.y), s.x, s.y) && s.owner !== D.Game.me(game)) continue;
+      if (over() && !cmd.sees(F().toWorldX(s.x), F().toWorldZ(s.y), s.x, s.y) && s.owner !== D.Game.me(game)) continue;
       let start = shellStart.get(s.id);
       if (!start) {
         const m = muzzleOf(s.src, s.x, s.y);
@@ -1536,7 +1561,7 @@
       const x = pv.x + (s.x - pv.x) * alpha;
       const y = pv.y + (s.y - pv.y) * alpha;
       const k = Math.min(1, Math.hypot(x - start.x, y - start.y) / start.len);
-      const end = worldPoint(s.tx, s.ty, cmd ? 2 : 1);
+      const end = worldPoint(s.tx, s.ty, over() ? 2 : 1);
       const spot = aimedShots.get(s.id);
       const on = spot && units.get(s.targetId);
       if (on) end.y = on.obj.localToWorld(spot.clone()).y;
@@ -1548,8 +1573,8 @@
       }
       p.x += (start.m.x - F().toWorldX(start.x)) * (1 - k);
       p.z += (start.m.z - F().toWorldZ(start.y)) * (1 - k);
-      p.y = start.m.y + (end.y - start.m.y) * k + Math.sin(k * Math.PI) * (s.heavy ? (cmd ? 14 : 8) : cmd ? 1.5 : 0.6);
-      if (cmd ? cmd.inView(p.x, p.z, 20) : p.distanceTo(camera.position) < 380) fx.shell(s.id, p, s.heavy);
+      p.y = start.m.y + (end.y - start.m.y) * k + Math.sin(k * Math.PI) * (s.heavy ? (over() ? 14 : 8) : over() ? 1.5 : 0.6);
+      if (over() ? cmd.inView(p.x, p.z, 20) : p.distanceTo(camera.position) < (cmd ? 560 : 380)) fx.shell(s.id, p, s.heavy);
     }
     fx.endShells();
     for (const id of shellStart.keys()) if (!live.has(id)) shellStart.delete(id);
@@ -1625,10 +1650,37 @@
       : 'No friendly units in command range';
   }
 
+  /** Refresh the tactical map: a window of the 3D command view, or the classic map without it. */
+  function refreshTactical(u, dt) {
+    st.tacDt = (st.tacDt || 0) + dt;
+    if (st.time < st.tacAt) return;
+    const view = D.Renderer.viewSize();
+    game.camera.x = u.x * D.config.TILE_SIZE - view.w / 2;
+    game.camera.y = u.y * D.config.TILE_SIZE - view.h / 2;
+    game.hoverTile = null;
+    st.tac3d = !!D.Command && !!D.Command.inset && D.Command.inset(game, els.map.getContext('2d'), view.w, view.h, Math.min(0.25, st.tacDt));
+    if (st.tac3d) {
+      D.Command.within(() => drawTactical(u));
+      // Twenty looks a second, or fifteen when frames run slow.
+      st.tacSlow = (st.tacSlow || 0) * 0.8 + (dt > 1 / 45 ? 0.2 : 0);
+      st.tacAt = st.time + (st.tacSlow > 0.4 ? 1 / 15 : 1 / 20) - 0.004;
+    } else {
+      D.Renderer.draw(game);
+      drawTactical(u);
+      st.tacAt = st.time + 1 / 15;
+    }
+    st.tacDt = 0;
+  }
+
   function drawTactical(u) {
     const c = els.map;
     const g = c.getContext('2d');
-    const s = D.Renderer.worldToScreen(game, u.x, u.y);
+    const live = st.tac3d;
+    const spot = (o) => {
+      const q = live ? D.Command.insetAt(o) : o;
+      return D.Renderer.worldToScreen(game, q.x, q.y);
+    };
+    const s = spot(u);
     const T = D.config.TILE_SIZE;
     g.save();
     g.strokeStyle = 'rgba(125,255,176,0.9)';
@@ -1636,18 +1688,26 @@
     for (const id of st.squad) {
       const o = D.Entities.getById(game, id);
       if (!o) continue;
-      const p = D.Renderer.worldToScreen(game, o.x, o.y);
+      const p = spot(o);
       g.beginPath();
       g.arc(p.x, p.y, T * 0.5, 0, Math.PI * 2);
       g.stroke();
     }
     const half = ((camera.fov * Math.PI) / 180) * 0.5 * camera.aspect;
     const def = D.config.units[u.type] || {};
-    const reach = (st.flight ? D.FPFlight.RECON_RADIUS : def.weapon ? def.weapon.range : 3) * T;
+    const tiles = st.flight ? D.FPFlight.RECON_RADIUS : def.weapon ? def.weapon.range : 3;
     g.fillStyle = 'rgba(255,240,180,0.18)';
     g.beginPath();
     g.moveTo(s.x, s.y);
-    g.arc(s.x, s.y, reach, st.look - half, st.look + half);
+    if (live) {
+      // Lay the view cone on the ground in the projection of the 3D camera.
+      const spread = Math.atan(Math.tan((camera.fov * Math.PI) / 360) * camera.aspect), o = D.Command.insetAt(u);
+      for (let i = 0; i <= 16; i++) {
+        const d = F().dir(st.look - spread + (spread * i) / 8);
+        const p = D.Renderer.worldToScreen(game, o.x + d.x * tiles, o.y + d.z * tiles);
+        g.lineTo(p.x, p.y);
+      }
+    } else g.arc(s.x, s.y, tiles * T, st.look - half, st.look + half);
     g.closePath();
     g.fill();
     g.strokeStyle = '#ffe9a0';
@@ -1656,7 +1716,7 @@
     g.arc(s.x, s.y, T * 0.65, 0, Math.PI * 2);
     g.stroke();
     if (st.aim && st.aim.entity) {
-      const p = D.Renderer.worldToScreen(game, st.aim.x, st.aim.y);
+      const p = live ? spot(st.aim.entity) : D.Renderer.worldToScreen(game, st.aim.x, st.aim.y);
       g.strokeStyle = '#ff5040';
       g.beginPath();
       g.arc(p.x, p.y, T * 0.7, 0, Math.PI * 2);
@@ -1666,8 +1726,9 @@
 
     const mm = document.getElementById('minimap');
     const m = mm.getContext('2d');
-    const mx = (u.x / game.map.width) * mm.width;
-    const my = (u.y / game.map.height) * mm.height;
+    const ms = D.Renderer.minimapSize();
+    const mx = (u.x / game.map.width) * ms.w;
+    const my = (u.y / game.map.height) * ms.h;
     m.save();
     m.strokeStyle = '#ffe9a0';
     m.lineWidth = 2;
@@ -1726,7 +1787,7 @@
   }
 
   /** Load assets and set up the scene. Returns a promise while loading or on failure. */
-  function prepare(key, again) {
+  function prepare(key, again, ownGround) {
     if (!THREE) {
       st.pendingEnter = key;
       els.hint.textContent = 'Loading 3D view…';
@@ -1758,7 +1819,7 @@
     }
     if (st.active) D.FP.exit();
     if (D.Command) D.Command.release();
-    ensureTerrain();
+    if (!(ownGround && ownGround())) ensureTerrain();
     applyMood();
     return null;
   }
@@ -1775,6 +1836,7 @@
     // A focused menu button must not take keys meant for driving.
     if (document.activeElement && document.activeElement !== document.body && document.activeElement.blur) document.activeElement.blur();
     st.squadAt = st.hudAt = st.tacAt = 0;
+    st.tacDt = st.tacSlow = 0;
     clearKeys();
     for (const v of units.values()) v.drive = null;
     for (const f of game.fx || []) seenFx.add(f);
@@ -1833,41 +1895,54 @@
       { w: game.map.width * T, h: game.map.height * T }
     );
     st.look = f.heading;
-    craft.position.set(f.x, f.y + Math.sin(st.time * 1.7) * 0.15, f.z);
+    craft.position.set(f.x, f.y, f.z);
     craft.rotation.set(f.pitch, F().yaw(f.heading), f.roll);
-    const beat = st.time * (16 + f.speed * 0.15);
+    // Carry the wing phase forward so that a change of pace never jumps it.
+    st.beat = ((st.beat || 0) + dt * (craft.userData.beat || 1) * (16 + f.speed * 0.15)) % (Math.PI * 2);
     for (const w of craft.wings) {
-      const { side, phase } = w.userData;
-      w.rotation.z = side * (0.12 + Math.sin(beat + phase) * 0.38);
-      w.rotation.x = Math.cos(beat + phase) * 0.25;
+      const { side, phase, swing, rest } = w.userData;
+      const a = st.beat + phase, k = swing || 0.38;
+      w.rotation.z = side * ((rest == null ? 0.12 : rest) + Math.sin(a) * k);
+      w.rotation.x = Math.cos(a) * k * 0.65;
+      if (w.userData.tip) w.userData.tip.rotation.z = side * -Math.cos(a) * k * 0.6;
     }
     craft.visible = !st.cockpit;
     craft.updateMatrixWorld(true);
 
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(craft.quaternion);
     if (st.cockpit) {
       const e = craft.userData.eye;
       camera.position.copy(craft.localToWorld(new THREE.Vector3(e[0], e[1], e[2])));
       camera.rotation.set(f.pitch - 0.18, F().yaw(f.heading), f.roll * 0.6);
     } else {
-      // Chase camera trails behind the craft along its flight direction.
-      const flat = new THREE.Vector3(fwd.x, fwd.y * 0.5, fwd.z).normalize();
+      // The chase camera trails behind the craft. It is held in the craft's own frame and only
+      // its swing is eased, so uneven frames cannot shake the craft on screen.
+      const slope = Math.sin(f.pitch) * 0.5 / Math.hypot(Math.cos(f.pitch), Math.sin(f.pitch) * 0.5);
+      const lead = f.speed / 10; // travel while easing in
       const back = 15 + (f.speed / D.FPFlight.BOOST) * 3;
-      const want = craft.position.clone().addScaledVector(flat, -back);
-      want.y += 6.5;
-      want.y = Math.max(want.y, terrain.heightAt(want.x, want.z) + 2);
-      if (!st.camPos) st.camPos = want.clone();
-      st.camPos.lerp(want, 1 - Math.exp(-dt * 10));
+      const fresh = !st.camPos;
+      if (fresh) {
+        st.camPos = new THREE.Vector3();
+        st.chase = { heading: f.heading, slope, lead, lift: 0 };
+      }
+      const c = st.chase, ease = 1 - Math.exp(-dt * 10);
+      c.heading += F().angleDiff(c.heading, f.heading) * ease;
+      c.slope += (slope - c.slope) * ease;
+      c.lead += (lead - c.lead) * ease;
+      const d = F().dir(c.heading), run = Math.sqrt(1 - c.slope * c.slope), dist = back + c.lead;
+      const x = f.x - d.x * run * dist, z = f.z - d.z * run * dist;
+      const y = f.y - c.slope * back - Math.sin(f.pitch) * c.lead + 6.5;
+      const lift = Math.max(0, terrain.heightAt(x, z) + 2.5 - y);
+      c.lift = fresh ? lift : c.lift + (lift - c.lift) * (1 - Math.exp(-dt * 8));
+      st.camPos.set(x, y + c.lift, z);
       camera.position.copy(st.camPos);
-      const look = craft.position.clone().addScaledVector(flat, 12);
-      look.y -= 4;
+      const ahead = F().dir(f.heading), along = 12 * Math.sqrt(1 - slope * slope);
       camera.up.set(0, 1, 0);
-      camera.lookAt(look);
+      camera.lookAt(f.x + ahead.x * along, f.y + slope * 12 - 4, f.z + ahead.z * along);
       camera.rotateZ(f.roll * 0.25);
     }
     const fov = 70 + Math.max(0, f.speed - D.FPFlight.CRUISE) * 0.22;
     if (Math.abs(camera.fov - fov) > 0.05) {
-      camera.fov += (fov - camera.fov) * Math.min(1, dt * 3);
+      camera.fov += (fov - camera.fov) * (1 - Math.exp(-dt * 3));
       camera.updateProjectionMatrix();
     }
     camera.updateMatrixWorld();
@@ -1937,6 +2012,7 @@
     sun.target.position.set(Math.round(sx / texel) * texel, 0, Math.round(sz / texel) * texel);
     sun.position.copy(sun.target.position).addScaledVector(sunDir, 250);
     backdrop.follow(camera.position);
+    if (cmd) cmd.placeSun();
 
     if (st.time >= st.spiceAt) {
       terrain.refreshSpice();
@@ -1969,15 +2045,6 @@
       callouts(u);
     }
 
-    if (st.time >= st.tacAt) {
-      const view = D.Renderer.viewSize();
-      game.camera.x = u.x * D.config.TILE_SIZE - view.w / 2;
-      game.camera.y = u.y * D.config.TILE_SIZE - view.h / 2;
-      game.hoverTile = null;
-      D.Renderer.draw(game);
-      drawTactical(u);
-      st.tacAt = st.time + 1 / 15;
-    }
   }
 
   D.FP = {
@@ -2051,7 +2118,20 @@
     /** Board the commander's ornithopter. */
     fly() {
       if (!D.Pilot.available(game) || game.phase !== 'playing') return Promise.resolve(false);
-      const wait = prepare('ornithopter', () => D.FP.fly());
+      const sky = D.Flyover && D.Flyover.usable() ? D.Flyover : null;
+      if (sky && !sky.loaded()) {
+        st.pendingEnter = 'ornithopter';
+        els.hint.textContent = 'Loading 3D view…';
+        els.hint.classList.remove('hidden');
+        return sky.load().then(() => {
+          els.hint.textContent = 'Click one of your vehicles to enter it · Esc to cancel';
+          els.hint.classList.toggle('hidden', !st.armed);
+          if (st.pendingEnter !== 'ornithopter') return false;
+          st.pendingEnter = null;
+          return new Promise((r) => requestAnimationFrame(() => setTimeout(() => r(D.FP.fly()))));
+        });
+      }
+      const wait = prepare('ornithopter', () => D.FP.fly(), sky && (() => !!sky.enter(game)));
       if (wait) return wait;
       st.flight = D.FPFlight.launch(game, terrain.heightAt);
       st.cockpit = false;
@@ -2060,7 +2140,7 @@
       st.aim = null;
       st.squad = [];
       st.camPos = null;
-      craft = D.FPModels.ornithopter(st.flight.owner);
+      craft = D.FPCraft ? D.FPCraft.make(THREE, st.flight.owner) : D.FPModels.ornithopter(st.flight.owner);
       craft.rotation.order = 'YXZ';
       craft.wings = craft.children.filter((c) => c.name === 'wing');
       scene.add(craft);
@@ -2078,6 +2158,8 @@
       st.pendingEnter = null;
       if (!st.active) return;
       st.active = false;
+      st.tac3d = false;
+      if (D.Command && D.Command.endInset) D.Command.endInset();
       D.FPRecorder.stop();
       syncRecord();
       clearKeys();
@@ -2090,6 +2172,7 @@
         st.flight = null;
         st.recon = [];
         game.recon = null;
+        if (cmd) D.Flyover.leave();
         els.hud.classList.remove('flying');
         els.exit.textContent = 'Exit vehicle';
         scene.fog.density = fogDensity();
@@ -2249,9 +2332,20 @@
           releasePointer();
         }
         updateFlight(dt);
+        // Before the units of this frame are gathered, whose batches the map borrows.
+        refreshTactical(flightView(), dt);
+        const lent = !!(cmd && cmd.air);
+        if (lent) {
+          D.Flyover.begin(dt);
+          D.Flyover.worms(dt);
+        }
         syncUnits(dt, alpha, null);
+        if (lent) {
+          D.Flyover.end(dt);
+          updateMarkers();
+        }
         syncBuildings(dt);
-        syncWorms(dt);
+        if (!lent) syncWorms(dt);
         st.shake = Math.max(0, st.shake - dt * 1.8);
         els.hurt.style.opacity = 0;
         els.targetRing.visible = false;
@@ -2285,6 +2379,7 @@
         st.squad = D.Pilot.squad(game, u).map((o) => o.id);
         st.squadAt = st.time + 0.25;
       }
+      refreshTactical(u, dt);
       syncUnits(dt, alpha, u);
       syncBuildings(dt);
       syncWorms(dt);
@@ -2330,6 +2425,9 @@
     /** Lend the scene to the command view. */
     command: {
       load: loadThree,
+      init: initScene,
+      /** What a window of the command view borrows while another view runs. */
+      handles: () => lent || (lent = { THREE, scene, camera, renderer, sun, hemi, grade, fx, units, buildings, remains, breeze, state: st, shadow: setShadow, get terrain() { return terrain; } }),
       take(owner, ground) {
         initScene();
         clearEntities();

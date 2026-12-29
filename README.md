@@ -119,7 +119,7 @@ Vehicles move at full speed on rock and concrete and at 60% speed on sand, dunes
 
 ### 3D command view (single player)
 
-Single-player games draw the map live in 3D from an angled overhead camera. Scroll the mouse wheel to zoom. Multiplayer, spectating and browsers without WebGL use the classic 2D map, which `?view=2d` also selects.
+Single-player games draw the map live in 3D from an angled overhead camera. Scroll the mouse wheel to zoom. Multiplayer, spectating and browsers without WebGL use the classic 2D map, which `?view=2d` also selects. While you drive or fly, the tactical map in the sidebar shows the stretch of this same view around you. The minimap shows the same terrain from straight above, under the usual unit dots.
 
 ### First-person vehicle view (single player)
 
