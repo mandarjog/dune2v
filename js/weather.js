@@ -99,7 +99,7 @@
   }
 
   function create() {
-    const s = { kind: 'calm', t: 0, dur: between(6, 12), stormIn: between(120, 200), turn: 0, dir: DIRS[0], clock: 0, seq: 0, travel: { x: 0, y: 0 }, hold: null, wind: 0, storm: 0, front: 0, rain: 0, flash: 0, bolt: null, strikeIn: 0, nextBig: 'storm' };
+    const s = { kind: 'calm', t: 0, dur: between(6, 12), stormIn: between(120, 200), turn: 0, dir: DIRS[0], clock: 0, seq: 0, travel: { x: 0, y: 0 }, hold: null, wind: 0, storm: 0, front: 0, rain: 0, wet: 0, flash: 0, bolt: null, strikeIn: 0, nextBig: 'storm' };
     const p = param();
     if (p) hold(s, p);
     return s;
@@ -110,6 +110,7 @@
     s.hold = kind;
     if (kind !== 'calm') s.t = s.rise;
     levels(s);
+    if (kind === 'rain') s.wet = 1;
   }
 
   // ---- Top-down overlay ----
@@ -208,6 +209,9 @@
         }
       }
       levels(s);
+      // Rain soaks into the ground over some seconds and dries off slowly after.
+      if (s.hold === 'rain') s.wet = 1;
+      else if (s.rain > 0 || s.wet > 0) s.wet = clamp01(s.wet + dt * (s.rain * 0.09 - (s.rain < 0.3 ? 0.025 + s.storm * 0.03 : 0)));
       lightning(s, dt);
       const v = speed(s) * dt;
       s.travel.x += s.dir.x * v;

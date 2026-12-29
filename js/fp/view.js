@@ -475,6 +475,7 @@
     sun.color.setRGB(m.sun[0], m.sun[1], m.sun[2]);
     hemi.color.setRGB(m.hemiSky[0], m.hemiSky[1], m.hemiSky[2]);
     D.FPRain.shade(s, lit, 1);
+    if (terrain.soak) terrain.soak(D.FPRain.wetU.uWet.value[0]);
     // Wet weather drains the warmth from the picture.
     grade.uniforms.sat.value = m.saturation * (1 - 0.3 * s.rain);
     grade.uniforms.lightTint.value.set(m.lightTint[0] * (1 - 0.13 * s.rain), m.lightTint[1], m.lightTint[2] * (1 + 0.18 * s.rain));

@@ -98,8 +98,9 @@
   function terrainMaterial(THREE) {
     const T = D.FPAssets.tex;
     const mat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 });
+    const W = D.FPRain;
     mat.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, {
+      Object.assign(sh.uniforms, W.wetU, {
         tSand: { value: T.dsand.diff },
         nSand: { value: T.dsand.nor },
         tGrain: { value: T.sand.diff },
@@ -136,7 +137,20 @@
           float pn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
             return mix(mix(ph(i),ph(i+vec2(1,0)),f.x), mix(ph(i+vec2(0,1)),ph(i+vec2(1,1)),f.x), f.y); }
           vec3 tn(sampler2D s, vec2 uv){ return texture2D(s, uv).xyz * 2.0 - 1.0; }
-          vec3 gNrm; float gRough;`
+          vec3 gNrm; float gRough;
+          ${W.wetGLSL}
+          float wetCloud = 1.0;
+          // Rings spreading from where drops land.
+          float wetRings(vec2 p, float cell, float salt) {
+            vec2 g = p / cell + salt, id = floor(g);
+            float r = h21(id + salt);
+            float t = uWet.z * (1.1 + r * 0.7) + r * 9.0, gen = mod(floor(t), 97.0), age = fract(t);
+            vec2 key = id + gen * 3.7;
+            if (h21(key + 1.3) > uWet.y * 0.8) return 0.0;
+            vec2 o = fract(g) - (0.3 + 0.4 * vec2(h21(key + 4.1), h21(key + 8.3)));
+            float d = abs(length(o) - age * 0.28);
+            return (1.0 - smoothstep(0.0, 0.045 + age * 0.03, d)) * (1.0 - age) * smoothstep(0.0, 0.08, age);
+          }`
         )
         .replace(
           '#include <map_fragment>',
@@ -223,9 +237,42 @@
            col = mix(col, cliffCol * 0.85, wC);
            // Troughs of the ground swells sit slightly darker than their crests.
            col *= mix(0.86, 1.08, vLayers.w);
-           diffuseColor.rgb *= col;
            gNrm = normalize(mix(mix(nS, nG, wG), nC, wC));
-           gRough = mix(0.92, mix(0.85, 0.7, wBed), wG);`
+           gRough = mix(0.92, mix(0.85, 0.7, wBed), wG);
+           if (uWet.x > 0.0) {
+             float wet = uWet.x, dist = length(vViewPosition);
+             float hard = max(wG, wC);
+             // Water runs off into the troughs between swells.
+             float rag = (mottle - 0.5) * 0.4 + (pB - 0.5) * 0.6 + (micro - 0.5) * 0.1;
+             float level = vLayers.w + rag;
+             // Within a trough the water stands in separate hollows a few meters across.
+             float basin = level + (vn(wp * 0.28 + 211.0) - 0.5) * 0.7 + (mottle - 0.5) * 0.2;
+             float flat_ = (1.0 - smoothstep(0.02, 0.08, slope)) * (1.0 - wC);
+             float fill = smoothstep(0.35, 1.0, wet);
+             float damp = max(1.0 - smoothstep(0.1, 0.45, level), 1.0 - smoothstep(0.05, 0.3, basin)) * (1.0 - wC);
+             // Porous sand drinks it in; stone and packed soil hold shallow pools.
+             float brim = 0.04 - (1.0 - fill) * 0.3;
+             float grit = mix((sl - 0.4) * 0.12, (mix(gl, bl, wBed) - mix(0.19, 0.15, wBed)) * 0.35, wG);
+             float soft = 0.03 + smoothstep(20.0, 120.0, dist) * 0.08;
+             wetPool = (1.0 - smoothstep(brim - soft, brim + soft, basin + grit)) * flat_ * smoothstep(0.0, 0.3, fill) * smoothstep(0.4, 0.9, wG);
+             float soakK = wet * (0.85 + 0.15 * mottle);
+             col = wetAlbedo(col, mix(0.66, 0.62, hard), soakK);
+             // Damp patches show while sand is soaking or drying and even out once it is soaked through.
+             float sandDamp = damp * mix(1.0, 0.25, smoothstep(0.6, 1.0, wet));
+             col *= 1.0 - wet * mix(sandDamp * 0.36, damp * 0.25, wG);
+             col = mix(col, mix(col, vec3(dot(col, vec3(0.333))), 0.3) * 0.6, wetPool);
+             // Bare stone shines more than loose gravel; sand stays matte.
+             float stone = mix(0.35, 0.9, max(wBed, wSoil * 0.7)) * (1.0 - wDrift * 0.7);
+             stone *= 0.6 + 0.7 * smoothstep(0.3, 0.7, mottle) + damp * 0.3;
+             wetSheen = wet * mix(sandDamp * 0.08, mix(stone, 0.4, wC), hard);
+             if (dist < 24.0 && uWet.y > 0.0 && wetPool > 0.02) {
+               wetRing = (wetRings(wp, 0.7, 0.0) + wetRings(wp, 1.0, 3.3)) * (1.0 - smoothstep(10.0, 24.0, dist));
+             }
+             gNrm = normalize(mix(gNrm, vec3(0.0, 0.0, 1.0), wetPool * 0.85));
+             gRough = mix(gRough, mix(0.88, 0.62, hard), wet * 0.8);
+             gRough = mix(gRough, 0.4, wetPool);
+           }
+           diffuseColor.rgb *= col;`
         )
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;')
         .replace(
@@ -264,7 +311,27 @@
            vec3 tX = normalize(cross(wn, vec3(0.0, 0.0, 1.0)));
            vec3 tZ = cross(tX, wn);
            vec3 pn = normalize(wn + (tX * gNrm.x + tZ * gNrm.y) * 0.9);
-           normal = normalize((viewMatrix * vec4(pn, 0.0)).xyz);`
+           normal = normalize((viewMatrix * vec4(pn, 0.0)).xyz);
+           if (uWet.x > 0.0) {
+             // Soften the fine relief the sky is mirrored in, so it never sparkles.
+             float far = smoothstep(10.0, 80.0, length(vViewPosition));
+             wetN = normalize(mix(pn, normalize(vWNrm), mix(0.6, 0.95, far)));
+             wetN = normalize(mix(wetN, vec3(0.0, 1.0, 0.0), wetPool * 0.8));
+             wetCloud = mix(0.7, 1.3, smoothstep(0.3, 0.7, pA));
+           }`
+        )
+        .replace(
+          '#include <lights_fragment_end>',
+          `#include <lights_fragment_end>
+           if (uWet.x > 0.0) {
+             vec3 V = normalize(cameraPosition - vWPos);
+             vec3 film = wetSky(V, wetN, 0.7) * wetSheen * 1.3;
+             vec3 pool = (wetSky(V, wetN, 0.15) * 1.1 + uWetSky.rgb * 0.1) * wetCloud;
+             vec3 add = mix(film, pool, wetPool);
+             add += uWetSky.rgb * wetRing * wetPool * 0.5 * (1.0 + uWet.w * 2.0);
+             reflectedLight.indirectSpecular = reflectedLight.indirectSpecular * (1.0 - wetPool * 0.6) + add;
+             reflectedLight.directSpecular *= 1.0 - wetPool * 0.5;
+           }`
         );
     };
     return mat;
@@ -484,7 +551,16 @@
         if (!first) paint();
       }
 
-      return { group, mesh, heightAt, surfaceAt, refreshSpice, clearStones };
+      let soaked = 0;
+      /** Loose stones darken with the ground they lie on. */
+      function soak(w) {
+        if (w === soaked) return;
+        soaked = w;
+        rockMat.color.setRGB(1 - 0.38 * w, 1 - 0.42 * w, 1 - 0.46 * w);
+        rockMat.roughness = 1 - 0.45 * w;
+      }
+
+      return { group, mesh, heightAt, surfaceAt, refreshSpice, clearStones, soak };
     },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

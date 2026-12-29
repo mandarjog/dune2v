@@ -14,8 +14,51 @@
    * Darken a lit scene under storm cloud and lift it again with each flash.
    * Call after the scene's usual light is set. `k` scales how deep the gloom goes.
    */
+  // ---------- wet ground ----------
+  // Shared by every terrain shader. uWet: how soaked the ground is, rain falling, time, flash.
+  // uWetSky: the light of the sky mirrored in it. uWetBolt: the way toward the last strike.
+  const WET_U = { uWet: { value: new Float32Array(4) }, uWetSky: { value: new Float32Array(4) }, uWetBolt: { value: new Float32Array(4) } };
+  const WET_GLSL = `
+    uniform vec4 uWet; uniform vec4 uWetSky; uniform vec4 uWetBolt;
+    float wetSheen = 0.0, wetPool = 0.0, wetRing = 0.0; vec3 wetN = vec3(0.0, 1.0, 0.0);
+    // Water in the pores darkens a surface and deepens its color.
+    vec3 wetAlbedo(vec3 c, float dark, float k) {
+      float l = dot(c, vec3(0.3, 0.55, 0.15));
+      vec3 w = max(vec3(0.0), mix(vec3(l), c, 1.35)) * dark;
+      return mix(c, w, k);
+    }
+    // The sky seen in a film of water. rough spreads the reflection.
+    vec3 wetSky(vec3 V, vec3 N, float rough) {
+      vec3 R = reflect(-V, N);
+      R.y = abs(R.y);
+      float c = clamp(dot(N, V), 0.0, 1.0), m = 1.0 - c;
+      float F = 0.03 + mix(0.75, 0.3, rough) * m * m * m * m * mix(m, 1.0, rough);
+      vec3 sky = uWetSky.rgb * mix(1.15, 0.8, smoothstep(0.05, 0.8, R.y));
+      if (uWet.w > 0.001) {
+        vec3 at = normalize(vec3(uWetBolt.x, 0.3, uWetBolt.y) + vec3(1e-4, 0.0, 0.0));
+        float near = max(dot(R, at), 0.0);
+        sky += vec3(0.62, 0.7, 1.0) * uWet.w * (0.12 + pow(near, mix(14.0, 6.0, rough)) * 1.1);
+      }
+      return sky * F;
+    }
+  `;
+  function soak(s, L, gain) {
+    const w = s.hold === 'rain' ? 1 : s.wet || 0, U = WET_U.uWet.value;
+    U[0] = w;
+    if (w <= 0) return;
+    const f = (s.flash || 0) * (gain == null ? 1 : gain);
+    U[1] = s.rain || 0; U[2] = (s.clock || 0) % 600; U[3] = f;
+    // The fog has just been lit up by the flash; the shader adds that light back by direction.
+    const c = L.scene.fog.color, S = WET_U.uWetSky.value, t = f > 0 && s.rain > 0 ? f * 0.4 : 0;
+    S[0] = (c.r - 0.5 * t) / (1 - t); S[1] = (c.g - 0.56 * t) / (1 - t); S[2] = (c.b - 0.72 * t) / (1 - t);
+  }
+
   function shade(s, L, k, gain) {
     const r = (s.rain || 0) * k, f = (s.flash || 0) * (gain == null ? 1 : gain);
+    light(s, L, r, f);
+    soak(s, L, gain);
+  }
+  function light(s, L, r, f) {
     if (r <= 0) return;
     L.sun.intensity *= 1 - 0.8 * r;
     L.sun.color.lerp(L.cool, 0.8 * r);
@@ -418,6 +461,7 @@
         api.drift.y += s.dir.y * 0.006 * (dt || 0);
         drops.update(s, cam, terrain.heightAt(cam.x, cam.z), mode, R, dt);
         bolts.update(s, cam, terrain, mode, R, facing);
+        WET_U.uWetBolt.value[0] = mode === 2 ? 0 : bolts.angle.x; WET_U.uWetBolt.value[1] = mode === 2 ? -1 : bolts.angle.z;
       },
       shield(s, o, dust, dt) {
         if (s) glass.update(s, o, dust, dt);
@@ -428,5 +472,5 @@
     return api;
   }
 
-  D.FPRain = { create, shade, lights, GLOOM };
+  D.FPRain = { create, shade, lights, GLOOM, wetU: WET_U, wetGLSL: WET_GLSL };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -321,22 +321,70 @@
       transformed.y += ch - smoothstep(0.1, 1.2, abs(ch)) * 2.2;
     }`;
 
+  // Rain-soaked ground. Applied after each surface is built, so patched copies of the bodies keep it.
+  const WET_GROUND = `
+    if (uWet.x > 0.0) {
+      float wet = uWet.x, hard = max(rmask, smoothstep(0.3, 0.5, cliff));
+      float foot = max(length(gdx), length(gdy)), blurW = smoothstep(0.5, 3.0, foot);
+      // Hollows and the low ground between crests gather water.
+      float hollow = clamp((1.02 - occ * 1.15) * 4.0, -0.4, 1.0);
+      float gather = (n2.r - 0.5) * 1.7 + (n3.r - 0.5) * 0.5 + (n1.g - 0.5) * 0.8 + hollow * 0.5 - crest * 0.6;
+      float level = (1.0 - smoothstep(0.02, 0.12, 1.0 - base.y)) * (1.0 - smoothstep(0.05, 0.3, cliff));
+      float fill = smoothstep(0.35, 1.0, wet);
+      float damp = smoothstep(0.12, 0.65, gather) * mix(0.5, 1.0, level);
+      float brim = 0.5 + (1.0 - fill) * 0.4;
+      float edgeW = 0.04 + blurW * 0.12;
+      wetPool = smoothstep(brim - edgeW, brim + edgeW, gather - rh * 0.2 * rmask) * level * smoothstep(0.0, 0.3, fill) * 0.85 * rmask;
+      wetPool *= 1.0 - smoothstep(0.2, 0.6, spice) * 0.8;
+      col = wetAlbedo(col, mix(0.66, 0.7, hard), wet);
+      float sandDamp = damp * mix(1.0, 0.25, smoothstep(0.6, 1.0, wet));
+      col *= 1.0 - mix(sandDamp, damp, hard) * wet * 0.2;
+      col = mix(col, mix(col, vec3(dot(col, vec3(0.333))), 0.35) * 0.55, wetPool);
+      wetSheen = wet * mix(sandDamp * 0.06, 0.45 + 0.45 * smoothstep(-0.2, 0.25, rh) + 0.3 * (n2.g - 0.5), hard);
+      dn *= 1.0 - wetPool * 0.9;
+      gR = mix(gR, mix(0.85, 0.6, hard), wet * 0.7);
+      wetN = normalize(base + vec3(dn.x, 0.0, dn.y) * mix(0.5, 0.2, blurW));
+      gE *= 1.0 - wet * 0.6;
+    }
+    gSh = shadowT;`;
+  const WET_STONE = `
+    if (uWet.x > 0.0) {
+      diffuseColor.rgb = wetAlbedo(diffuseColor.rgb, 0.66, uWet.x);
+      wetSheen = uWet.x * 0.6;
+      wetN = normalize(mix(normalize(gN), n, 0.5));
+    }`;
+  const WET_OTHER = `
+    if (uWet.x > 0.0) diffuseColor.rgb = wetAlbedo(diffuseColor.rgb, 0.64, uWet.x);`;
+  const WET_LIGHT = `
+    if (uWet.x > 0.0) {
+      vec3 V = normalize(cameraPosition - vW);
+      // From high above, a true mirror of the sky would all but vanish, so lift it a little.
+      vec3 over = uWetSky.rgb + vec3(0.62, 0.7, 1.0) * uWet.w * 0.35;
+      float tilt = clamp(0.6 + dot(wetN.xz, normalize(uSun.xz + 1e-4)) * 2.5, 0.0, 1.6);
+      vec3 film = (wetSky(V, wetN, 0.6) * 1.2 + over * 0.07 * tilt) * wetSheen;
+      vec3 pool = wetSky(V, wetN, 0.1) * 0.9 + over * 0.36;
+      reflectedLight.indirectSpecular = reflectedLight.indirectSpecular * (1.0 - wetPool * 0.5) + mix(film, pool, wetPool);
+    }`;
+
   function patch(mat, key, U, vertHead, vertBody, fragHead, fragBody, lift, tail) {
+    const W = D.FPRain;
+    if (W) fragBody = fragBody.includes('\n    gSh = shadowT;') ? fragBody.replace('\n    gSh = shadowT;', WET_GROUND) : fragBody + (fragBody.includes('bool isCliff') ? WET_STONE : WET_OTHER);
     mat.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, U);
+      if (W) Object.assign(sh.uniforms, W.wetU);
       sh.vertexShader = sh.vertexShader
         .replace('#include <common>', '#include <common>\nvarying vec3 vW; varying vec3 vWN;' + CHURN_VHEAD + vertHead)
         .replace('#include <begin_vertex>', '#include <begin_vertex>\n' + lift)
         .replace('#include <project_vertex>', `#include <project_vertex>
           vW = (modelMatrix * vec4(transformed, 1.0)).xyz; vWN = normalize(mat3(modelMatrix) * objectNormal); ${vertBody}`);
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>' + GLSL_COMMON + fragHead)
+        .replace('#include <common>', '#include <common>' + GLSL_COMMON + (W ? W.wetGLSL : '') + fragHead)
         .replace('#include <map_fragment>', fragBody)
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gR;')
         .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(normalize(gN), 0.0)).xyz);')
         .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += gE;')
         .replace('#include <fog_fragment>', tail || '#include <fog_fragment>')
-        .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directDiffuse *= mix(0.25, 1.0, gSh); reflectedLight.directSpecular *= gSh;')
+        .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directDiffuse *= mix(0.25, 1.0, gSh); reflectedLight.directSpecular *= gSh;' + (W ? WET_LIGHT : ''))
         .replace('#include <opaque_fragment>', tail ? '#include <opaque_fragment>' : GLSL_TAIL);
     };
     mat.customProgramCacheKey = () => key;
