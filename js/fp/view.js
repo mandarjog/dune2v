@@ -2810,7 +2810,11 @@
     if (own) own.obj.visible = false;
     backdrop.airPass(true);
     if (cmd || st.flight) composer.render(dt);
-    else nearShadows.render(composer, dt, terrain);
+    else {
+      if (D.FPScatter) D.FPScatter.show(THREE, scene, camera, sun, terrain, game);
+      nearShadows.render(composer, dt, terrain);
+      if (D.FPScatter) D.FPScatter.hide();
+    }
     backdrop.airPass(false);
     if (own) own.obj.visible = seen;
     D.FPRecorder.frame();
