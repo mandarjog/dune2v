@@ -3,10 +3,6 @@
   'use strict';
   const D = (global.Dune2 = global.Dune2 || {});
 
-  function key(x, y) {
-    return y * 4096 + x;
-  }
-
   function heuristic(ax, ay, bx, by) {
     // Octile
     const dx = Math.abs(ax - bx);
@@ -43,41 +39,169 @@
     return Date.now();
   }
 
-  /** Min-heap of { i, c } by cost c */
-  function heapPush(h, node) {
-    h.push(node);
-    let i = h.length - 1;
-    while (i > 0) {
-      const p = (i - 1) >> 1;
-      if (h[p].c <= h[i].c) break;
-      const t = h[p];
-      h[p] = h[i];
-      h[i] = t;
-      i = p;
+  const DX = Int8Array.from(NEIGHBORS, (nb) => nb[0]);
+  const DY = Int8Array.from(NEIGHBORS, (nb) => nb[1]);
+  const DIAG_EXTRA = Math.SQRT2 - 1;
+
+  // Scratch buffers reused by every search; searches never nest.
+  // A tile is part of the current A* search only while mark[i] >= gen
+  // (gen: seen, gen + 1: closed), so the buffers are never cleared.
+  let mark = new Uint32Array(0);
+  let gScore = new Float64Array(0);
+  let cameFrom = new Int32Array(0);
+  let gen = 0;
+  let openF = new Float64Array(1024);
+  let openTile = new Int32Array(1024);
+
+  function beginSearch(n) {
+    if (mark.length < n) {
+      mark = new Uint32Array(n);
+      gScore = new Float64Array(n);
+      cameFrom = new Int32Array(n);
+      gen = 0;
+    } else if (gen > 0xfffffff0) {
+      mark.fill(0);
+      gen = 0;
     }
+    gen += 2;
+    return gen;
   }
 
-  function heapPop(h) {
-    const n = h.length;
-    if (!n) return null;
-    const out = h[0];
-    const last = h.pop();
-    if (n === 1) return out;
-    h[0] = last;
+  function growOpen() {
+    const f = new Float64Array(openF.length * 2);
+    const t = new Int32Array(openF.length * 2);
+    f.set(openF);
+    t.set(openTile);
+    openF = f;
+    openTile = t;
+  }
+
+  /** Min-heap of (cost, tile) in openF/openTile, used by the flow field. */
+  function heapPush(n, c, tile) {
+    if (n === openF.length) growOpen();
+    let i = n;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (openF[p] <= c) break;
+      openF[i] = openF[p];
+      openTile[i] = openTile[p];
+      i = p;
+    }
+    openF[i] = c;
+    openTile[i] = tile;
+  }
+
+  /** Drop the root of a heap of n entries. */
+  function heapPop(n) {
+    n--;
+    const c = openF[n];
+    const tile = openTile[n];
     let i = 0;
     for (;;) {
       const l = i * 2 + 1;
       const r = l + 1;
       let s = i;
-      if (l < h.length && h[l].c < h[s].c) s = l;
-      if (r < h.length && h[r].c < h[s].c) s = r;
+      let sc = c;
+      if (l < n && openF[l] < sc) {
+        s = l;
+        sc = openF[l];
+      }
+      if (r < n && openF[r] < sc) s = r;
       if (s === i) break;
-      const t = h[s];
-      h[s] = h[i];
-      h[i] = t;
+      openF[i] = openF[s];
+      openTile[i] = openTile[s];
       i = s;
     }
-    return out;
+    openF[i] = c;
+    openTile[i] = tile;
+  }
+
+  let lastExpanded = 0;
+
+  /** A* between two distinct walkable tiles. Leaves its node count in lastExpanded. */
+  function search(map, sx, sy, gx, gy) {
+    const maxNodes = D.config.path.maxNodes;
+    let expanded = 0;
+    const w = map.width;
+    const h = map.height;
+    const tiles = map.tiles;
+    const blocked = map.blocked;
+    const cliff = D.config.terrain.CLIFF;
+    const seen = beginSearch(w * h);
+    const closed = seen + 1;
+    const si = sy * w + sx;
+    const gi = gy * w + gx;
+    mark[si] = seen;
+    gScore[si] = 0;
+    openF[0] = heuristic(sx, sy, gx, gy);
+    openTile[0] = si;
+    let size = 1;
+
+    while (size > 0 && expanded < maxNodes) {
+      // Lowest f wins, the earliest slot on ties, and the last slot fills
+      // the gap. Paths depend on this exact order, so keep it.
+      let bi = 0;
+      let bf = openF[0];
+      for (let i = 1; i < size; i++) {
+        if (openF[i] < bf) {
+          bf = openF[i];
+          bi = i;
+        }
+      }
+      const ci = openTile[bi];
+      size--;
+      openF[bi] = openF[size];
+      openTile[bi] = openTile[size];
+      if (mark[ci] === closed) continue;
+      mark[ci] = closed;
+      expanded++;
+
+      if (ci === gi) {
+        // Reconstruct, leaving out the start tile. The open list is free now.
+        let len = 0;
+        for (let k = gi; k !== si; k = cameFrom[k]) openTile[len++] = k;
+        const path = [];
+        for (let j = len - 1; j >= 0; j--) {
+          const k = openTile[j];
+          const px = k % w;
+          path.push({ x: px + 0.5, y: (k - px) / w + 0.5 });
+        }
+        lastExpanded = expanded;
+        return path;
+      }
+
+      const cx = ci % w;
+      const cy = (ci - cx) / w;
+      const base = gScore[ci];
+      // Same walkability test as D.Map.isWalkable and canStep.
+      const east = cx + 1 < w && !blocked[ci + 1] && tiles[ci + 1] !== cliff;
+      const west = cx > 0 && !blocked[ci - 1] && tiles[ci - 1] !== cliff;
+      const south = cy + 1 < h && !blocked[ci + w] && tiles[ci + w] !== cliff;
+      const north = cy > 0 && !blocked[ci - w] && tiles[ci - w] !== cliff;
+      for (let d = 0; d < 8; d++) {
+        const dx = DX[d];
+        const dy = DY[d];
+        if ((dx > 0 && !east) || (dx < 0 && !west)) continue;
+        if ((dy > 0 && !south) || (dy < 0 && !north)) continue;
+        const ni = ci + dy * w + dx;
+        const mk = mark[ni];
+        if (mk === closed) continue;
+        const tentative = base + (d < 4 ? 1 : Math.SQRT2);
+        if (mk === seen && !(tentative < gScore[ni])) continue;
+        if (d >= 4 && (blocked[ni] || tiles[ni] === cliff)) continue;
+        mark[ni] = seen;
+        cameFrom[ni] = ci;
+        gScore[ni] = tentative;
+        const ax = Math.abs(cx + dx - gx);
+        const ay = Math.abs(cy + dy - gy);
+        if (size === openF.length) growOpen();
+        openF[size] = tentative + (Math.max(ax, ay) + DIAG_EXTRA * Math.min(ax, ay));
+        openTile[size] = ni;
+        size++;
+      }
+    }
+    lastExpanded = expanded;
+    return null;
   }
 
   /**
@@ -230,12 +354,8 @@
       const h = map.height;
       const n = w * h;
       // Float64: Float32 + heap "stale" checks (c !== cost[i]) dropped most nodes
-      const cost = new Float64Array(n);
-      const next = new Int32Array(n);
-      for (let i = 0; i < n; i++) {
-        cost[i] = Infinity;
-        next[i] = -1;
-      }
+      const cost = new Float64Array(n).fill(Infinity);
+      const next = new Int32Array(n).fill(-1);
 
       const gi = gy * w + gx;
       cost[gi] = 0;
@@ -265,44 +385,54 @@
             ? D.config.path.flowMaxCost
             : 160;
 
-      const heap = [];
-      heapPush(heap, { i: gi, c: 0 });
+      const tiles = map.tiles;
+      const blocked = map.blocked;
+      const cliff = D.config.terrain.CLIFF;
+      heapPush(0, 0, gi);
+      let size = 1;
       let reached = 1;
 
-      while (heap.length) {
-        const cur = heapPop(heap);
-        if (!cur) break;
+      while (size) {
+        const cc = openF[0];
+        const ci = openTile[0];
+        heapPop(size--);
         // Stale heap entry (decrease-key via re-insert)
-        if (cur.c > cost[cur.i]) continue;
-        if (cur.c > maxCost) continue;
+        if (cc > cost[ci]) continue;
+        if (cc > maxCost) continue;
 
-        if (needMark && needMark[cur.i]) {
-          needMark[cur.i] = 0;
+        if (needMark && needMark[ci]) {
+          needMark[ci] = 0;
           needLeft--;
           // All unit starts reached → path to goal is fully defined for them
           if (needLeft <= 0) break;
         }
 
-        const cx = cur.i % w;
-        const cy = (cur.i / w) | 0;
-        const base = cost[cur.i];
+        const cx = ci % w;
+        const cy = (ci / w) | 0;
+        const base = cost[ci];
 
         for (let ni = 0; ni < 8; ni++) {
-          const dx = NEIGHBORS[ni][0];
-          const dy = NEIGHBORS[ni][1];
-          const edge = NEIGHBORS[ni][2];
+          const dx = DX[ni];
+          const dy = DY[ni];
           const nx = cx + dx;
           const ny = cy + dy;
-          if (!canStep(map, cx, cy, nx, ny)) continue;
-          // Expand *from goal outward*: neighbor is farther from goal.
-          // Next step for neighbor toward goal is the current cell.
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
           const nj = ny * w + nx;
-          const tentative = base + edge;
+          const tentative = base + (ni < 4 ? 1 : Math.SQRT2);
+          // Same test as canStep, after the cheaper cost test.
           if (tentative < cost[nj] && tentative <= maxCost) {
+            if (blocked[nj] || tiles[nj] === cliff) continue;
+            if (ni >= 4) {
+              const a = ci + dx;
+              const b = ci + dy * w;
+              if (blocked[a] || tiles[a] === cliff || blocked[b] || tiles[b] === cliff) continue;
+            }
+            // Expand *from goal outward*: neighbor is farther from goal.
+            // Next step for neighbor toward goal is the current cell.
             if (cost[nj] === Infinity) reached++;
             cost[nj] = tentative;
-            next[nj] = cur.i;
-            heapPush(heap, { i: nj, c: tentative });
+            next[nj] = ci;
+            heapPush(size++, tentative, nj);
           }
         }
       }
@@ -555,7 +685,6 @@
 
     find(map, x0, y0, x1, y1) {
       const t0 = nowMs();
-      let expanded = 0;
 
       // Units can drift onto blocked tiles (buildings/cliffs) after combat push;
       // snap start so we don't hard-fail pathing and flash "stuck".
@@ -584,71 +713,9 @@
         return [{ x: gx + 0.5, y: gy + 0.5 }];
       }
 
-      const maxNodes = D.config.path.maxNodes;
-      const open = [];
-      const came = new Map();
-      const gScore = new Map();
-      const fScore = new Map();
-      const closed = new Set();
-
-      const sk = key(sx, sy);
-      gScore.set(sk, 0);
-      fScore.set(sk, heuristic(sx, sy, gx, gy));
-      open.push({ x: sx, y: sy, f: fScore.get(sk) });
-
-      while (open.length && expanded < maxNodes) {
-        // pop lowest f
-        let bi = 0;
-        for (let i = 1; i < open.length; i++) {
-          if (open[i].f < open[bi].f) bi = i;
-        }
-        const cur = open[bi];
-        open[bi] = open[open.length - 1];
-        open.pop();
-        const ck = key(cur.x, cur.y);
-        if (closed.has(ck)) continue;
-        closed.add(ck);
-        expanded++;
-
-        if (cur.x === gx && cur.y === gy) {
-          // reconstruct
-          const path = [];
-          let cx = cur.x;
-          let cy = cur.y;
-          path.push({ x: cx + 0.5, y: cy + 0.5 });
-          let k = key(cx, cy);
-          while (came.has(k)) {
-            const p = came.get(k);
-            cx = p.x;
-            cy = p.y;
-            path.push({ x: cx + 0.5, y: cy + 0.5 });
-            k = key(cx, cy);
-          }
-          path.reverse();
-          // drop first if it's start tile
-          if (path.length > 1) path.shift();
-          D.Path._record(nowMs() - t0, expanded, true);
-          return path;
-        }
-
-        for (const [dx, dy, costN] of NEIGHBORS) {
-          const nx = cur.x + dx;
-          const ny = cur.y + dy;
-          if (!canStep(map, cur.x, cur.y, nx, ny)) continue;
-          const nk = key(nx, ny);
-          if (closed.has(nk)) continue;
-          const tentative = (gScore.get(ck) || 0) + costN;
-          if (tentative < (gScore.get(nk) ?? Infinity)) {
-            came.set(nk, { x: cur.x, y: cur.y });
-            gScore.set(nk, tentative);
-            const f = tentative + heuristic(nx, ny, gx, gy);
-            fScore.set(nk, f);
-            open.push({ x: nx, y: ny, f });
-          }
-        }
-      }
-      D.Path._record(nowMs() - t0, expanded, false);
-      return null;
+      const path = search(map, sx, sy, gx, gy);
+      D.Path._record(nowMs() - t0, lastExpanded, !!path);
+      return path;
     },
 
     canStep,
