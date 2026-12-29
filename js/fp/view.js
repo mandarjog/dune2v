@@ -41,6 +41,7 @@
   const wrecks = [];
   const remains = []; // fallen soldiers and burnt-out hulls
   let pennants = null;
+  let cabin = null; // the inside of the tank being driven
   let numbers = null; // painted on tanks and buildings in the first-person view
   const breeze = { x: 0, z: -1.5 };
   const keys = Object.create(null);
@@ -161,7 +162,7 @@
        </div>
        <div class="fp-squad"></div>
        <div class="fp-keys">
-         <b>W/S</b> drive · <b>A/D</b> steer · <b>Mouse</b> aim · <b>Click/Space</b> fire<br>
+         <b>W/S</b> drive · <b>A/D</b> steer · <b>Mouse</b> aim · <b>Click/Space</b> fire · <b>V</b> cockpit<br>
          <b>F</b> squad fire · <b>G</b> follow me · <b>X</b> hold · <b>Tab</b> free mouse · <b>M</b> voice · <b>R</b> record · <b>Esc Esc</b> exit
        </div>
        <div class="fp-keys fp-flykeys">
@@ -345,6 +346,7 @@
     weather = D.FPWeather.create(THREE, scene);
     pennants = D.FPWW1.flags(scene);
     numbers = D.FPNumbers.batch(scene);
+    cabin = D.FPCabin.create(THREE, scene);
 
     const A = D.FPAssets.addons;
     const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
@@ -358,11 +360,14 @@
     ao.overrideVisibility = () => {
       hide();
       backdrop.sky.visible = backdrop.horizon.visible = weather.group.visible = fx.group.visible = false;
+      cabin.hide = cabin.mesh.visible;
+      cabin.mesh.visible = false;
       for (const v of worms.values()) v.falls.visible = false;
     };
     const restore = ao.restoreVisibility.bind(ao);
     ao.restoreVisibility = () => {
       restore();
+      cabin.mesh.visible = cabin.hide;
       backdrop.sky.visible = backdrop.horizon.visible = weather.group.visible = fx.group.visible = true;
       for (const v of worms.values()) v.falls.visible = true;
     };
@@ -639,7 +644,41 @@
     }
     // Moving the mouse right turns clockwise on the map.
     st.look += (e.movementX || 0) * s;
-    st.pitch = Math.max(LOWEST, Math.min(0.45, st.pitch - (e.movementY || 0) * s));
+    const [lo, hi] = inCabin() ? D.FPCabin.PITCH : [LOWEST, 0.45];
+    st.pitch = Math.max(lo, Math.min(hi, st.pitch - (e.movementY || 0) * s));
+  }
+
+  const inCabin = () => st.active && !st.flight && st.cockpit && cabin.mesh.visible;
+  function setFov(f) {
+    if (camera.fov === f) return;
+    camera.fov = f;
+    camera.updateProjectionMatrix();
+    fx.resize((els.view.clientHeight || 600) * renderer.getPixelRatio(), f);
+  }
+  function leaveCabin() {
+    st.cockpit = false;
+    cabin.leave();
+    els.hud.classList.remove('inside');
+    setFov(70);
+  }
+  /** Duck inside the tank, or climb back to the hatch. */
+  function toggleCabin() {
+    if (st.cockpit) return leaveCabin();
+    const v = units.get(st.unitId);
+    if (!v || !v.info.nation) return;
+    st.cockpit = true;
+    const id = st.unitId, nation = v.info.nation;
+    const go = () => {
+      if (!st.active || st.flight || !st.cockpit || st.unitId !== id) return;
+      st.pitch = Math.max(D.FPCabin.PITCH[0], Math.min(D.FPCabin.PITCH[1], st.pitch));
+      cabin.enter(nation);
+      els.hud.classList.add('inside');
+      setFov(D.FPCabin.FOV);
+    };
+    if (cabin.ready(nation)) return go();
+    cabin.load(nation).then(go, () => {
+      if (st.active && st.cockpit && !st.flight) (st.cockpit = false), toast('The cockpit view could not be loaded');
+    });
   }
 
   function toast(text) {
@@ -697,6 +736,7 @@
       }
       const kind = D.config.units[u.type].weapon.kind;
       st.recoil = kind === 'shell' ? 1 : 0.25;
+      cabin.flare(kind === 'shell' ? 1 : 0.4);
       st.shake = Math.max(st.shake, kind === 'shell' ? 0.5 : 0.08);
       st.hudAt = 0;
       consumeFx();
@@ -1388,7 +1428,7 @@
           const to = F().facingFromDir(wx, wz);
           v.flag = v.flag != null ? F().turnToward(v.flag, to, 5 * dt) : to;
           if (!isMe && !cmd) pennants.add(v.obj, v.flag, (u.id * 1.7) % 6.28);
-          if (!cmd && v.marks && dist < 60) {
+          if (!cmd && v.marks && dist < 60 && !(isMe && inCabin())) {
             v.obj.updateMatrixWorld(true);
             for (const s of v.marks) numbers.add(s.host ? v.parts.turret.matrixWorld : v.obj.matrixWorld, s, u.id, camera.position);
           }
@@ -1675,7 +1715,8 @@
       pos = v.obj.localToWorld(local);
     }
     let look = st.look, pitch = st.pitch;
-    const peek = v.info.peek;
+    const inside = inCabin();
+    const peek = inside ? null : v.info.peek;
     if (peek) {
       // These tracks are hidden from the seat, so looking well down draws the view out
       // over the nearer one.
@@ -1708,6 +1749,15 @@
     camera.rotation.x = pitch + st.recoil * 0.025 + v.tilt * 0.25 * Math.cos(F().angleDiff(v.hull, st.look));
     camera.rotation.z = v.roll * 0.2;
     camera.updateMatrixWorld();
+    if (inside) {
+      // Daylight through the port lends the steel a little of its color.
+      const c = mood.sun, grey = (c[0] + c[1] + c[2]) / 3, dim = 1 - D.Weather.forGame(game).storm * 0.25 - st.hurt * 0.3;
+      cabin.update(camera, {
+        hull: v.hull, look, pitch: camera.rotation.x - st.recoil * 0.025, roll: v.roll * 0.8,
+        speed: Math.min(1, sp * 1.5), time: st.time, kick: st.recoil + st.shake * 0.4,
+        light: c.map((k) => (0.7 + 0.3 * (k / grey)) * dim), exposure: renderer.toneMappingExposure,
+      }, dt);
+    }
   }
 
   function updateHud(u) {
@@ -2127,7 +2177,12 @@
     }
     grade.uniforms.time.value = st.time % 10;
     grade.uniforms.hurt.value = st.hurt;
+    // From inside, the tank's own hull and barrel stay out of sight.
+    const own = inCabin() && units.get(st.unitId);
+    const seen = own && own.obj.visible;
+    if (own) own.obj.visible = false;
     composer.render(dt);
+    if (own) own.obj.visible = seen;
     D.FPRecorder.frame();
 
     if (st.time >= st.hudAt) {
@@ -2203,6 +2258,7 @@
       st.unitId = u.id;
       st.look = u.facing;
       st.pitch = -0.05;
+      st.cockpit = false;
       st.peekSide = 0;
       st.lastHp = u.hp;
       openView(u.type);
@@ -2212,6 +2268,7 @@
       v.obj.position.copy(worldPoint(u.x, u.y, 0));
       v.obj.rotation.set(0, F().yaw(u.facing), 0);
       camera.position.copy(v.obj.position);
+      if (v.info.nation) cabin.load(v.info.nation).catch(() => {});
       toast('Driving ' + entityName(u));
       D.FPVoice.say('enter', true);
       return Promise.resolve(true);
@@ -2259,6 +2316,7 @@
     exit(reason) {
       st.pendingEnter = null;
       if (!st.active) return;
+      if (!st.flight) leaveCabin();
       st.active = false;
       st.tac3d = false;
       if (D.Command && D.Command.endInset) D.Command.endInset();
@@ -2364,6 +2422,9 @@
           break;
         case 'Space':
           if (!e.repeat) tryFire(true);
+          break;
+        case 'KeyV':
+          if (!e.repeat) toggleCabin();
           break;
         case 'KeyF':
           if (!e.repeat) command('fire');
@@ -2566,7 +2627,7 @@
 
     /** Debug handle for inspection and control self-tests. */
     debug() {
-      return { THREE, scene, camera, renderer, composer, ao, sunDir, sun, hemi, grade, backdrop, weather, fx, remains, mood: moodName, moodK, units, buildings, terrain, craft, state: st };
+      return { THREE, scene, camera, renderer, composer, ao, sunDir, sun, hemi, grade, backdrop, weather, fx, remains, mood: moodName, moodK, units, buildings, terrain, craft, cabin, state: st };
     },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

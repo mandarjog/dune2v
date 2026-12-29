@@ -134,6 +134,7 @@ In single player, click **Enter vehicle** and then one of your vehicles, or sele
 | F | Nearby units fire at your target |
 | G | Nearby units follow you |
 | X | Nearby units hold position |
+| V | Switch between the view from the hatch and the cockpit inside the tank |
 | Tab | Free the mouse |
 | M | Switch voice callouts between English, Multilingual and Off |
 | R | Start or stop recording a video |
@@ -144,6 +145,8 @@ The **Voice** button, or **M**, switches the callouts. **English**, the default,
 The **Record** button, or **R**, records the 3D view with its sound effects in a vehicle or the ornithopter. Stopping or leaving the view downloads the clip. Clips leave out the HUD and the spoken voice callouts.
 
 While you drive, each tank has weak spots, and the target label names the one under your crosshair. Two hits on the **tracks** immobilize the tank, though it can still shoot. A hit in the **crew** compartment is critical: the first sets it belching smoke and the second destroys it. Hits elsewhere do normal damage.
+
+**V** takes you inside the tank, into a crew compartment of that army's pattern. Its vision port swings round after your aim. Press **V** again to come back up.
 
 Looking down from the driver's seat shows your own tracks running. Each track throws dust up behind it as it moves. On tanks whose hull hides the tracks, lowering the view further draws the camera out beside one of them.
 

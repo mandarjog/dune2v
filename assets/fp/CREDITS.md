@@ -33,3 +33,9 @@ Ground sounds (assets/fp/ground.m4a). The sand is filtered audio from a clip gen
 - driving on gravel: [car tire on gravel rear cu](https://freesound.org/s/577504/) by TRP
 - thrown gravel: [Gravel Impacts and Falls](https://freesound.org/s/179341/) by lolamadeus
 - pebbles striking: [Small Rock and Stone Hits](https://freesound.org/s/179365/) and [Small Rock and Stone Hits 2](https://freesound.org/s/179360/) by lolamadeus
+
+Tank cockpits (cabin_uk, cabin_ger, cabin_usa) were generated with Grok Imagine from photographs of real tank interiors on Wikimedia Commons:
+
+- cabin_uk: [FCM36 interior](https://commons.wikimedia.org/wiki/File:FCM36_interior.jpg) by The shadock, public domain
+- cabin_ger: [Stridsvagn m21 Innenansicht Axvall 31.05.00](https://commons.wikimedia.org/wiki/File:Stridsvagn_m21_Innenansicht_Axvall_31.05.00.jpg) by Carsten Krüger Wassen, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/), used as reference for a new image
+- cabin_usa: [Stuart M3A1 pic-16](https://commons.wikimedia.org/wiki/File:Stuart_M3A1_pic-16.JPG) by Alf van Beem, CC0

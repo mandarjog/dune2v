@@ -73,3 +73,23 @@ describe('painted numbers', () => {
     for (const s of low) assert.ok(s.m.elements[13] > 2.5 && s.m.elements[13] < 3.4);
   });
 });
+
+describe('tank cockpit', () => {
+  require(path.join(__dirname, '..', 'js', 'fp', 'cabin.js'));
+  const C = D.FPCabin;
+  it('lets the eye roam a little, then swings after it and keeps the aim inside the port', () => {
+    for (const nation of ['usa', 'ger', 'uk']) {
+      const [l, r, u, d] = C.PORTS[nation];
+      const s = C.follow({ yaw: null }, C.PORTS[nation], 1, -0.04, 0.016);
+      assert.equal(s.yaw, 1);
+      C.follow(s, C.PORTS[nation], 1.05, -0.04, 0.016);
+      assert.equal(s.yaw, 1);
+      for (const [look, pitch] of [[4, 0.3], [-3, -0.4], [9, 0]]) for (let i = 0; i < 60; i++) {
+        C.follow(s, C.PORTS[nation], look, pitch, 0.016);
+        assert.ok(look - s.yaw > -l && look - s.yaw < r);
+        assert.ok(pitch - s.pitch > -d && pitch - s.pitch < u);
+      }
+      assert.ok(Math.abs(9 - s.yaw) < r * 0.5);
+    }
+  });
+});
