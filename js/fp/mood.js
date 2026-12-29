@@ -25,6 +25,10 @@
       horizonTint: [1.05, 0.78, 0.62],
       horizonGain: 0.62,
       horizonHaze: 0.35,
+      airScatter: [0.55, 0.29, 0.11],
+      airCool: [0.8, 0.82, 0.92],
+      airPlain: [0.97, 0.86, 0.74],
+      airK: 1.0,
       dust: [0.72, 0.5, 0.32],
       shadowTint: [0.93, 0.97, 1.07],
       lightTint: [1.07, 1.0, 0.9],
@@ -51,6 +55,10 @@
       horizonTint: [0.8, 0.78, 0.78],
       horizonGain: 0.5,
       horizonHaze: 0.5,
+      airScatter: [0.07, 0.07, 0.07],
+      airCool: [0.88, 0.92, 1.0],
+      airPlain: [0.96, 0.9, 0.84],
+      airK: 1.0,
       dust: [0.5, 0.4, 0.3],
       shadowTint: [0.94, 0.97, 1.04],
       lightTint: [1.06, 1.0, 0.92],
@@ -80,11 +88,79 @@
     return c;
   }
 
+  // Haze seen from the ground, shared by the fog on every surface, the sky and the mountains.
+  // gSun: way to the sun, and how strongly it colors the air (0 leaves the plain fog).
+  // gGlow: light scattered forward through the air. gCool: tint of the air across and away from the sun.
+  // gEdge: map width and depth, and where beyond them the ground has melted into the air.
+  const GROUND_AIR = `
+    uniform vec4 gSun; uniform vec4 gGlow; uniform vec4 gCool; uniform vec4 gEdge; uniform vec4 gPlainC;
+    float gFacing(vec3 d){ return dot(normalize(d.xz + 1e-5), normalize(gSun.xz + 1e-5)); }
+    vec3 gAir(vec3 fog, vec3 d){
+      float k = gSun.w;
+      float f = gFacing(d);
+      float s = max(dot(d, gSun.xyz), 0.0);
+      // A low sun lights a long stretch of the horizon; a high one keeps its glow around itself.
+      float low = 1.0 - smoothstep(0.2, 0.85, gSun.y);
+      float up = smoothstep(0.0, 0.3, d.y);
+      vec3 c = fog * mix(vec3(1.0), gCool.rgb, k * (1.0 - smoothstep(-0.6, 0.9, f)));
+      c *= mix(vec3(1.0), vec3(0.97, 1.0, 1.08), k * up);
+      float w = max(f, 0.0);
+      float fwd = w * w * w * (0.12 + 0.3 * low) * (1.0 - 0.5 * up) + pow(s, 7.0) * 0.45 + pow(s, 40.0) * 0.5;
+      // The faintest warmth returns opposite a low sun.
+      fwd += low * 0.05 * smoothstep(0.3, 1.0, -f);
+      return c + gGlow.rgb * fwd * k;
+    }
+    // Where the open desert runs out, the air carries the color of the sand.
+    vec3 gPlain(vec3 air){ return air * mix(vec3(1.0), gPlainC.rgb, gSun.w); }
+  `;
+  const airU = {
+    gSun: { value: new Float32Array([0, 1, 0, 0]) },
+    gGlow: { value: new Float32Array(4) },
+    gCool: { value: new Float32Array([1, 1, 1, 0]) },
+    gPlainC: { value: new Float32Array([1, 1, 1, 0]) },
+    gEdge: { value: new Float32Array([1000, 1000, 1400, 0]) },
+  };
+  let airOn = 0;
+  function installAir(THREE) {
+    const C = THREE.ShaderChunk;
+    if (!C || C.fog_pars_fragment.includes('gSun')) return;
+    // Typed arrays survive uniform cloning by reference, so one write reaches every material.
+    Object.assign(THREE.UniformsLib.fog, airU);
+    for (const key in THREE.ShaderLib) if (THREE.ShaderLib[key].uniforms.fogColor) Object.assign(THREE.ShaderLib[key].uniforms, airU);
+    C.fog_pars_vertex += '\n#ifdef USE_FOG\nvarying vec3 vGRay;\n#endif\n';
+    C.fog_vertex += '\n#ifdef USE_FOG\nvGRay = (vec4(mvPosition.xyz, 0.0) * viewMatrix).xyz;\n#endif\n';
+    C.fog_pars_fragment += '\n#if defined( USE_FOG ) && defined( FOG_EXP2 )\nvarying vec3 vGRay;\n' + GROUND_AIR + '#endif\n';
+    C.fog_fragment = `#ifdef USE_FOG
+	#ifdef FOG_EXP2
+		float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
+		if ( gSun.w > 0.0 ) {
+			float gD = length( vGRay );
+			vec2 gP = cameraPosition.xz + vGRay.xz;
+			vec2 gO = max( -gP, gP - gEdge.xy );
+			// Combat ranges keep their clarity; only the country beyond the field dissolves.
+			vec3 gDir = vGRay / max( gD, 1e-3 );
+			float gFar = smoothstep( gEdge.z * 0.3, gEdge.z, max( gO.x, gO.y ) );
+			// Distant slopes keep some of their form instead of going flat.
+			float gMid = smoothstep( 350.0, 800.0, gD ) * gSun.w;
+			fogFactor *= 1.0 - 0.15 * gMid * ( 1.0 - smoothstep( 0.002, 0.004, fogDensity ) );
+			fogFactor = 1.0 - ( 1.0 - fogFactor ) * ( 1.0 - gFar );
+			vec3 gC = gAir( fogColor, gDir );
+			gl_FragColor.rgb = mix( gl_FragColor.rgb, mix( gC, gPlain( gC ), max( gFar, gMid ) ), fogFactor );
+		} else gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
+	#else
+		float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
+		gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
+	#endif
+#endif`;
+  }
+
   const SKY_VERT = `varying vec3 vDir;
     void main(){ vDir = position; vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = p.xyww; }`;
   const SKY_FRAG = `uniform sampler2D map; uniform float gain; uniform vec3 tint; uniform vec3 sunDir; uniform vec3 glow; uniform float glowK; uniform vec3 fogCol; uniform float storm; uniform sampler2D map2; uniform float blend;
     uniform float rain; uniform vec3 bolt; uniform vec2 drift; uniform vec3 murk; uniform sampler2D cloud;
     varying vec3 vDir;
+    uniform float gOn;
+${GROUND_AIR}
     // A low deck of storm cloud, lit from within where lightning strikes. bolt: the way toward the strike, as long as it is bright.
     vec3 thunderhead(vec3 d, vec3 horizon){
       // The overcast photograph, its cloud band drawn up over more of the sky.
@@ -114,9 +190,19 @@
       c = pow(c / 0.3, vec3(1.25)) * 0.3 * gain * tint;
       float s = max(dot(d, sunDir), 0.0);
       c += glow * glowK * (1.0 - storm) * (pow(s, 5.0) * 0.2 + pow(s, 40.0) * 0.5 + pow(s, 400.0) * 1.2 + smoothstep(0.9997, 0.99985, s) * 8.0);
+      vec3 gSky = c;
       c = mix(c, fogCol, (1.0 - smoothstep(-0.02, 0.06, d.y)) * 0.85);
       c = mix(c, fogCol * (1.0 + max(d.y, 0.0) * 0.25), storm * 0.92);
       if (rain > 0.005) c = mix(c, thunderhead(d, fogCol), rain);
+      if (gOn > 0.5) {
+        vec3 gA = gAir(fogCol, d);
+        float gF = max(gFacing(d), 0.0) * glowK;
+        float gTop = 0.09 + 0.06 * gF * gF;
+        float gV = 1.0 - smoothstep(0.0, gTop, d.y);
+        c = mix(gSky, gA, gV * gV);
+        c = mix(c, gA * (1.0 + max(d.y, 0.0) * 0.25), storm * 0.92);
+        if (rain > 0.005) c = mix(c, thunderhead(d, gA), rain);
+      }
       gl_FragColor = vec4(c, 1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
@@ -127,6 +213,80 @@
   // horizon.jpg holds the mountains in its top half and their coverage mask in the bottom half.
   const HOR_FRAG = `uniform sampler2D map; uniform vec3 tint; uniform float gain; uniform float haze; uniform vec3 fogCol; uniform vec3 sunDir; uniform vec3 glow; uniform float glowK;
     varying vec2 vUv; varying vec3 vW;
+    uniform float gOn; uniform float gVeil; uniform float gWet;
+    ${GROUND_AIR}
+    float gH(vec2 p){ vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+    float gN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(gH(i), gH(i + vec2(1, 0)), f.x), mix(gH(i + vec2(0, 1)), gH(i + vec2(1, 1)), f.x), f.y); }
+    float gMask(float u, float v){ return texture2D(map, vec2(u, clamp(v, 0.01, 0.99) * 0.5)).r; }
+    // Rock of the panorama: x is its brightness, y its cover. The rim is trimmed and read from inside the rock.
+    vec2 gRock(float u, float v){
+      float m = gMask(u, v);
+      float m2 = min(gMask(u, v + 0.006), min(gMask(u + 0.0003, v + 0.003), gMask(u - 0.0003, v + 0.003)));
+      float cover = smoothstep(0.2, 0.75, mix(m, m2, 0.5)) * step(v, 0.97);
+      float inner = (1.0 - smoothstep(0.4, 0.9, gMask(u, v + 0.015))) * 0.012;
+      vec3 c = texture2D(map, vec2(u, 0.5 + clamp(v - inner, 0.01, 0.99) * 0.5)).rgb;
+      return vec2(dot(c, vec3(0.2126, 0.7152, 0.0722)), cover);
+    }
+    vec4 gOver(vec4 b, vec3 c, float a){ return vec4(c * a + b.rgb * (1.0 - a), a + b.a * (1.0 - a)); }
+    // Ping-pong along a stretch of the panorama that is solid rock.
+    float gSpan(float x, float a, float b){ return mix(a, b, abs(fract(x) * 2.0 - 1.0)); }
+    vec4 gRange(vec3 d){
+      vec3 A = gAir(fogCol, d);
+      vec3 G = gPlain(A);
+      float e = d.y; // sine of the elevation
+      float f = gFacing(d);
+      float lit = glowK * (1.0 - gVeil);
+      float back = smoothstep(0.1, 1.0, f) * lit;
+      float front = smoothstep(0.2, -1.0, f) * lit;
+      float low = 1.0 - smoothstep(0.2, 0.85, gSun.y);
+      // Air between the ranges is cooler than the dust lying on the plain.
+      vec3 hi = A * mix(vec3(1.0), vec3(0.92, 0.95, 1.06), smoothstep(0.0, 0.09, e) * (1.0 - back) * (1.0 - gVeil));
+      vec3 rock = tint * gain * mix(vec3(1.0), vec3(1.3, 1.08, 0.9), front) * (1.0 - 0.5 * back);
+      rock *= mix(1.0, 0.9 + 0.15 * low, lit);
+      float u = vUv.x;
+      vec2 r = normalize(d.xz + 1e-5);
+      float keep = 1.0 - gVeil;
+      vec4 o = vec4(0.0);
+      float v = 0.385 + e * 3.75;
+
+      // A farther range, low and almost lost in the air.
+      float gate = gN(r * 2.2 + 8.0);
+      vec2 q = gRock(u + 0.43, 0.40 + e * 4.2 + 0.36 * (1.0 - smoothstep(0.4, 0.8, gate)));
+      float rel = clamp(q.x / 0.22, 0.5, 1.8);
+      vec3 c = rock * 0.22 * mix(1.0, rel, 0.6);
+      o = gOver(o, mix(hi, c, (0.26 - 0.06 * gWet) * keep), q.y);
+
+      // The main range. Haze pools at its foot and thins toward the peaks.
+      q = gRock(u, v);
+      rel = clamp(q.x / 0.22, 0.45, 2.0);
+      float broad = gN(r * 4.0 + 3.0);
+      c = rock * 0.21 * max(mix(1.0, rel, 1.3 - 0.5 * back), 0.2);
+      float depth = 0.18 + 0.18 * broad + 0.14 * gWet + 0.04 * back;
+      float clear = (1.0 - depth) * mix(0.55, 1.0, smoothstep(0.005, 0.065, e)) * keep;
+      o = gOver(o, mix(hi, c, clear), q.y);
+
+      // Foothills: nearer spurs, cut from the same country and pressed low.
+      float swell = smoothstep(0.3, 0.75, gN(r * 3.5 + 17.0));
+      float v1 = 0.40 + (e + 0.003) * 6.5 + 0.12 * (1.0 - swell);
+      q = gRock(gSpan(u * 1.5 + 0.2, 0.03, 0.5), v1);
+      rel = clamp(q.x / 0.22, 0.5, 1.9);
+      c = rock * vec3(1.08, 1.0, 0.92) * 0.22 * max(mix(1.0, rel, 1.1 - 0.4 * back), 0.5);
+      clear = (0.66 - 0.2 * gWet - 0.12 * back) * mix(0.65, 1.0, smoothstep(0.0, 0.04, e)) * keep;
+      o = gOver(o, mix(mix(G, A, smoothstep(0.0, 0.04, e)), c, clear), q.y);
+
+      float swell2 = smoothstep(0.25, 0.75, gN(r * 5.0 + 51.0));
+      float v2 = 0.50 + (e + 0.003) * 8.0 + 0.1 * (1.0 - swell2);
+      q = gRock(gSpan(u * 2.5 + 0.6, 0.76, 0.99), v2);
+      rel = clamp(q.x / 0.22, 0.55, 1.8);
+      c = mix(rock * 0.24, G * 0.6, 0.4) * max(mix(1.0, rel, 1.0), 0.6);
+      clear = (0.75 - 0.25 * gWet - 0.15 * back) * keep;
+      o = gOver(o, mix(G, c, clear), q.y);
+      // The foot of the hills is the same far plain the ground ends in.
+      vec3 res = o.rgb / max(o.a, 1e-3);
+      float foot = 1.0 - smoothstep(-0.001, 0.006, e);
+      return vec4(mix(res, G, foot), mix(o.a, 1.0, foot));
+    }
     void main(){
       float v = clamp(vUv.y, 0.01, 0.99) * 0.5;
       vec3 c = texture2D(map, vec2(vUv.x, 0.5 + v)).rgb;
@@ -139,6 +299,7 @@
       col += glow * glowK * pow(s, 8.0) * 0.25;
       float base = 1.0 - smoothstep(0.30, 0.48, vUv.y);
       col = mix(col, fogCol, clamp(haze + base * (1.0 - haze), 0.0, 1.0));
+      if (gOn > 0.5) { vec4 g = gRange(d); col = g.rgb; a = g.a; }
       gl_FragColor = vec4(col, a);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
@@ -214,9 +375,11 @@
 
     /** Sky dome and the panorama horizon ring. */
     create(THREE, scene) {
+      installAir(THREE);
+      const gOn = { value: 0 };
       const v3 = () => ({ value: new THREE.Vector3() });
       const skyMat = new THREE.ShaderMaterial({
-        uniforms: { map: { value: null }, gain: { value: 1 }, tint: v3(), sunDir: v3(), glow: v3(), glowK: { value: 0 }, fogCol: v3(), storm: { value: 0 }, map2: { value: null }, blend: { value: 0 }, rain: { value: 0 }, bolt: v3(), drift: { value: new THREE.Vector2() }, murk: v3(), cloud: { value: null } },
+        uniforms: { map: { value: null }, gain: { value: 1 }, tint: v3(), sunDir: v3(), glow: v3(), glowK: { value: 0 }, fogCol: v3(), storm: { value: 0 }, map2: { value: null }, blend: { value: 0 }, rain: { value: 0 }, bolt: v3(), drift: { value: new THREE.Vector2() }, murk: v3(), cloud: { value: null }, gOn, ...airU },
         vertexShader: SKY_VERT,
         fragmentShader: SKY_FRAG,
         side: THREE.BackSide,
@@ -245,6 +408,7 @@
           sunDir: v3(),
           glow: v3(),
           glowK: { value: 0 },
+          gOn, ...airU, gVeil: { value: 0 }, gWet: { value: 0 },
         },
         vertexShader: HOR_VERT,
         fragmentShader: HOR_FRAG,
@@ -279,6 +443,7 @@
         hu.sunDir.value.copy(dir);
         hu.glow.value.fromArray(m.glow);
         hu.glowK.value = m.glowStrength;
+        hu.gWet.value = k;
       }
 
       // Reflections follow the sky in a few precomputed steps.
@@ -294,6 +459,7 @@
           envMat.uniforms.glowK.value = m.glowStrength * 0.3;
           envMat.uniforms.storm.value = 0;
           envMat.uniforms.rain.value = 0;
+          envMat.uniforms.gOn.value = 0;
           envMat.uniforms.fogCol.value.set(0.3, 0.22, 0.15);
           envScene.add(new THREE.Mesh(sky.geometry, envMat));
           const pmrem = new THREE.PMREMGenerator(renderer);
@@ -325,11 +491,13 @@
           su.fogCol.value.set(fog.r, fog.g, fog.b);
           hu.fogCol.value.set(fog.r, fog.g, fog.b);
           hu.haze.value = m.horizonHaze + (1 - m.horizonHaze) * k;
+          hu.gVeil.value = k;
         },
         /** Close the sky with storm cloud. Call after weather(). */
         rain(m, k, layer) {
           const su = skyMat.uniforms, hu = horMat.uniforms;
           su.rain.value = k;
+          hu.gVeil.value += (1 - hu.gVeil.value) * 0.6 * k;
           hu.gain.value = m.horizonGain * (1 - 0.55 * k);
           su.glowK.value = hu.glowK.value = m.glowStrength * (1 - k);
           if (k <= 0) return;
@@ -339,6 +507,23 @@
           su.bolt.value.set(ax.x * layer.flash, 0, ax.z * layer.flash);
           su.drift.value.set(layer.drift.x, layer.drift.y);
           hu.haze.value += (0.8 - hu.haze.value) * k * 0.9;
+        },
+        /** Color the air seen from the ground by the sun. `clear` is 1 in fair weather and 0 when the sun is hidden. */
+        air(m, dir, clear, map, on) {
+          gOn.value = on ? 1 : 0;
+          airOn = on ? Math.max(0.001, m.airK * clear) : 0;
+          airU.gSun.value.set([dir.x, dir.y, dir.z, 0]);
+          airU.gGlow.value.set(m.airScatter);
+          airU.gCool.value.set(m.airCool);
+          airU.gPlainC.value.set(m.airPlain);
+          if (map) {
+            const T = D.FPFrame.TILE, W = map.width * T, H = map.height * T;
+            airU.gEdge.value.set([W, H, Math.min(1300, Math.max(W, H) * 1.4), 0]);
+          }
+        },
+        /** Only the ground view's own frame is drawn through this air. */
+        airPass(on) {
+          airU.gSun.value[3] = on ? airOn : 0;
         },
         follow(cam) {
           sky.position.copy(cam);

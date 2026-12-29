@@ -487,6 +487,7 @@
     fx.setWind(breeze.x, breeze.z);
     fx.setLight(sunDir, m.sun, sun.intensity, m.hemiSky);
     weather.setLight(sunDir, m.glowStrength * (1 - k * 0.7), sun.color);
+    backdrop.air(m, sunDir, (1 - 0.8 * k) * (1 - 0.9 * s.rain) * (1 - 0.3 * smog), game.map, !cmd && !st.flight);
     if (cmd) cmd.light(s, dt, fogDensity());
     if (over()) return;
     weather.update(s, camera.position, terrain, !!st.flight, dt, st.look);
@@ -2208,7 +2209,9 @@
     const own = inCabin() && units.get(st.unitId);
     const seen = own && own.obj.visible;
     if (own) own.obj.visible = false;
+    backdrop.airPass(true);
     composer.render(dt);
+    backdrop.airPass(false);
     if (own) own.obj.visible = seen;
     D.FPRecorder.frame();
 

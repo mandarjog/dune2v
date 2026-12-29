@@ -229,6 +229,33 @@
         )
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;')
         .replace(
+          '#include <fog_fragment>',
+          `vec3 gLit = gl_FragColor.rgb;
+           #include <fog_fragment>
+           #if defined( USE_FOG ) && defined( FOG_EXP2 )
+           if (gSun.w > 0.0) {
+             // Seen from afar, the cliffs around the field become the nearest ridge of the range.
+             float gD2 = length(vGRay);
+             float gK = smoothstep(380.0, 700.0, gD2) * smoothstep(0.5, 5.0, vWPos.y) * gSun.w * (1.0 - smoothstep(0.0022, 0.0045, fogDensity));
+             if (gK > 0.001) {
+               vec3 gDir2 = vGRay / gD2;
+               vec3 gA = gAir(fogColor, gDir2);
+               float along = (vWPos.x + vWPos.z) * 0.7 + (vWPos.x - vWPos.z) * 0.3;
+               vec2 gp = vec2(along / 45.0 + vWPos.y / 60.0, vWPos.y / 22.0);
+               float gully = vn(gp) * 0.6 + vn(gp * vec2(2.7, 1.8) + 9.0) * 0.4;
+               float mass = vn(vWPos.xz / 160.0 + 3.0);
+               float gF = gFacing(gDir2);
+               float gBack = smoothstep(0.1, 1.0, gF) * (1.0 - smoothstep(0.4, 0.8, gSun.y));
+               vec3 stone = fogColor * vec3(0.5, 0.4, 0.35) * (0.4 + 1.2 * smoothstep(0.2, 0.8, gully)) * (1.0 - 0.35 * gBack);
+               stone = mix(stone, gLit * (0.55 + 0.6 * gully), 0.45);
+               float veil = mix(0.55, 0.25, smoothstep(1.0, 14.0, vWPos.y)) + (mass - 0.5) * 0.3;
+               vec3 ridge = mix(stone, mix(gPlain(gA), gA, smoothstep(0.0, 20.0, vWPos.y)), veil);
+               gl_FragColor.rgb = mix(gl_FragColor.rgb, ridge, gK);
+             }
+           }
+           #endif`
+        )
+        .replace(
           '#include <normal_fragment_maps>',
           `vec3 wn = normalize(vWNrm);
            // Lean gentle slopes a little further so the swells catch the light.
@@ -369,8 +396,11 @@
         const z = op.getZ(k);
         const out = Math.hypot(Math.max(-x, 0, x - W), Math.max(-z, 0, z - H));
         const edge = heightAt(x, z);
-        const far = 4 + fbm(x * 0.004, z * 0.004) * 36;
-        op.setY(k, out <= 0 ? edge - 8 : edge + (far - edge) * smooth(0, 400, out));
+        // The plain runs on low and open, so the ranges behind it stand on the same ground.
+        const far = fbm(x * 0.004, z * 0.004) * 10;
+        // Cliffs at the map's rim fall away quickly instead of running on as a wall.
+        const reach = Math.min(900, span) + (200 - Math.min(900, span)) * smooth(2, 8, edge - far);
+        op.setY(k, out <= 0 ? edge - 8 : edge + (far - edge) * smooth(0, reach, out));
         ol[k * 4 + 3] = 0.5;
       }
       outer.computeVertexNormals();
