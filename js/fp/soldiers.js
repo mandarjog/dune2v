@@ -521,6 +521,151 @@
     return new THREE.AnimationClip(src.name, src.duration, tracks);
   }
 
+  // ---------- a run that keeps up with the ground ----------
+
+  // The stock run covers about 3 m/s. Infantry cover 7, so live men get a longer
+  // stride with a shorter stance, in which the planted foot travels at one steady speed.
+  const GAIT = { stride: 3.6, duty: 0.2, front: 0.3, ankle: 0.1, heel: 0.06 };
+  const WALK_PACE = 1.0; // m/s of the stock walk at normal playback
+
+  /** Playback rate that keeps planted feet still at `speed` m/s. */
+  function pace(name, speed, scale, period) {
+    const k = scale || 1;
+    if (name === 'rifle-run') return Math.min(2.0, Math.max(0.7, (speed * period) / (GAIT.stride * k)));
+    if (name === 'rifle-walk') return Math.min(2.2, Math.max(0.6, speed / (WALK_PACE * k)));
+    return 1;
+  }
+
+  /** Where a foot is at phase p (0 = touchdown): z ahead of the hip, lift above the planted ankle. */
+  function footAt(p, out) {
+    const { stride, duty, front, heel } = GAIT;
+    const back = front - stride * duty;
+    p -= Math.floor(p);
+    out = out || {};
+    if (p < duty) {
+      const u = p / duty, r = Math.max(0, (u - 0.5) / 0.5);
+      out.z = front - stride * p; out.lift = heel * r * r; out.down = true; out.u = u;
+      return out;
+    }
+    const u = (p - duty) / (1 - duty), v = stride * (1 - duty);
+    // The foot keeps pace with the ground just after push-off and just before landing.
+    const carry = (t, tau) => { const r = t / tau; return v * t * Math.exp(-r * r); };
+    // Drive through early so the knee comes forward, then reach out.
+    const g = Math.min(1, Math.max(0, (u - 0.06) / 0.86)), e = g * g * (3 - 2 * g);
+    const reach = Math.sin(Math.PI * Math.min(1, Math.max(0, (u - 0.5) / 0.45)));
+    out.z = back + (front - back) * e - carry(u, 0.16) + carry(1 - u, 0.12) + 0.1 * reach * reach;
+    // Heel kicks up behind, then the foot swings through and comes down.
+    const arc = Math.sin(Math.PI * Math.pow(u, 0.8));
+    out.lift = heel * (1 - e) + 0.34 * arc * arc + 0.1 * arc * Math.min(1, u * 4);
+    out.down = false; out.u = u;
+    return out;
+  }
+
+  /** Rebake the run with planted feet, a deeper lean and some swing in the shoulders. */
+  function longStride(src) {
+    const rig = D.FPAssets.SkeletonUtils.clone(base);
+    const b = (n) => rig.getObjectByName(n);
+    const V = () => new THREE.Vector3(), Q = () => new THREE.Quaternion();
+    const tracks = src.tracks.map((t) => { const [n, prop] = t.name.split('.'); return { t, o: b(n)[prop], f: t.createInterpolant() }; });
+    const dur = src.duration;
+    const sample = (p) => {
+      const t = Math.min(dur, (p - Math.floor(p)) * dur);
+      for (const k of tracks) k.o.fromArray(k.f.evaluate(t));
+      rig.updateMatrixWorld(true);
+    };
+    const hips = b('Hips'), spine = b('Spine'), chest = b('Chest'), neck = b('Neck');
+    const N = 80;
+    const legs = ['Left', 'Right'].map((side, i) => {
+      const up = b(side + 'UpperLeg'), lo = b(side + 'LowerLeg'), ft = b(side + 'Foot');
+      const L = { up, lo, ft, side: i ? -1 : 1, pos: [], rot: [], l1: lo.position.length(), l2: ft.position.length() };
+      return L;
+    });
+    for (let i = 0; i < N; i++) {
+      sample(i / N);
+      for (const L of legs) { L.pos.push(L.ft.getWorldPosition(V())); L.rot.push(L.ft.getWorldQuaternion(Q())); }
+    }
+    for (const L of legs) {
+      // Find the stock stance: the stretch where the foot is low and going back.
+      const low = Math.min(...L.pos.map((p) => p.y));
+      const on = L.pos.map((p, i) => p.y < low + 0.035 && L.pos[(i + 1) % N].z < p.z);
+      let s0 = on.findIndex((o, i) => o && !on[(i + N - 1) % N]);
+      if (s0 < 0) s0 = 0;
+      let n = 0; while (n < N && on[(s0 + n) % N]) n++;
+      L.s0 = s0 / N; L.d0 = Math.max(0.1, n / N);
+      L.x = L.pos[(s0 + (n >> 1)) % N].x;
+      L.flat = L.rot[(s0 + (n >> 1)) % N].clone();
+      // Hinge frames of the rest leg, as the idle poser builds them.
+      const basis = (dir, hinge) => {
+        const y = dir.clone().normalize(), x = V().crossVectors(hinge, y).normalize(), z = V().crossVectors(x, y);
+        return Q().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+      };
+      const h = V().crossVectors(L.lo.position, new THREE.Vector3(0, 0, 1)).normalize();
+      L.basis = basis; L.i1 = basis(L.lo.position, h).invert(); L.i2 = basis(L.ft.position, h).invert();
+    }
+    // Keep the stock timing, with the legs exactly half a cycle apart.
+    const mid = legs[0].s0 + legs[0].d0 / 2;
+    legs[0].start = mid - GAIT.duty / 2; legs[1].start = legs[0].start + 0.5;
+
+    const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0);
+    const turn = (o, axis, a) => {
+      const pq = o.parent.getWorldQuaternion(Q());
+      const wq = pq.clone().multiply(o.quaternion).premultiply(Q().setFromAxisAngle(axis, a));
+      o.quaternion.copy(pq.invert().multiply(wq));
+      o.updateMatrixWorld(true);
+    };
+    const changed = [spine, chest, neck, ...legs.flatMap((L) => [L.up, L.lo, L.ft])];
+    const vals = changed.map(() => []), hipVals = [], times = [];
+    const F = 60;
+    for (let i = 0; i <= F; i++) {
+      const p = (i % F) / F;
+      sample(p);
+      const ph = (p - legs[0].start) * Math.PI * 2;
+      hips.position.y -= 0.03;
+      hips.updateMatrixWorld(true);
+      // Lean into the run; shoulders swing against the legs and the head stays on course.
+      const swing = Math.cos(ph + 0.3) * 0.09;
+      turn(spine, X, 0.1);
+      turn(chest, Y, swing);
+      turn(neck, X, -0.08);
+      turn(neck, Y, -swing * 0.8);
+      const hq = hips.getWorldQuaternion(Q()), hinv = hq.clone().invert();
+      for (const L of legs) {
+        const f = footAt(p - L.start);
+        const S = L.up.getWorldPosition(V());
+        const T = new THREE.Vector3(L.x, GAIT.ankle + f.lift, f.z + hips.position.z);
+        const d = T.sub(S);
+        const len = Math.min(d.length(), (L.l1 + L.l2) * 0.99);
+        d.normalize();
+        const along = (L.l1 * L.l1 - L.l2 * L.l2 + len * len) / (2 * len);
+        const h = Math.sqrt(Math.max(0, L.l1 * L.l1 - along * along));
+        const pole = new THREE.Vector3(0.12 * L.side, 0.1, 1);
+        pole.addScaledVector(d, -pole.dot(d)).normalize();
+        const hinge = V().crossVectors(d, pole).normalize();
+        const E = d.clone().multiplyScalar(along).addScaledVector(pole, h), H = d.clone().multiplyScalar(len);
+        const q1 = L.basis(E, hinge).multiply(L.i1), q2 = L.basis(H.sub(E), hinge).multiply(L.i2);
+        // Ankle angle borrowed from the matching moment of the stock run.
+        const old = f.down ? L.s0 + f.u * L.d0 : L.s0 + L.d0 + f.u * (1 - L.d0);
+        const j = ((old - Math.floor(old)) * N), j0 = Math.floor(j) % N;
+        const q3 = L.rot[j0].clone().slerp(L.rot[(j0 + 1) % N], j - Math.floor(j));
+        if (f.down) {
+          const flat = Math.sin(Math.PI * Math.min(1, f.u / 0.9));
+          q3.slerp(L.flat, flat * 0.8);
+        }
+        L.up.quaternion.copy(hinv).multiply(q1);
+        L.lo.quaternion.copy(q1).invert().multiply(q2);
+        L.ft.quaternion.copy(q2).invert().multiply(q3);
+      }
+      times.push((i / F) * dur);
+      hipVals.push(...hips.position.toArray());
+      changed.forEach((o, k) => vals[k].push(...o.quaternion.toArray()));
+    }
+    const names = new Set(['Hips.position', ...changed.map((o) => o.name + '.quaternion')]);
+    const out = src.tracks.filter((t) => !names.has(t.name));
+    out.push(new THREE.VectorKeyframeTrack('Hips.position', times, hipVals));
+    changed.forEach((o, k) => out.push(new THREE.QuaternionKeyframeTrack(o.name + '.quaternion', times, vals[k])));
+    return new THREE.AnimationClip('rifle-run', dur, out);
+  }
+
   function prepare() {
     const g = D.FPAssets.soldier;
     base = g.scene;
@@ -562,6 +707,8 @@
     const carry = bake(src['rifle-run'], 'port');
     clips.carry = carryStand(src['rifle-idle'], carry);
     for (const k of DEATHS) clips[k] = src[k];
+    // Kept apart from `clips`, which the crowd views bake from.
+    shared.stride = longStride(clips['rifle-run']);
 
     shared.kit = kitMaterial(false);
     shared.helm = kitMaterial(true);
@@ -608,6 +755,8 @@
   }
 
   D.FPSoldiers = {
+    gait: { GAIT, pace, footAt },
+
     init(three) {
       THREE = three;
       prepare();
@@ -627,7 +776,7 @@
       holder.add(model);
       const mixer = new THREE.AnimationMixer(model);
       const actions = {};
-      for (const k in clips) actions[k] = mixer.clipAction(clips[k]);
+      for (const k in clips) actions[k] = mixer.clipAction(k === 'rifle-run' ? shared.stride : clips[k]);
       const s = { holder, model, mixer, actions, cur: null, rifle: model.getObjectByName('rifle'), still: Math.random() * 6, heavy: kind === 'trooper' };
       // No two men stand quite alike.
       const look = made++ % LOOKS.length;
@@ -658,8 +807,11 @@
       else if (aiming) name = s.still % 9 > 6.3 ? (s.heavy ? 'rifle-idle' : 'rifle-reload') : 'rifle-fire';
       else name = 'carry';
       D.FPSoldiers.play(s, name);
-      // Match stride to ground speed (m/s).
-      s.mixer.timeScale = name === 'rifle-run' ? Math.min(1.6, Math.max(0.7, speed / 5)) : name === 'rifle-walk' ? Math.max(0.6, Math.min(1.6, speed / 1.4)) : 1;
+      // Match stride to ground speed (m/s). Each clip keeps its own rate, so a
+      // run fading out does not lurch when the next clip starts.
+      const a = s.actions[name];
+      a.timeScale = pace(name, speed, s.holder.scale.z, a.getClip().duration);
+      s.mixer.timeScale = 1;
       s.mixer.update(dt);
     },
 

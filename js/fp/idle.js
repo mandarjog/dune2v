@@ -372,6 +372,7 @@
       look: 0, lookTo: 0, nod: 0, nodTo: 0, lookIn: rr(0.5, 3),
       feet: [0, 1].map(() => ({ x: 0, z: 0, yaw: 0, fx: 0, fz: 0, fyaw: 0, t: -1, lift: 0 })), planted: false,
       side: 1, mate: null, tilt: 0,
+      slotX: h.position.x, slotZ: h.position.z, spin: 0, lead: 0, quick: i ? 0.8 : 1.08,
     };
     // Squadmates do not both stand guard.
     if (i > 0 && !ss[0].idle.rester) m.rester = true;
@@ -677,7 +678,7 @@
     m.clock += dt;
     const busy = q.busy, alert = q.alert > 0 && !busy;
     if (busy || alert) { m.calm = 0; if (m.act) { m.act = null; m.wait = rr(0.5, 2.5); } m.down = false; m.tx = m.homeX; m.tz = m.homeZ;
-      m.tyaw = alert ? clamp(wrap(faceTo(m, q.tx, q.tz)), -1.2, 1.2) : m.homeYaw; }
+      m.tyaw = alert ? clamp(wrap(faceTo(m, q.tx, q.tz)), -1.2, 1.2) : q.moving ? 0 : m.homeYaw; }
     else m.calm += dt;
 
     // Small habits.
@@ -733,7 +734,17 @@
       m.sp = 0;
       if (d <= 0.01) { m.x = m.tx; m.z = m.tz; }
     }
-    if (m.low <= 0 || urgent) {
+    if (busy && m.low <= 0.3 && dt > 0) {
+      // Each man comes round on his own spot, easing in and out at his own pace.
+      const dy = wrap(goal - m.yaw);
+      const top = (q.moving ? 10 : 6.5) * m.quick * (0.9 + 0.1 * m.rate);
+      const want = clamp(dy * (q.moving ? 11 : 7) * m.quick, -top, top);
+      m.spin += (want - m.spin) * (1 - Math.exp(-dt * 16));
+      let st = m.spin * dt;
+      if (Math.abs(dy) < 0.004 || (st * dy > 0 && Math.abs(st) > Math.abs(dy))) { st = dy; m.spin = 0; }
+      m.yaw = wrap(m.yaw + st);
+    } else if (m.low <= 0 || urgent) {
+      m.spin = 0;
       const dy = wrap(goal - m.yaw), r = (urgent ? 7 : 2.2) * dt;
       m.yaw = wrap(m.yaw + clamp(dy * Math.min(1, dt * (urgent ? 12 : 5)) + Math.sign(dy) * Math.min(Math.abs(dy), 0.2 * dt), -r, r));
     }
@@ -764,6 +775,53 @@
       steps(m, W, dt, dt > 0 ? (m.x - ox) / dt : 0, dt > 0 ? (m.z - oz) / dt : 0);
       for (let i = C.foot0; i < C.knee0; i++) { m.P[i] = W[i]; m.V[i] = 0; }
     } else m.planted = false;
+  }
+
+  /**
+   * The squad's root has turned by `a`. Carry every man back the other way, so
+   * that each keeps his place on the ground and turns where he stands.
+   */
+  function holdGround(ss, q, a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    const keep = (o, x, z) => { const X = o[x], Z = o[z]; if (X === undefined) return; o[x] = X * c - Z * s; o[z] = X * s + Z * c; };
+    keep(q, 'tx', 'tz');
+    for (const man of ss) {
+      const m = man.idle;
+      keep(m, 'x', 'z'); keep(m, 'tx', 'tz'); keep(m, 'homeX', 'homeZ');
+      m.yaw = wrap(m.yaw - a); m.tyaw = wrap(m.tyaw - a);
+      if (m.endYaw !== undefined) m.endYaw = wrap(m.endYaw - a);
+      for (const f of m.feet) {
+        keep(f, 'x', 'z'); keep(f, 'fx', 'fz'); keep(f, 'gx', 'gz'); keep(f, 'wx', 'wz');
+        f.yaw -= a; f.fyaw -= a;
+        if (f.gyaw !== undefined) f.gyaw -= a;
+        if (f.wy !== undefined) f.wy -= a;
+      }
+      man.holder.position.x = m.x; man.holder.position.z = m.z; man.holder.rotation.y = m.yaw;
+    }
+    if (ss[0].at) ss[0].at.x = null;
+  }
+
+  /** Head and shoulders lead the body into a turn. Laid over the clip. */
+  function leadTurn(m, dt, q) {
+    const want = q.busy && m.low <= 0 ? clamp(wrap(m.tyaw - m.yaw) * 0.7, -0.8, 0.8) : 0;
+    m.lead += (want - m.lead) * (1 - Math.exp(-dt * 12));
+    if (Math.abs(m.lead) < 0.003 && want === 0) { m.lead = 0; return; }
+    if (m.w >= 1) return;
+    if (!m.posed) {
+      for (let i = 0; i < NB; i++) m.saved[i].copy(m.bones[i].quaternion);
+      m.savedHip.copy(m.bones[0].position);
+      m.posed = true;
+    }
+    const k = m.lead * (1 - ease(m.w));
+    // Turn each joint about the upright, whatever way its parent is twisted.
+    const up = K.q3.copy(m.bones[HIPS].quaternion);
+    for (let i = SPINE; i <= HEAD; i++) {
+      const part = i === SPINE ? 0.15 : i === CHEST ? 0.2 : i === NECK ? 0.25 : 0.4;
+      K.q.setFromAxisAngle(K.a.set(0, 1, 0), k * part);
+      K.q2.copy(up).invert().multiply(K.q).multiply(up);
+      m.bones[i].quaternion.premultiply(K.q2);
+      up.multiply(m.bones[i].quaternion);
+    }
   }
 
   // ---------- the world around ----------
@@ -833,8 +891,11 @@
         q = lead.squadIdle = { on: true, busy: false, alert: 0, tx: 0, tz: -10, scan: 0, hp: u.hp, order: u.order, since: 0, still: 0, yaw: root.rotation.y, px: root.position.x, pz: root.position.z, mx: 0, mz: 0, seen: 0 };
         ss.forEach((s, i) => make(s, i, ss));
       }
+      if (!q.on) { q.yaw = root.rotation.y; q.px = root.position.x; q.pz = root.position.z; }
       q.on = true;
       dt = Math.min(dt, 0.25);
+      const swing = wrap(root.rotation.y - q.yaw);
+      if (swing) holdGround(ss, q, swing);
 
       q.alert = Math.max(0, q.alert - dt);
       q.seen = performance.now();
@@ -843,7 +904,7 @@
       if (u.hp < q.hp - 0.01 || aiming) q.alert = 8;
       q.hp = u.hp;
 
-      const moving = speed > 0.2;
+      const moving = (q.moving = speed > 0.2);
       const turned = Math.abs(wrap(root.rotation.y - q.yaw)) > 0.02;
       const c = Math.cos(root.rotation.y), sn = Math.sin(root.rotation.y);
       const X = root.position.x - q.px, Z = root.position.z - q.pz;
@@ -872,7 +933,14 @@
         // Mates setting off together do not march in step.
         if (s.cur !== was) { const a = s.actions[s.cur]; a.time = rnd() * a.getClip().duration; }
         if (m.w > 0) apply(m);
+        leadTurn(m, dt, q);
       }
+      // Shots leave from where the first man stands.
+      if (q.muzzle === undefined) {
+        q.muzzle = root.getObjectByName('muzzle') || null;
+        if (q.muzzle) { q.mzx = q.muzzle.position.x - lead.idle.slotX; q.mzz = q.muzzle.position.z - lead.idle.slotZ; }
+      }
+      if (q.muzzle) { q.muzzle.position.x = lead.idle.x + q.mzx; q.muzzle.position.z = lead.idle.z + q.mzz; }
       if (lead.at && lead.at.x === null) D.FPSoldiers.plant(ss, root, terrain, dist);
     },
 
