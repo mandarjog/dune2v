@@ -25,6 +25,12 @@
     return Math.max(a, Math.min(b, v));
   }
 
+  /** How fast the craft rises in flight, in m/s. */
+  function climbOf(f) {
+    const slow = f.pace != null && f.pace < CRUISE;
+    return Math.sin(f.pitch) * (slow ? Math.max(f.speed, LIFT) : f.speed) + (f.takeoff > 0 ? (14 * f.takeoff) / 2.5 : 0);
+  }
+
   function hoverStep(f, input, dt, groundAt, bounds) {
     const F = D.FPFrame;
     if (input.turn) f.wantHeading += input.turn * 1.5 * dt;
@@ -43,10 +49,12 @@
     // Right of heading is (-d.z, d.x).
     f.x = clamp(f.x + (d.x * f.drift - d.z * f.slide) * dt, 10, bounds.w - 10);
     f.z = clamp(f.z + (d.z * f.drift + d.x * f.slide) * dt, 10, bounds.h - 10);
+    const y0 = f.y;
     f.y += f.rise * dt;
     const g = groundAt(f.x, f.z);
     if (f.y < g + MIN_ALT) f.y = Math.max(g + MIN_ALT * 0.6, ease(f.y, g + MIN_ALT, 6));
     if (f.y > g + MAX_ALT) f.y = g + MAX_ALT;
+    f.climb = dt > 0 ? (f.y - y0) / dt : f.rise;
     f.alt = f.y - g;
     return f;
   }
@@ -94,16 +102,23 @@
       f.wantPitch = clamp(f.wantPitch + dPitch, -0.7, 0.6);
     },
 
-    /** Hang in place, or take up the pace held before. */
+    /** Hang in place, or take up the pace held before. Either way the craft's way carries over and bleeds off. */
     hover(f, on) {
       on = on == null ? !f.hover : !!on;
+      const d = D.FPFrame.dir(f.heading);
+      const c = f.coast || { x: 0, y: 0, z: 0 };
       if (on && !f.hover) {
-        f.drift = f.speed;
-        f.slide = f.rise = 0;
+        f.drift = f.speed * Math.cos(f.pitch) + c.x * d.x + c.z * d.z;
+        f.slide = c.z * d.x - c.x * d.z;
+        f.rise = f.climb != null ? f.climb : climbOf(f) + c.y;
+        f.coast = null;
         f.takeoff = 0;
       } else if (!on && f.hover) {
-        f.speed = Math.max(CRAWL, f.drift || 0);
+        const drift = f.drift || 0, slide = f.slide || 0;
+        f.speed = Math.max(CRAWL, drift);
         f.wantPitch = 0;
+        const ahead = drift - f.speed * Math.cos(f.pitch);
+        f.coast = { x: d.x * ahead - d.z * slide, y: (f.climb != null ? f.climb : f.rise || 0) - climbOf(f), z: d.z * ahead + d.x * slide };
       }
       f.hover = on;
       return on;
@@ -117,6 +132,7 @@
       const F = D.FPFrame;
       if (f.hover && input.boost) D.FPFlight.hover(f, false);
       if (f.hover) return hoverStep(f, input, dt, groundAt, bounds);
+      const y0 = f.y;
       if (input.turn) f.wantHeading += input.turn * 1.3 * dt;
       if (input.lift) f.wantPitch = clamp(f.wantPitch + input.lift * 1.2 * dt, -0.7, 0.6);
       else f.wantPitch *= Math.exp(-0.35 * dt);
@@ -165,6 +181,13 @@
       f.z += d.z * cp * f.speed * dt;
       const rise = setting ? Math.max(f.speed, LIFT) : f.speed;
       f.y += Math.sin(f.pitch) * rise * dt;
+      if (f.coast) {
+        // What is left of a hover's drift dies away as it would have in the hover.
+        const c = f.coast, k = Math.exp(-2.5 * dt);
+        c.x *= k; c.z *= k; c.y *= Math.exp(-3 * dt);
+        f.x += c.x * dt; f.y += c.y * dt; f.z += c.z * dt;
+        if (Math.abs(c.x) + Math.abs(c.y) + Math.abs(c.z) < 0.01) f.coast = null;
+      }
       f.x = clamp(f.x, 5, bounds.w - 5);
       f.z = clamp(f.z, 5, bounds.h - 5);
 
@@ -180,6 +203,7 @@
         f.y = g + MAX_ALT;
         if (f.wantPitch > 0) f.wantPitch = 0;
       }
+      if (dt > 0) f.climb = (f.y - y0) / dt;
       f.alt = f.y - g;
       return f;
     },

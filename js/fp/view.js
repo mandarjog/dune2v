@@ -2232,16 +2232,16 @@
     for (const id of aimedWalls.keys()) if (!live.has(id)) aimedWalls.delete(id);
   }
 
-  /** Is (x, y, z) inside a building? */
-  function inBuilding(x, y, z) {
-    const mx = F().toMapX(x), my = F().toMapY(z);
-    if (D.Map.isWalkable(game.map, Math.floor(mx), Math.floor(my))) return false;
+  /** The buildings within `r` meters of (x, z), as boxes. */
+  function wallsNear(x, z, r) {
+    const T = F().TILE, out = [];
     for (const b of game.buildings) {
-      if (b.type === 'concrete' || mx < b.tileX || my < b.tileY || mx >= b.tileX + b.tileW || my >= b.tileY + b.tileH) continue;
+      const x0 = b.tileX * T, z0 = b.tileY * T, x1 = x0 + b.tileW * T, z1 = z0 + b.tileH * T;
+      if (b.type === 'concrete' || x < x0 - r || x > x1 + r || z < z0 - r || z > z1 + r) continue;
       const bv = buildings.get(b.id);
-      return !!bv && y < bv.obj.position.y + (bv.info.height || 8);
+      if (bv) out.push({ x0, z0, x1, z1, top: bv.obj.position.y + (bv.info.height || 8) });
     }
-    return false;
+    return out;
   }
 
   function placeChase(v, dt) {
@@ -2249,15 +2249,10 @@
     st.chaseNow += (st.chaseK - st.chaseNow) * (1 - Math.exp(-dt * 10));
     const c = D.FPControls.chase(p.x, p.y, p.z, v.info.len || 6, v.info.height || 3, st.look, st.pitch, st.chaseNow);
     // Draw in rather than back through a wall.
-    let clear = 1;
-    for (let i = 1; i <= 10; i++) {
-      const k = i / 10;
-      if (inBuilding(c.px + (c.x - c.px) * k, c.py + (c.y - c.py) * k, c.pz + (c.z - c.pz) * k)) {
-        clear = Math.max(0.15, k - 0.15);
-        break;
-      }
-    }
-    st.chasePull = clear < st.chasePull ? clear : st.chasePull + (clear - st.chasePull) * (1 - Math.exp(-dt * 3));
+    const clear = D.FPControls.room(c, wallsNear(c.px, c.pz, c.dist * 1.3));
+    // Cutting back to this camera, start where there is room.
+    st.chasePull = st.time - st.chaseAt <= dt * 1.5 ? D.FPControls.pull(st.chasePull, clear, dt) : clear;
+    st.chaseAt = st.time;
     const k = st.chasePull, sh = st.shake * 0.08;
     const x = c.px + (c.x - c.px) * k, z = c.pz + (c.z - c.pz) * k;
     const y = Math.max(c.py + (c.y - c.py) * k, terrain.heightAt(x, z) + 1.2);
