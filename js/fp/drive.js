@@ -48,6 +48,12 @@
     s.turning = s.passed = s.straight = s.clearing = false;
     s.trail = [];
     s.wrecks = null;
+    s.near = null;
+    s.spot = false;
+    s.look = 0;
+    s.yielded = 0;
+    s.bend = s.bendSide = s.bendHold = 0;
+    s.bendOn = null;
   }
 
   /** The wrecks a hull still has to respect; one it overlaps when first seen is let be until left. */
@@ -118,12 +124,137 @@
     s.mode = mode;
     s.gear = gear;
     s.hold = 0;
-    s.turning = s.passed = s.straight = s.clearing = false;
+    s.turning = s.passed = s.straight = s.clearing = s.spot = false;
   }
 
   function park(s) {
     s.mode = 0;
+    s.bend = s.yielded = 0;
     s.since = 0;
+  }
+
+  // ---- Keeping drawn hulls out of one another (opt-in through o.crowd) ----
+
+  const CELL = 16;
+  const cellKey = (i, j) => (i + 512) * 4096 + (j + 512);
+
+  /** Half length and half width of the ground a hull takes up. */
+  function fit(s, H) {
+    s.hl = H.len * 0.45;
+    s.hw = H.len * 0.24;
+  }
+
+  /** How deep two hull footprints interpenetrate (m); <= 0 when apart. */
+  function depth(ax, az, ac, as, al, aw, b, bx, bz, bc, bs) {
+    const dx = bx - ax;
+    const dz = bz - az;
+    const reach = al + b.hl + 1;
+    if (dx * dx + dz * dz > reach * reach) return -1;
+    const par = Math.abs(ac * bc + as * bs);
+    const per = Math.abs(ac * bs - as * bc);
+    const o1 = al + b.hl * par + b.hw * per - Math.abs(dx * ac + dz * as);
+    if (o1 <= 0) return o1;
+    const o2 = aw + b.hl * per + b.hw * par - Math.abs(dz * ac - dx * as);
+    if (o2 <= 0) return o2;
+    const o3 = b.hl + al * par + aw * per - Math.abs(dx * bc + dz * bs);
+    if (o3 <= 0) return o3;
+    const o4 = b.hw + al * per + aw * par - Math.abs(dz * bc - dx * bs);
+    return Math.min(o1, o2, o3, o4);
+  }
+
+  /** Total overlap of hull s, were it at (x, z) heading h, with its resting neighbors. */
+  function clash(s, x, z, h, pad) {
+    const c = Math.cos(h);
+    const n = Math.sin(h);
+    let sum = 0;
+    for (const b of s.near) {
+      if (b.mode === 2 && Math.abs(b.speed) > 2) continue;
+      const moving = b.mode === 1;
+      const o = depth(x, z, c, n, s.hl + pad, s.hw + pad, b, moving ? b.lx : b.x, moving ? b.lz : b.z, b.c, b.n);
+      if (o > 0) sum += o;
+    }
+    return sum;
+  }
+
+  /** A free place to park near (gx, gz), reached most cheaply by rolling straight along the hull. */
+  function findSpot(s, gx, gz, o, L) {
+    const F = D.FPFrame;
+    const c = Math.cos(s.heading);
+    const n = Math.sin(s.heading);
+    const now = clash(s, s.x, s.z, s.heading, 0);
+    let best = null;
+    let cost = Infinity;
+    const tryAt = (x, z, gear, straight, extra) => {
+      const off = Math.hypot(x - gx, z - gz);
+      if (off > L * 1.3) return;
+      const h = straight ? s.heading : F.facingFromDir(x - s.x, z - s.z) + (gear < 0 ? Math.PI : 0);
+      const left = clash(s, x, z, o.face != null ? o.face : h, 0.3);
+      if (left > now - 0.5 || (gear !== s.gear && s.since < 3 && now < 1.5)) return;
+      const k = left * 4 + off * 0.6 + Math.hypot(x - s.x, z - s.z) * 0.5 + extra + (gear !== s.gear && s.since < 5 ? 6 : 0);
+      if (k >= cost) return;
+      if (o.avoid && Math.hypot(x - o.avoid.x, z - o.avoid.z) < o.avoid.r) return;
+      if (!clearLine(o.free, s.x, s.z, x, z)) return;
+      if (o.wrecks && o.wrecks.some((w) => Math.hypot(w.x - x, w.z - z) < w.r + 0.6)) return;
+      cost = k;
+      best = { x, z, gear, straight };
+    };
+    for (const d of [1.5, 2.5, 3.5, 5, 6.5]) {
+      tryAt(s.x + c * d, s.z + n * d, 1, true, 0);
+      tryAt(s.x - c * d, s.z - n * d, -1, true, 0.3);
+    }
+    const consider = (x, z) => {
+      const dx = x - s.x;
+      const dz = z - s.z;
+      if (Math.hypot(dx, dz) < 2.5) return;
+      const along = dx * c + dz * n;
+      const turn = Math.atan2(Math.abs(dz * c - dx * n), Math.abs(along));
+      tryAt(x, z, along >= 0 ? 1 : -1, false, 1.5 + turn * 3);
+    };
+    consider(gx, gz);
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      consider(gx + Math.cos(a) * 3.5, gz + Math.sin(a) * 3.5);
+      consider(gx + Math.cos(a) * 6, gz + Math.sin(a) * 6);
+    }
+    return best;
+  }
+
+  function crowd() {
+    const cells = new Map();
+    let count = 0;
+    return {
+      /** Index this frame's hulls. */
+      update(list) {
+        cells.clear();
+        for (const s of list) {
+          if (!s.hl) continue;
+          if (!s.rank) s.rank = ++count;
+          s.c = Math.cos(s.heading);
+          s.n = Math.sin(s.heading);
+          const k = cellKey(Math.floor(s.x / CELL), Math.floor(s.z / CELL));
+          const a = cells.get(k);
+          if (a) a.push(s);
+          else cells.set(k, [s]);
+        }
+      },
+      /** Fill s.near with the hulls around s. */
+      gather(s) {
+        const out = s.near || (s.near = []);
+        out.length = 0;
+        const i = Math.floor(s.x / CELL);
+        const j = Math.floor(s.z / CELL);
+        for (let a = -1; a <= 1; a++) {
+          for (let b = -1; b <= 1; b++) {
+            const list = cells.get(cellKey(i + a, j + b));
+            if (!list) continue;
+            for (const q of list) {
+              if (q !== s && Math.abs(q.x - s.x) < 16 && Math.abs(q.z - s.z) < 16) out.push(q);
+            }
+          }
+        }
+        return out;
+      },
+    };
   }
 
   function tick(s, tx, tz, dt, o, H, top) {
@@ -224,6 +355,8 @@
     const wrecks = o.wrecks && o.wrecks.length ? wrecksFor(s, o.wrecks) : null;
     if (!wrecks && s.wrecks) s.wrecks = null;
     const dist = Math.hypot(gx - s.x, gz - s.z);
+    const crowdOn = !!(o.crowd && s.near);
+    const busy = crowdOn && s.near.length > 0;
 
     const depart = () => {
       const off = Math.abs(F.angleDiff(s.heading, F.facingFromDir(sx - s.x, sz - s.z)));
@@ -252,7 +385,28 @@
         let gear = off > Math.PI / 2 && dist < L * (off > 2.2 ? 4 : 3) ? -1 : 1;
         const reverses = (off > Math.PI / 2 ? -1 : 1) !== s.gear && s.since < 4;
         const wait = dist > L * 1.4 ? (reverses ? 1.5 : 0.5) : reverses ? 3.5 : 1.2;
-        if ((crowded && dist > 0.8) || dist > L * 2.2 || (far && s.since > wait) || (o.cramped && dist > 1.5 && s.since > 0.4)) {
+        let go = (crowded && dist > 0.8) || dist > L * 2.2 || (far && s.since > wait) || (!crowdOn && o.cramped && dist > 1.5 && s.since > 0.4);
+        if (busy && !crowded && dist <= L * 2.2) {
+          s.look -= dt;
+          const due = s.look <= 0;
+          if (due) s.look = 0.3 + (s.rank % 5) * 0.04;
+          const h = o.face != null ? o.face : s.heading;
+          if (go && dist < L * 1.5) {
+            // The mark is taken by another hull: stay put rather than drive into it.
+            if (clash(s, gx, gz, h, 0) > 0.3) go = false;
+          }
+          if (!go && due && s.since > 1.0 && clash(s, s.x, s.z, s.heading, 0) > 0.4) {
+            const p = findSpot(s, gx, gz, o, L);
+            if (p) {
+              s.lx = p.x;
+              s.lz = p.z;
+              begin(s, 1, p.gear);
+              s.straight = p.straight;
+              s.spot = true;
+            } else s.look = 1.2;
+          }
+        }
+        if (go) {
           s.lx = gx;
           s.lz = gz;
           // Mostly along the hull: just roll there without turning.
@@ -285,7 +439,7 @@
     if (s.mode) {
       s.hold += dt;
       // Let the mark settle with the unit, unless that would mean turning back.
-      if (s.mode === 1 && !s.clearing) {
+      if (s.mode === 1 && !s.clearing && !s.spot) {
         const g = F.dir(s.heading + (s.gear < 0 ? Math.PI : 0));
         const ux = gx - s.x;
         const uz = gz - s.z;
@@ -334,6 +488,7 @@
       let done = false;
       if (s.mode === 1) {
         done = gap < 0.6 || (along < 0.4 && (gap < L * 0.8 || s.passed || s.straight)) || s.hold > 10;
+        if (s.spot && !done && off > 2.2 && s.hold > 2) done = true;
         if (off < 0.8) s.passed = true;
         speed = Math.min(stopping, Math.max(3, top * clamp(0.45 + (gap - 5) * 0.06, 0.45, 1.1)));
         if (detour && Math.hypot(sx - s.x, sz - s.z) > 1) {
@@ -355,7 +510,27 @@
         done = gap < 1 || (along < 0.6 && gap < L * 1.1) || (off > 1.6 && gap < L) || (s.idle > 0.6 && off > 2.2);
         speed = Math.min(limit, stopping);
         want = s.heading + err * clamp((gap - 1.5) / 4, 0, 1);
-        if (!done && s.idle > 0.6) {
+        if (busy && !detour && gap < L * 1.1) {
+          const h = o.face != null ? o.face : s.heading;
+          const here = clash(s, s.x, s.z, h, 0);
+          if (here < 0.2 && gap > 1 && clash(s, tx, tz, h, 0) > 0.5) {
+            done = true; // the mark is taken; this spot will do
+          } else if (done && here > 0.4 && gap > 1.5 && clash(s, tx, tz, h, 0) < here - 0.3) {
+            // Stopping short here would leave the hulls inside one another.
+            const p = findSpot(s, tx, tz, o, L);
+            if (p) {
+              done = false;
+              s.lx = p.x;
+              s.lz = p.z;
+              begin(s, 1, p.gear);
+              s.straight = p.straight;
+              s.spot = true;
+              speed = 0;
+              want = s.heading;
+            }
+          }
+        }
+        if (!done && s.idle > 0.6 && !s.spot) {
           s.mode = 1;
           s.lx = gx;
           s.lz = gz;
@@ -400,6 +575,64 @@
         const align = s.mode === 2 && travelling ? clamp((1.5 - a) / 0.9, 0, 1) : clamp((1.2 - a) / 0.8, 0, 1);
         throttle = s.gear * speed * align;
         if (gap > 8) turn *= 1.4;
+        if (busy && s.mode === 2 && travelling && !o.loose && !detour && s.gear > 0 && throttle > 0) {
+          // Give way to hulls ahead: ease off behind them and bear gently aside. Escorts hold formation.
+          const w = F.dir(want);
+          let cap = Infinity;
+          let bend = 0;
+          let pick = null;
+          const look = 5 + Math.abs(s.speed) * 1;
+          for (const b of s.near) {
+            const bx = b.x - s.x;
+            const bz = b.z - s.z;
+            const fore = bx * w.x + bz * w.z;
+            if (fore <= 0 || fore > s.hl + b.hl + look) continue;
+            const par = Math.abs(w.x * b.c + w.z * b.n);
+            const per = Math.abs(w.x * b.n - w.z * b.c);
+            const side = bz * w.x - bx * w.z;
+            const room = s.hw + b.hl * per + b.hw * par;
+            if (Math.abs(side) > room + 0.5) continue;
+            const space = fore - (s.hl + b.hl * par + b.hw * per);
+            if (space > look) continue;
+            const theirs = b.speed * (w.x * b.c + w.z * b.n);
+            const same = theirs > 2;
+            // Of two hulls crossing, the lower rank keeps going.
+            if (!(!b.mode || same || theirs < -2 || b.rank < s.rank || Math.abs(b.speed) < 1)) continue;
+            const give = clamp(1 - (raw - 5) / 6, 0, 1);
+            if (Math.abs(side) < room - 0.3 && s.yielded < 2) cap = Math.min(cap, Math.max(0, theirs) + Math.max(0, space - 0.5) * 2 + clamp((raw - 5) / 5, 0, 1) * limit);
+            const dirn = s.bendOn === b ? s.bendSide : Math.abs(side) > 0.4 ? (side > 0 ? -1 : 1) : s.rank % 2 ? 1 : -1;
+            const need = Math.max(0, room + 0.5 - dirn * -side);
+            const k = Math.min(0.3, Math.atan2(need, Math.max(8, fore))) * clamp(1.3 - space / look, 0, 1) * (same ? 0.6 : 1) * give;
+            if (k > Math.abs(bend)) (bend = dirn * k), (pick = b);
+          }
+          // Once committed to a side, do not swing straight across to the other.
+          if (bend * s.bendSide < 0 && s.bendHold > 0) (bend = 0), (pick = null);
+          if (pick) (s.bendOn = pick), (s.bendSide = Math.sign(bend)), (s.bendHold = 2);
+          else {
+            s.bendHold -= dt;
+            if (Math.abs(s.bend) < 0.02) s.bendOn = null;
+          }
+          // Hold a correction for a moment after the way clears, then let it go slowly.
+          if (!pick && s.bendHold > 0.5) bend = s.bend;
+          s.bend = approach(s.bend, bend, (Math.abs(bend) > Math.abs(s.bend) ? 0.5 : 0.15) * dt);
+          if (Math.abs(s.bend) > 0.01) {
+            const v = F.dir(want + s.bend);
+            if (drive && reach > 2 && s.trip > 0.15 && clearLine(o.free, s.x, s.z, s.x + v.x * 6, s.z + v.z * 6)) {
+              want += s.bend;
+              if (off < 0.7 && s.speed > 3) turn = Math.min(turn, 0.38); // unhurried, like a heavy hull
+            }
+          }
+          if (cap < throttle) {
+            s.yielded += dt;
+            throttle = cap;
+          } else if (s.yielded < 2) s.yielded = Math.max(0, s.yielded - dt);
+          else if ((s.yielded += dt) > 4) s.yielded = 0;
+        } else if (s.bend || s.yielded) {
+          s.bend = approach(s.bend, 0, 1 * dt);
+          if (!detour && s.gear > 0 && !s.straight) want += s.bend;
+          if (!s.bend) s.bendOn = null;
+          if (s.mode !== 2) s.yielded = 0;
+        }
       }
     }
     if (!s.mode && o.face != null) {
@@ -470,6 +703,7 @@
 
   D.FPDrive = {
     handling,
+    crowd,
 
     create(x, z, heading) {
       const s = {};
@@ -545,7 +779,8 @@
      *      face (heading to settle on, or null),
      *      avoid ({x, z, r} to stay clear of, or null),
      *      wrecks ([{id, x, z, r}] solid wrecks to steer round, or null),
-     *      cramped (hull overlaps another parked hull), free ((x, z) => bool, or null) }
+     *      cramped (hull overlaps another parked hull), free ((x, z) => bool, or null),
+     *      crowd (from crowd(), to keep hulls out of one another; replaces cramped) }
      */
     step(s, tx, tz, dt, o) {
       if (!(dt > 0)) return s;
@@ -556,6 +791,10 @@
       }
       const H = handling(o.type);
       const top = Math.max(1, o.top);
+      if (o.crowd) {
+        fit(s, H);
+        o.crowd.gather(s);
+      } else if (s.near) s.near = null;
       const n = Math.ceil(dt / 0.05 - 1e-6);
       const x0 = s.tx;
       const z0 = s.tz;

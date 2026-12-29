@@ -113,6 +113,74 @@ describe('FPDrive', () => {
     assert.equal(D.FPDrive.route(o, { x: 1, y: 2, path: [] }).travel, false);
   });
 
+  describe('in a crowd', () => {
+    /** Step several hulls together; each entry is { s, at(t), o(t) }. */
+    function together(hulls, secs, seen) {
+      const crowd = D.FPDrive.crowd();
+      for (let t = 0; t < secs; t += DT) {
+        crowd.update(hulls.map((q) => q.s));
+        for (const q of hulls) {
+          const p = q.at(t);
+          const x = q.s.x;
+          const z = q.s.z;
+          D.FPDrive.step(q.s, p.x, p.z, DT, Object.assign(tank({ crowd }), q.o ? q.o(t) : null));
+          const side = -Math.sin(q.s.heading) * (q.s.x - x) + Math.cos(q.s.heading) * (q.s.z - z);
+          assert.ok(Math.abs(side) < 1e-6, 'hull slid sideways');
+        }
+        if (seen) seen(t);
+      }
+    }
+    const still = (x, z) => () => ({ x, z });
+    // Two parallel combat tanks are clear of each other once apart by a hull length or width.
+    const clear = (a, b) => Math.abs(a.x - b.x) > 6.3 || Math.abs(a.z - b.z) > 3.2;
+
+    it('rolls overlapping parked hulls apart and leaves them there', () => {
+      const a = D.FPDrive.create(0, 0, 0);
+      const b = D.FPDrive.create(4, 0.5, 0);
+      const hulls = [{ s: a, at: still(0, 0) }, { s: b, at: still(4, 0.5) }];
+      together(hulls, 6);
+      assert.ok(clear(a, b), `still overlapping: ${a.x},${a.z} and ${b.x},${b.z}`);
+      assert.ok(Math.hypot(a.x, a.z) < 8 && Math.hypot(b.x - 4, b.z - 0.5) < 8, 'stays near its unit');
+      const rest = [a.x, a.z, b.x, b.z];
+      together(hulls, 8);
+      assert.deepEqual([a.x, a.z, b.x, b.z], rest);
+    });
+
+    it('leaves well spaced hulls alone', () => {
+      const a = D.FPDrive.create(0, 0, 0);
+      const b = D.FPDrive.create(0, 8, 0);
+      together([{ s: a, at: still(0, 0) }, { s: b, at: still(0, 8) }], 5);
+      assert.deepEqual([a.x, a.z, b.x, b.z], [0, 0, 0, 8]);
+    });
+
+    it('does not drive back onto a mark another hull occupies', () => {
+      const a = D.FPDrive.create(0, 0, 0);
+      const b = D.FPDrive.create(-7.5, 0, 0);
+      together([{ s: a, at: still(0, 0) }, { s: b, at: still(-3.5, 0) }], 6);
+      assert.ok(clear(a, b));
+    });
+
+    it('bears aside from a hull parked on the edge of its route', () => {
+      const cross = (withCrowd) => {
+        const a = D.FPDrive.create(40, 1.5, 0);
+        const b = D.FPDrive.create(0, 0, 0);
+        const at = (t) => ({ x: Math.min(80, t * 12), z: 0 });
+        const o = (t) => (t * 12 < 80 ? { travel: true, ahead: { x: Math.min(80, t * 12 + 13), z: 0 }, left: 80 - t * 12 } : {});
+        let inside = 0;
+        // Depth of overlap, summed over time.
+        const count = () => (inside += Math.abs(a.x - b.x) < 6.3 ? Math.max(0, 3.2 - Math.abs(a.z - b.z)) * DT : 0);
+        if (withCrowd) together([{ s: a, at: still(40, 1.5) }, { s: b, at, o }], 11, count);
+        else run(b, 11, at, (t) => tank(o(t)), count);
+        assert.ok(Math.hypot(b.x - 80, b.z) < 3, 'arrives: ' + b.x);
+        return inside;
+      };
+      const alone = cross(false);
+      const wary = cross(true);
+      assert.ok(alone > 0.5);
+      assert.ok(wary < alone * 0.5, `overlap ${wary} vs ${alone}`);
+    });
+  });
+
   it('rejoins a unit that was teleported', () => {
     const s = D.FPDrive.create(0, 0, 0);
     D.FPDrive.step(s, 200, 0, DT, tank());
