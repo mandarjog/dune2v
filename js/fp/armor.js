@@ -863,6 +863,57 @@
     return g;
   }
 
+  /**
+   * Solid turned about the y axis from a profile [[r, y], ...], listed from the bottom
+   * up the outside. Gentle bends in the profile are shaded smooth, sharp ones stay crisp.
+   */
+  function turned(pts, seg) {
+    const pos = [], nor = [];
+    const N = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const dr = pts[i + 1][0] - pts[i][0], dy = pts[i + 1][1] - pts[i][1], l = Math.hypot(dr, dy) || 1;
+      N.push([dy / l, -dr / l]);
+    }
+    const soft = (i, j) => {
+      const a = N[i], b = N[j];
+      if (!b || a[0] * b[0] + a[1] * b[1] < 0.75) return a;
+      const x = a[0] + b[0], y = a[1] + b[1], l = Math.hypot(x, y);
+      return [x / l, y / l];
+    };
+    const C = [];
+    for (let s = 0; s <= seg; s++) C.push([Math.sin((s / seg) * Math.PI * 2), Math.cos((s / seg) * Math.PI * 2)]);
+    const V = (p, n, c) => {
+      pos.push(p[0] * c[0], p[1], p[0] * c[1]);
+      nor.push(n[0] * c[0], n[1], n[0] * c[1]);
+    };
+    for (let i = 0; i < N.length; i++) {
+      const A = pts[i], B = pts[i + 1], na = soft(i, i - 1), nb = soft(i, i + 1);
+      for (let s = 0; s < seg; s++) {
+        const c = C[s], d = C[s + 1];
+        if (A[0] > 0) V(A, na, c), V(A, na, d), V(B, nb, d);
+        if (B[0] > 0) V(A, na, c), V(B, nb, d), V(B, nb, c);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    return g;
+  }
+
+  /** Join several geometries into one non-indexed part. */
+  function joined(list) {
+    const pos = [], nor = [];
+    for (let g of list) {
+      if (g.index) g = g.toNonIndexed();
+      for (const v of g.attributes.position.array) pos.push(v);
+      for (const v of g.attributes.normal.array) nor.push(v);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    return g;
+  }
+
   class Kit {
     /** lift: height of this assembly's origin above the ground. */
     constructor(mat, lift, low) {
@@ -919,6 +970,59 @@
     }
     lathe(mat, pts, x, y, z, seg) {
       return this.add(mat, new THREE.LatheGeometry(pts.map((p) => new THREE.Vector2(p[0], p[1])), this.seg(seg || 20)), x, y, z);
+    }
+    /** Turned solid about the y axis; see turned(). */
+    spun(mat, pts, x, y, z, seg) {
+      return this.add(mat, turned(pts, seg || 20), x, y, z);
+    }
+    /** Turned solid running forward (-z) from (x, y, z); the profile's second value is the distance ahead. */
+    fore(mat, pts, x, y, z, seg) {
+      return this.add(mat, turned(pts, seg || 20), x, y, z, -HALF, 0, 0);
+    }
+    /** Turned solid about the x axis; the profile's second value runs outward, toward `out` (+1 or -1). */
+    disc(mat, pts, x, y, z, out, seg) {
+      return this.add(mat, turned(pts, seg || 20), x, y, z, 0, 0, -out * HALF);
+    }
+    /**
+     * `n` copies of a small turned stud, each facing outward along x, set around the
+     * circle of radius `ring` about (x, y, z). All studs make one part.
+     */
+    studs(mat, pts, n, ring, x, y, z, out, seg, phase) {
+      const list = [];
+      for (let i = 0; i < n; i++) {
+        const a = ((i + (phase || 0)) / n) * Math.PI * 2;
+        list.push(turned(pts, seg || 6).rotateZ(-out * HALF).translate(0, Math.sin(a) * ring, Math.cos(a) * ring));
+      }
+      return this.add(mat, joined(list), x, y, z);
+    }
+    /**
+     * Spokes around an x axle. Each runs from r0 to r1, w0 wide at the hub and w1 at the
+     * rim, with its face `h` out from x and its flanks sloping back to `h0`.
+     * `which(i)` picks the spokes this part holds.
+     */
+    spokes(mat, n, r0, r1, w0, w1, h, h0, x, y, z, out, which) {
+      const pos = [], nor = [];
+      const quad = (A, B, C, E, mid) => {
+        const u = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], v = [C[0] - A[0], C[1] - A[1], C[2] - A[2]];
+        let m = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        const l = Math.hypot(...m) || 1;
+        m = m.map((q) => q / l);
+        if (m[0] * (A[0] - mid[0]) + m[1] * (A[1] - mid[1]) + m[2] * (A[2] - mid[2]) < 0) ([B, E] = [E, B]), (m = m.map((q) => -q));
+        for (const q of [A, B, C, A, C, E]) pos.push(...q), nor.push(...m);
+      };
+      for (let i = 0; i < n; i++) {
+        if (which && !which(i)) continue;
+        const a = (i / n) * Math.PI * 2, s = Math.sin(a), c = Math.cos(a);
+        const P = (r, t, d) => [d * out, r * s + t * c, r * c - t * s];
+        const mid = P((r0 + r1) / 2, 0, h0 - 0.01);
+        const f = (r, w, k) => P(r, k * w * 0.32, h), b = (r, w, k) => P(r, k * w * 0.5, h0);
+        quad(f(r0, w0, -1), f(r1, w1, -1), f(r1, w1, 1), f(r0, w0, 1), mid);
+        for (const k of [-1, 1]) quad(f(r0, w0, k), f(r1, w1, k), b(r1, w1, k), b(r0, w0, k), mid);
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+      return this.add(mat, g, x, y, z);
     }
     /** Cylinder from point a to point b. */
     rod(mat, r, a, b, seg, r2) {

@@ -116,6 +116,42 @@
     k.run = null;
   }
 
+  /**
+   * Cast wheel seen from outside (+1 or -1 along x). Its face lies `x` out from the
+   * centre line; `back` is how far its rim runs inward. o: { n spokes, hub, reach, web, tyre }.
+   */
+  function castWheel(k, N, mat, x, y, z, R, back, o) {
+    o = o || {};
+    const s = x < 0 ? -1 : 1, X = Math.abs(x);
+    const seg = R > 0.4 ? 24 : R > 0.25 ? 20 : 16;
+    const n = o.n || 6, hub = o.hub || R * 0.26, reach = o.reach || R * 0.16, d = Math.min(0.035, R * 0.1);
+    const rim = R * (o.rim || 0.8);
+    const at = (m, pts, sg) => k.disc(m, pts.map(([r, h]) => [r, X + h]), 0, y, z, s, sg || seg);
+    // Steel tyre, then the rim dropping to the web.
+    at(N.gun, [[R, -back], [R, -d * 0.3], [R - d, 0]]);
+    at(mat, [[R - d, 0], [rim + d * 0.3, 0], [rim, -d]]);
+    at(o.web || N.hole, [[rim + 0.002, -d], [hub * 0.9, -d]]);
+    const spoke = (m, which) => k.spokes(m, n, hub * 0.8, rim + d * 0.3, R * (o.w || 0.24), R * (o.w || 0.24) * 0.7, X - d * 0.25, X - d - 0.005, 0, y, z, s, which);
+    spoke(o.spoke || mat, (i) => i > 0);
+    spoke(N.steel, (i) => i === 0); // one bright spoke shows the wheel turning
+    if (o.inner) {
+      // Face toward the hull, where it can be seen past the nose.
+      const I = X - o.inner;
+      k.disc(mat, [[R, I - 0.06], [R, I], [rim, I], [hub, I - d * 0.5], [0, I - d * 0.5]], 0, y, z, -s, 20);
+    }
+    at(N.steel, [[hub * 1.25, -d], [hub * 1.2, 0], [hub, d * 0.2], [hub * 0.95, reach * 0.65], [hub * 0.6, reach], [0, reach]], 12);
+  }
+
+  /** Small dished road wheel, its face at `x`. */
+  function roadWheel(k, N, mat, x, y, z, R, back, reach) {
+    const s = x < 0 ? -1 : 1, X = Math.abs(x), d = R * 0.14;
+    const at = (m, pts, sg) => k.disc(m, pts.map(([r, h]) => [r, X + h]), 0, y, z, s, sg);
+    at(mat, [[R, -back], [R, 0], [R * 0.8, 0], [R * 0.7, -d], [R * 0.3, -d]], R > 0.2 ? 18 : 12);
+    at(N.steel, [[R * 0.36, -d], [R * 0.3, reach], [0, reach]], 8);
+    // Lightening holes, so the turning shows.
+    k.studs(N.hole, [[R * 0.13, 0], [0, 0]], 3, R * 0.53, s * (X - d + 0.004), y, z, s, 6);
+  }
+
   /** Open running gear: track, sprocket, idler and road wheels. */
   function runningGear(k, N, gap, w, circles, o) {
     o = o || {};
@@ -126,6 +162,7 @@
       for (const [z, y, r] of circles) {
         if (r < 0.2) continue;
         wheel(k, z, y, r, () => {
+          if (!k.low) return castWheel(k, N, o.wheel || N.trim, fx + s * 0.025, y, z, r * 0.82, 0.05, { hub: r * 0.19, reach: 0.03, rim: 0.72 });
           k.axle(o.wheel || N.trim, r * 0.8, 0.04, fx, y, z, 18);
           k.axle(N.hole, r * 0.55, 0.05, fx, y, z, 12);
           k.axle(N.steel, r * 0.22, 0.1, fx, y, z, 10);
@@ -137,11 +174,8 @@
         for (let i = 0; i < n; i++) {
           const z = z0 + ((z1 - z0) * i) / Math.max(1, n - 1);
           wheel(k, z, r + 0.06, r, () => {
-            k.axle(o.wheel || N.trim, r, 0.05, fx, r + 0.06, z, 10);
-            if (!k.low) {
-              k.axle(N.steel, r * 0.35, 0.09, fx, r + 0.06, z, 6);
-              k.bit(N.hole, 0.07, r * 0.4, r * 0.3, fx, r * 1.62 + 0.06, z);
-            }
+            if (k.low) k.axle(o.wheel || N.trim, r, 0.05, fx, r + 0.06, z, 10);
+            else roadWheel(k, N, o.wheel || N.trim, fx + s * 0.025, r + 0.06, z, r, 0.05, 0.022);
           });
         }
       }
@@ -156,9 +190,47 @@
     }
   }
 
+  /** Dark mouth of a bore `R` across, opening at distance `f` ahead of (x, y). */
+  function bore(k, N, R, f, depth, x, y, seg) {
+    k.fore(N.hole, [[R, f], [R, f - depth], [0, f - depth]], x, y, 0, seg);
+  }
+
+  /**
+   * The cannon seen up close: one turned forging with a jacket, a stepped shoulder,
+   * a tapered chase, a muzzle swell and an open bore, over a capped recoil cylinder.
+   */
+  function forgedGun(k, N, len, r, o) {
+    const seg = r > 0.08 ? 20 : 16;
+    const J = len * 0.4, M = len + r * 0.1, B = r * 0.62;
+    const chase = (f) => r * (1.04 - (0.2 * (f - J)) / (M - J));
+    const sw = Math.min(r * 3.2, (M - J) * 0.3); // length of the muzzle swell
+    const c0 = J + r * 0.9, c1 = M - sw;
+    k.fore(N.gun, [
+      [r * 1.5, -0.02], [r * 1.5, r * 0.8], [r * 1.42, r * 1.0], [r * 1.36, J - r * 0.5],
+      [r * 1.3, J + r * 0.3], [chase(c0), c0], [chase(c1), c1],
+      [r * 1.1, M - sw * 0.4], [r * 1.12, M - r * 0.12], [r * 1.0, M], [B + r * 0.1, M], [B, M - r * 0.1],
+    ], 0, 0, 0, seg);
+    bore(k, N, B, M - r * 0.1, r * 3, 0, 0, seg);
+    // Hoop shrunk over the end of the jacket, and a second ring nearer the breech.
+    const hoop = (f, R, w) => k.fore(N.steel, [[R - r * 0.25, f - w], [R, f - w * 0.6], [R, f + w * 0.6], [R - r * 0.25, f + w]], 0, 0, 0, seg);
+    hoop(J - r * 0.15, r * 1.55, Math.min(0.03, r * 0.4));
+    hoop(J * 0.5, r * 1.5, r * 0.22);
+    if (o.recoil !== false) {
+      const y = -r * 1.9, R = r * 0.62, e = len * 0.465, s = 10;
+      k.fore(N.gun, [[R, 0], [R, e - R * 0.9], [R * 1.12, e - R * 0.8], [R * 1.12, e - R * 0.3], [R * 0.8, e + R * 0.05], [0, e + R * 0.15]], 0, y, 0, s);
+      // Yokes tying the cylinder to the barrel.
+      for (const f of [J * 0.5, J - r * 0.15]) {
+        k.bit(N.gun, r * 0.8, r * 1.4, Math.max(0.04, r * 0.6), 0, -r * 1.3, -f);
+        k.fore(N.steel, [[R * 0.95, f - r * 0.35], [R * 1.18, f], [R * 0.95, f + r * 0.35]], 0, y, 0, s);
+      }
+    }
+    return len;
+  }
+
   /** Short cannon pointing -z from the origin. Returns its length. */
   function cannon(k, N, len, r, o) {
     o = o || {};
+    if (!k.low) return forgedGun(k, N, len, r, o);
     k.tube(N.gun, r * 1.35, len * 0.4, 0, 0, -len * 0.2, 14, r * 1.45);
     k.tube(N.gun, r * 0.85, len, 0, 0, -len / 2, 14, r * 1.15);
     k.tube(N.steel, r * 1.6, 0.06, 0, 0, -len * 0.4, 14);
@@ -171,13 +243,36 @@
   /** Water-cooled machine gun pointing -z. */
   function mg(k, N, len) {
     len = len || 0.75;
-    k.tube(N.gun, 0.045, len * 0.7, 0, 0, -len * 0.4, 10);
-    if (!k.low) {
-      for (let i = 0; i < 5; i++) k.tube(N.steel, 0.052, 0.018, 0, 0, -len * (0.1 + i * 0.15), 10);
-      k.tube(N.steel, 0.022, len * 0.3, 0, 0, -len * 0.86, 6);
-      k.ball(N.gun, 0.09, 0, 0, 0);
+    if (k.low) {
+      k.tube(N.gun, 0.045, len * 0.7, 0, 0, -len * 0.4, 10);
+      return len;
     }
+    // Corrugated water jacket between two end caps.
+    const a = len * 0.08, b = len * 0.75, R = 0.046;
+    const ribs = Math.max(4, Math.min(7, Math.round((b - a) / 0.1))), step = (b - a) / ribs;
+    const jacket = [[R, a]];
+    for (let i = 0; i < ribs; i++) jacket.push([R + 0.007, a + (i + 0.5) * step], [R, a + (i + 1) * step]);
+    jacket.push([0.02, b + 0.01]);
+    k.fore(N.gun, jacket, 0, 0, 0, 10);
+    for (const f of [a + 0.01, b - 0.005]) k.fore(N.steel, [[R - 0.004, f - 0.018], [R + 0.011, f - 0.008], [R + 0.011, f + 0.008], [R - 0.004, f + 0.018]], 0, 0, 0, 10);
+    // Barrel and the flared muzzle booster.
+    const e = len * 1.01;
+    k.fore(N.steel, [[0.02, b], [0.018, e - 0.09]], 0, 0, 0, 8);
+    k.fore(N.gun, [[0.018, e - 0.1], [0.03, e - 0.065], [0.027, e], [0.012, e]], 0, 0, 0, 8);
+    k.fore(N.hole, [[0.012, e], [0, e - 0.02]], 0, 0, 0, 8);
+    k.ball(N.gun, 0.09, 0, 0, 0);
     return len;
+  }
+
+  /** Collar around the root of a gun, closing the port it fires through. */
+  function collar(k, mat, R, r, back, f) {
+    k.fore(mat, [[R, -back], [R, f * 0.3], [R * 0.93, f * 0.6], [R * 0.75, f * 0.85], [r, f]], 0, 0, 0, 14);
+  }
+
+  /** Rounded mantlet on a drum about the vertical axis, with bevelled rims. */
+  function drum(k, mat, R, h, z, seg) {
+    const b = Math.min(0.025, h * 0.1);
+    k.spun(mat, [[0, -h / 2], [R - b, -h / 2], [R, -h / 2 + b], [R, h / 2 - b], [R - b, h / 2], [0, h / 2]], 0, 0, z, seg || 20);
   }
 
   // ---------- surface fittings ----------
@@ -196,7 +291,11 @@
   }
   function fixedGun(V, k, face, x, y, z, len, r) {
     fit(V, k, face, x, y, z, (s) => {
-      s.cyl(V.N.plain, r * 3.2, r * 3.2, r * 6, 0, 0, 0.05, 0, 0, 0, 14);
+      if (k.low) s.cyl(V.N.plain, r * 3.2, r * 3.2, r * 6, 0, 0, 0.05, 0, 0, 0, 14);
+      else {
+        drum(s, V.N.plain, r * 3.2, r * 6, 0.05);
+        collar(s, V.N.trim, r * 2.3, r * 1.4, 0.05, r * 3.2 + 0.04);
+      }
       cannon(s, V.N, len, r);
     });
   }
@@ -383,13 +482,31 @@
     const N = this.N;
     const R = 0.16 + r * 1.8;
     return this.mount([x, y, z], (t) => {
-      t.cyl(N.plain, R, R, R * 1.8, 0, 0, R * 0.4, 0, 0, 0, 18);
-      t.box(N.trim, R * 1.2, R * 1.4, R * 0.6, 0, 0, -R * 0.55, 0, 0, 0, 0.02);
-    }, [0, 0, -R * 0.8], (g) => cannon(g, N, len, r), [center || 0, arc || 0.55]);
+      if (t.low) {
+        t.cyl(N.plain, R, R, R * 1.8, 0, 0, R * 0.4, 0, 0, 0, 18);
+        t.box(N.trim, R * 1.2, R * 1.4, R * 0.6, 0, 0, -R * 0.55, 0, 0, 0, 0.02);
+        return;
+      }
+      drum(t, N.plain, R, R * 1.8, R * 0.4);
+      // Reinforcing bands at the rims and a cast boss where the gun comes out.
+      for (const s of [-1, 1]) {
+        const y0 = s * R * 0.72;
+        t.spun(N.strap, [[R - 0.005, y0 - 0.03], [R + 0.012, y0 - 0.015], [R + 0.012, y0 + 0.015], [R - 0.005, y0 + 0.03]], 0, 0, R * 0.4, 20);
+      }
+      t.fore(N.trim, [[R * 0.62, R * 0.3], [R * 0.62, R * 0.62], [R * 0.58, R * 0.74], [R * 0.5, R * 0.84], [r * 1.2, R * 0.9]], 0, 0, 0, 16);
+    }, [0, 0, -R * 0.8], (g) => {
+      if (!g.low) collar(g, N.gun, r * 1.85, r * 1.4, 0.1, r * 1.6);
+      return cannon(g, N, len, r);
+    }, [center || 0, arc || 0.55]);
   };
   Vehicle.prototype.mgMount = function (x, y, z, arc, center, twin) {
     const N = this.N;
-    return this.mount([x, y, z], (t) => t.ball(N.plain, twin ? 0.24 : 0.16, 0, 0, 0.05, twin ? 1.4 : 1), [0, 0, -0.08], (g) => {
+    return this.mount([x, y, z], (t) => {
+      if (t.low || twin) return t.ball(N.plain, twin ? 0.24 : 0.16, 0, 0, 0.05, twin ? 1.4 : 1);
+      // Ball mount seated in a bolted flange.
+      t.fore(N.plain, [[0.16, -0.05], [0.155, -0.01], [0.139, 0.03], [0.113, 0.063], [0.08, 0.089], [0.04, 0.105]], 0, 0, 0, 14);
+      t.fore(N.strap, [[0.19, -0.14], [0.19, -0.03], [0.178, -0.018], [0.15, -0.018]], 0, 0, 0, 14);
+    }, [0, 0, -0.08], (g) => {
       twinMg(g, N, 0.8, twin);
       return 0.8;
     }, [center || 0, arc || 0.6]);
@@ -421,7 +538,14 @@
   /** Round or faceted gun turret. */
   Vehicle.prototype.turret = function (y, z, body, gunAt, arm) {
     return this.mount([0, y, z], body, gunAt, (g) => {
-      g.box(this.N.trim, 0.4, 0.36, 0.22, 0, 0, 0.02, 0, 0, 0, 0.03);
+      if (g.low) g.box(this.N.trim, 0.4, 0.36, 0.22, 0, 0, 0.02, 0, 0, 0, 0.03);
+      else {
+        // Cast mantlet: a drum across the trunnions with a boss for the barrel.
+        const R = 0.17, w = 0.19;
+        g.disc(this.N.trim, [[0, -w], [R - 0.03, -w], [R, -w + 0.03], [R, w - 0.03], [R - 0.03, w], [0, w]], 0, 0, 0.06, 1, 20);
+        for (const s of [-1, 1]) g.disc(this.N.steel, [[0.06, w - 0.01], [0.06, w + 0.015], [0.045, w + 0.03], [0, w + 0.03]], 0, 0, 0.06, s, 10);
+        collar(g, this.N.trim, 0.12, 0.05, 0.05, 0.17);
+      }
       return arm(g);
     });
   };
@@ -511,6 +635,17 @@
     for (const s of [-1, 1]) {
       k.rod(N.steel, 0.06, [s * 0.4, 1.3, R.b - 1.0], [s * 0.45, 0.6, R.b + 0.9], 8);
       wheel(k, R.b + 0.9, 0.6, 0.6, () => {
+        if (!k.low) {
+          // Open spoked wheel with a rolled tyre.
+          const X = 0.55, Z = R.b + 0.9;
+          k.disc(N.track, [[0.54, X - 0.04], [0.62, X - 0.04], [0.62, X + 0.04], [0.54, X + 0.04], [0.54, X - 0.04]], 0, 0.6, Z, s, 28);
+          for (const f of [-1, 1]) {
+            const o = f * s, c = f * X;
+            k.spokes(N.steel, 10, 0.1, 0.56, 0.07, 0.05, c + 0.022, c - 0.002, 0, 0.6, Z, o);
+            k.disc(N.trim, [[0.16, c - 0.002], [0.16, c + 0.04], [0.13, c + 0.06], [0, c + 0.06]], 0, 0.6, Z, o, 14);
+          }
+          return;
+        }
         k.axle(N.trim, 0.6, 0.08, s * 0.55, 0.6, R.b + 0.9, 20);
         k.axle(N.track, 0.62, 0.06, s * 0.55, 0.6, R.b + 0.9, 20);
         for (let i = 0; i < 3; i++) k.bit(N.steel, 0.1, 0.07, 1.05, s * 0.55, 0.6, R.b + 0.9, (i / 3) * Math.PI);
@@ -654,17 +789,19 @@
       track(k, N, x, 0.36, [[-2.05, 0.95, 0.5], [-1.4, 0.2, 0.15], [1.2, 0.2, 0.15], [1.55, 0.5, 0.4]], { pitch: 0.2 });
       // Spoked front idler and the beam above the road wheels.
       wheel(k, -2.05, 0.95, 0.5, () => {
+        if (!k.low) return castWheel(k, N, N.trim, x + s * 0.205, 0.95, -2.05, 0.44, 0.06, { n: 8, hub: 0.1, reach: 0.05, rim: 0.8, w: 0.2, web: N.hole, inner: 0.4 });
         k.axle(N.trim, 0.44, 0.4, x, 0.95, -2.05, 20);
         k.axle(N.steel, 0.12, 0.5, x, 0.95, -2.05, 10);
         if (!k.low) for (let i = 0; i < 4; i++) k.bit(i ? N.strap : N.steel, 0.43 + i * 0.004, 0.07, 0.8, x, 0.95, -2.05, (i * Math.PI) / 4);
       });
       wheel(k, 1.55, 0.5, 0.4, () => {
+        if (!k.low) return castWheel(k, N, N.trim, x + s * 0.205, 0.5, 1.55, 0.33, 0.06, { n: 6, hub: 0.08, reach: 0.035, rim: 0.76, web: N.hole });
         k.axle(N.trim, 0.33, 0.4, x, 0.5, 1.55, 16);
         for (let i = 0; i < 3; i++) k.bit(N.steel, 0.42 + i * 0.004, 0.06, 0.55, x, 0.5, 1.55, (i * Math.PI) / 3);
       });
       k.box(N.trimPlate, 0.42, 0.3, 2.9, x, 0.52, -0.1, -0.05, 0, 0, 0.02);
       k.rod(N.steel, 0.07, [x, 0.7, 1.3], [x, 1.1, -0.8], 8);
-      if (!k.low) for (let i = 0; i < 9; i++) k.axle(N.steel, 0.11, 0.4, x, 0.22, -1.3 + i * 0.3, 8);
+      if (!k.low) for (let i = 0; i < 9; i++) roadWheel(k, N, N.trim, x + s * 0.2, 0.22, -1.3 + i * 0.3, 0.11, 0.05, 0.02);
     });
     k.loft(N.plate, [
       [-2.1, 0.75, 0.95, 0.3], [-1.5, 0.45, 1.35, 0.62], [-0.7, 0.45, 1.6, 0.62], [0.4, 0.45, 1.6, 0.62], [1.6, 0.5, 1.15, 0.6],
@@ -762,6 +899,18 @@
       track(k, N, x, 0.5, [[-2.9, 0.68, 0.62], [2.9, 0.68, 0.62], [-1.6, 0.3, 0.25], [1.6, 0.3, 0.25]], { pitch: 0.24 });
       for (const z of [-2.9, 2.9]) {
         wheel(k, z, 0.68, 0.62, () => {
+          if (!k.low) {
+            // Dished disc wheel with a ring of bolts and lightening holes.
+            const X = 1.35 + 0.28, at = (m, pts, sg) => k.disc(m, pts.map(([r, h]) => [r, X + h]), 0, 0.68, z, s, sg || 24);
+            at(N.gun, [[0.56, -0.56], [0.56, -0.01], [0.545, 0.005], [0.5, 0.005]]);
+            k.disc(N.trim, [[0.56, 1.07], [0.3, 1.07], [0, 1.1]], 0, 0.68, z, -s, 20);
+            at(N.trim, [[0.5, 0.005], [0.47, -0.02], [0.42, -0.02]]);
+            at(N.plain, [[0.43, -0.02], [0.4, 0.03], [0.2, 0.03], [0.16, 0.045]]);
+            at(N.steel, [[0.17, 0.04], [0.14, 0.05], [0.13, 0.075], [0.1, 0.09], [0, 0.095]], 14);
+            k.studs(N.hole, [[0.045, 0], [0, 0]], 5, 0.29, s * (X + 0.034), 0.68, z, s, 10);
+            k.studs(N.steel, [[0.022, 0], [0.016, 0.018], [0, 0.02]], 5, 0.29, s * (X + 0.03), 0.68, z, s, 6, 0.5);
+            return;
+          }
           k.axle(N.trim, 0.56, 0.56, x, 0.68, z, 24);
           k.axle(N.plain, 0.4, 0.62, x, 0.68, z, 20);
           k.axle(N.steel, 0.13, 0.74, x, 0.68, z, 10);
@@ -771,6 +920,7 @@
       k.box(N.trimPlate, 0.5, 0.25, 3.6, x, 0.75, 0);
       for (const z of [-1.5, -0.6, 0.6, 1.5]) {
         wheel(k, z, 0.38, 0.34, () => {
+          if (!k.low) return roadWheel(k, N, N.trim, x + s * 0.28, 0.38, z, 0.3, 0.07, 0.04);
           k.axle(N.trim, 0.3, 0.56, x, 0.38, z, 16);
           k.axle(N.steel, 0.08, 0.64, x, 0.38, z, 8);
           k.bit(N.hole, 0.58, 0.09, 0.09, x, 0.57, z);
@@ -955,6 +1105,40 @@
     return { eye: [0, 4.5, -1.6], radius: 3.0, height: 3.4, len: 8.4 };
   }];
 
+  /** Turntable, cradle and braced shield of the commander's roof gun. */
+  function roofMount(t, N, c) {
+    t.spun(N.trim, [[0.48, 0], [0.48, 0.04], [0.45, 0.07], [0.43, 0.1], [0.41, 0.12], [0, 0.12]], 0, 0, 0, 24);
+    t.spun(N.gun, [[0.2, 0.11], [0.2, 0.16], [0.13, 0.2], [0.12, 0.3], [0, 0.3]], 0, 0, -0.05, 16);
+    // Cheeks carrying the trunnions.
+    for (const s of [-1, 1]) {
+      t.side(N.gun, [[0.12, 0.14], [-0.36, 0.2], [-0.4, 0.38], [-0.36, 0.45], [-0.3, 0.47], [-0.24, 0.45], [-0.1, 0.3]], 0.05, s * c, 0.01);
+      t.disc(N.steel, [[0.06, c + 0.01], [0.06, c + 0.045], [0.045, c + 0.06], [0, c + 0.06]], 0, 0.38, -0.3, s, 12);
+    }
+    t.box(N.gun, c * 2 + 0.02, 0.08, 0.3, 0, 0.2, -0.08, 0, 0, 0, 0.015);
+    both((s) => {
+      const p = D.FPArmor.kit(N.mat, 0, false);
+      // Shield wing with its outer corners cut away.
+      const out = [[-0.25, -0.21], [0.17, -0.21], [0.25, -0.13], [0.25, 0.09], [0.13, 0.21], [-0.2, 0.21], [-0.25, 0.16]].map(([x, y]) => [x * s, y]);
+      p.front(N.plain, out, 0.05, 0, 0.01);
+      p.box(N.strap, 0.4, 0.05, 0.05, 0, -0.1, 0.03, 0, 0, 0, 0.01);
+      p.rivets(N.trim, [-0.19, 0.15, 0.027], [0.19, 0.15, 0.027], 0.095, 0.014);
+      t.place(p, s * 0.38, 0.36, -0.35, -s * 0.35, -0.2);
+      // Braces back to the cradle.
+      t.rod(N.gun, 0.022, [s * c, 0.24, -0.05], [s * 0.46, 0.27, -0.29], 8);
+      t.rod(N.gun, 0.022, [s * c, 0.3, -0.33], [s * 0.34, 0.3, -0.35], 8);
+    });
+  }
+
+  /** Breech ring, block and lever behind the commander's cannon. */
+  function breech(g, N) {
+    g.fore(N.gun, [[0, -0.44], [0.1, -0.44], [0.13, -0.41], [0.14, -0.36], [0.14, -0.06], [0.128, 0]], 0, 0, 0, 20);
+    g.fore(N.steel, [[0.135, -0.16], [0.152, -0.15], [0.152, -0.1], [0.135, -0.09]], 0, 0, 0, 20);
+    g.box(N.gun, 0.22, 0.2, 0.2, 0, -0.06, 0.3, 0, 0, 0, 0.03);
+    g.disc(N.steel, [[0.05, -0.2], [0.05, 0.2]], 0, 0, 0, 1, 12);
+    // Recoil cylinder carried back under the breech.
+    g.fore(N.gun, [[0, -0.3], [0.04, -0.3], [0.053, -0.27], [0.053, 0.02]], 0, -0.085 * 1.9, 0, 16);
+  }
+
   // ---------- public ----------
 
   const LOD_DIST = 75;
@@ -978,16 +1162,27 @@
       const heavy = D.config.units[type].weapon.kind === 'shell';
       const len = heavy ? (type === 'siegeTank' ? 2.6 : 2.3) : 1.5;
       V.mount(info.roof, (t) => {
+        if (!t.low) return roofMount(t, N, heavy ? 0.19 : 0.25);
         t.cyl(N.trim, 0.42, 0.48, 0.12, 0, 0.06, 0, 0, 0, 0, 18);
         t.box(N.gun, 0.3, 0.25, 0.5, 0, 0.22, 0);
         both((s) => t.box(N.plain, 0.5, 0.42, 0.04, s * 0.38, 0.36, -0.35, -0.2, -s * 0.35, 0, 0.01));
       }, [0, 0.38, -0.3], (g) => {
         if (heavy) {
           cannon(g, N, len, 0.085);
-          g.box(N.gun, 0.28, 0.28, 0.5, 0, 0, 0.2);
+          if (g.low) g.box(N.gun, 0.28, 0.28, 0.5, 0, 0, 0.2);
+          else breech(g, N);
         } else {
           twinMg(g, N, len, true);
-          g.box(N.gun, 0.44, 0.18, 0.35, 0, 0, 0.15);
+          if (g.low) g.box(N.gun, 0.44, 0.18, 0.35, 0, 0, 0.15);
+          else {
+            // A receiver behind each barrel, joined by a cross yoke.
+            for (const s of [-1, 1]) {
+              g.box(N.gun, 0.13, 0.16, 0.48, s * 0.14, 0, 0.1, 0, 0, 0, 0.02);
+              g.box(N.steel, 0.09, 0.05, 0.26, s * 0.14, 0.075, 0.16, 0, 0, 0, 0.012);
+            }
+            g.box(N.steel, 0.3, 0.07, 0.1, 0, -0.03, 0.08, 0, 0, 0, 0.012);
+            g.disc(N.steel, [[0.045, -0.24], [0.045, 0.24]], 0, 0, 0, 1, 10);
+          }
         }
         return len;
       });
