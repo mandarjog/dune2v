@@ -90,30 +90,48 @@
   function radioSpread(game) {
     if (!game || !game.units || !D.Entities) return;
     const range = radioRange();
+    // Only these units can ever take a target. Grouped by owner, in game.units order.
+    const byOwner = new Map();
+    let left = 0;
+    for (const o of game.units) {
+      if (o.order && o.order.type === 'attack') continue; // already locked
+      if (!canHearRadio(o)) continue;
+      let group = byOwner.get(o.owner);
+      if (!group) byOwner.set(o.owner, (group = []));
+      group.push(o);
+      left++;
+    }
+    if (!left) return;
     const q = [];
-    const seen = new Set();
     for (const u of game.units) {
       const t = engagedTarget(game, u);
-      if (!t) continue;
-      q.push({ u, target: t });
-      seen.add(u.id + ':' + t.id);
+      if (t) q.push({ u, target: t });
     }
+    let seen = null;
     let qi = 0;
-    while (qi < q.length) {
+    while (qi < q.length && left > 0) {
       const { u, target } = q[qi++];
-      for (const o of game.units) {
-        if (o.owner !== u.owner || o.id === u.id) continue;
-        const hear = canHearRadio(o);
-        const hop = chebyshev(u, o);
-        if (!hear) continue;
-        if (o.order && o.order.type === 'attack') continue; // already locked
-        if (hop > range) continue;
+      const group = byOwner.get(u.owner);
+      if (!group) continue;
+      let took = false;
+      for (let i = 0; i < group.length; i++) {
+        const o = group[i];
+        if (chebyshev(u, o) > range) continue;
+        if (o.id === u.id) continue;
+        if (!seen) {
+          seen = new Set();
+          for (const s of q) seen.add(s.u.id + ':' + s.target.id);
+        }
         const key = o.id + ':' + target.id;
         if (seen.has(key)) continue;
         seen.add(key);
         setOrder(o, { type: 'attack', targetId: target.id });
         q.push({ u: o, target });
+        group[i] = null;
+        took = true;
+        left--;
       }
+      if (took) byOwner.set(u.owner, group.filter(Boolean));
     }
   }
 
@@ -1225,11 +1243,17 @@
       for (const u of game.units) {
         if (u.pilot && D.Pilot) D.Pilot.regroupEscorts(game, u);
       }
-      for (const u of game.units) {
-        if (u.hp <= 0 || u.pilot) continue;
-        if (!u.order) autoAcquire(game, u);
+      const scanning = !!(D.Combat && D.Combat.beginScan);
+      if (scanning) D.Combat.beginScan(game);
+      try {
+        for (const u of game.units) {
+          if (u.hp <= 0 || u.pilot) continue;
+          if (!u.order) autoAcquire(game, u);
+        }
+        radioSpread(game);
+      } finally {
+        if (scanning) D.Combat.endScan();
       }
-      radioSpread(game);
 
       for (const u of game.units) {
         if (u.hp <= 0) continue;
@@ -1539,7 +1563,12 @@
         }
       }
       // Front rank has a target: hop it through the blob (2 tiles, iterative).
-      radioSpread(game);
+      if (scanning) D.Combat.beginScan(game);
+      try {
+        radioSpread(game);
+      } finally {
+        if (scanning) D.Combat.endScan();
+      }
 
       // Many path-stuck units → warn player + re-path a chunk (belt and suspenders)
       helpStuckArmy(game, { count: repaths }, maxRepaths);

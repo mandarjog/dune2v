@@ -346,7 +346,142 @@
     });
   }
 
+  /**
+   * Uniform grid over game.units for nearest-hostile queries. It is only live
+   * inside beginScan/endScan, phases in which no unit moves or spawns. Units
+   * may die meanwhile: hp is read live. Ties go to the lowest array index, so
+   * the result equals a linear scan.
+   */
+  const CELL = 4;
+  const scan = {
+    game: null, built: false, list: [], n: 0, w: 0, h: 0,
+    xs: new Float64Array(0), ys: new Float64Array(0), next: new Int32Array(0),
+    head: new Int32Array(0), sole: [],
+    blds: [], bxs: [], bys: [], boxes: new Map(),
+  };
+
+  /** Bounds of the centers of every building hostile to owner. */
+  function hostileBox(owner) {
+    let box = scan.boxes.get(owner);
+    if (box) return box;
+    box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+    for (let i = 0; i < scan.blds.length; i++) {
+      if (scan.blds[i].owner === owner) continue;
+      const x = scan.bxs[i];
+      const y = scan.bys[i];
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        box = { x0: -Infinity, y0: -Infinity, x1: Infinity, y1: Infinity };
+        break;
+      }
+      if (x < box.x0) box.x0 = x;
+      if (x > box.x1) box.x1 = x;
+      if (y < box.y0) box.y0 = y;
+      if (y > box.y1) box.y1 = y;
+    }
+    scan.boxes.set(owner, box);
+    return box;
+  }
+
+  function cellOf(v, size) {
+    const k = Math.floor(v / CELL);
+    return k < 0 ? 0 : k >= size ? size - 1 : k;
+  }
+
+  function buildScan(game) {
+    const units = game.units;
+    const n = units.length;
+    const w = Math.max(1, Math.ceil((game.map.width || 96) / CELL));
+    const h = Math.max(1, Math.ceil((game.map.height || 96) / CELL));
+    if (scan.xs.length < n) {
+      scan.xs = new Float64Array(n * 2);
+      scan.ys = new Float64Array(n * 2);
+      scan.next = new Int32Array(n * 2);
+    }
+    if (scan.head.length < w * h) scan.head = new Int32Array(w * h);
+    scan.head.fill(-1, 0, w * h);
+    scan.sole.length = 0;
+    scan.w = w;
+    scan.h = h;
+    scan.n = n;
+    scan.list.length = n;
+    for (let i = 0; i < n; i++) {
+      const o = units[i];
+      if (!Number.isFinite(o.x) || !Number.isFinite(o.y)) {
+        scan.game = null;
+        return false;
+      }
+      scan.list[i] = o;
+      scan.xs[i] = o.x;
+      scan.ys[i] = o.y;
+      const k = cellOf(o.y, h) * w + cellOf(o.x, w);
+      if (scan.head[k] < 0) scan.sole[k] = o.owner;
+      else if (scan.sole[k] !== o.owner) scan.sole[k] = null;
+      scan.next[i] = scan.head[k];
+      scan.head[k] = i;
+    }
+    scan.blds.length = scan.bxs.length = scan.bys.length = 0;
+    scan.boxes.clear();
+    for (const b of game.buildings) {
+      if (b.type === 'concrete') continue;
+      scan.blds.push(b);
+      scan.bxs.push(b.tileX + b.tileW / 2);
+      scan.bys.push(b.tileY + b.tileH / 2);
+    }
+    scan.built = true;
+    return true;
+  }
+
+  /** Nearest visible hostile unit in the grid, or undefined when no grid applies. */
+  let scanD = 0;
+  function scanNearest(game, owner, x, y, minR, bestD) {
+    if (scan.game !== game || owner == null) return undefined;
+    if (!(bestD >= 0 && bestD < 64) || !Number.isFinite(x) || !Number.isFinite(y)) return undefined;
+    if (!scan.built && !buildScan(game)) return undefined;
+    const { w, h, xs, ys, next, head, sole, list } = scan;
+    const r = bestD + 0.01;
+    const x0 = cellOf(x - r, w);
+    const x1 = cellOf(x + r, w);
+    const y0 = cellOf(y - r, h);
+    const y1 = cellOf(y + r, h);
+    let best = -1;
+    let reach = r;
+    for (let cy = y0; cy <= y1; cy++) {
+      for (let cx = x0; cx <= x1; cx++) {
+        const k = cy * w + cx;
+        let i = head[k];
+        if (i < 0 || sole[k] === owner) continue;
+        for (; i >= 0; i = next[i]) {
+          const dx = x - xs[i];
+          if (dx > reach || dx < -reach) continue;
+          const dy = y - ys[i];
+          if (dy > reach || dy < -reach) continue;
+          const d = Math.hypot(dx, dy);
+          if (d < minR || d > bestD) continue;
+          if (d === bestD && (best < 0 || i > best)) continue;
+          const o = list[i];
+          if (o.owner === owner || o.hp <= 0) continue;
+          if (!D.Combat.canSee(game, owner, o.x, o.y)) continue;
+          bestD = d;
+          reach = d + 0.01;
+          best = i;
+        }
+      }
+    }
+    scanD = bestD;
+    return best < 0 ? null : list[best];
+  }
+
   D.Combat = {
+    /** Open a phase of many target queries in which units stay put. */
+    beginScan(game) {
+      scan.game = game.map && game.units && game.units.length >= 48 ? game : null;
+      scan.built = false;
+    },
+
+    endScan() {
+      scan.game = null;
+    },
+
     /** True if distance is within weapon band (respects minRange for artillery). */
     inWeaponRange(weapon, dist) {
       if (!weapon) return false;
@@ -443,21 +578,69 @@
       }
       let best = null;
       let bestD = radius + 0.01;
-      for (const o of game.units) {
-        if (o.owner === u.owner || o.hp <= 0) continue;
-        if (!D.Combat.canSee(game, u.owner, o.x, o.y)) continue;
-        const d = Math.hypot(u.x - o.x, u.y - o.y);
+      // Reject far candidates on one axis before the costlier hypot and sight checks.
+      const units = game.units;
+      const owner = u.owner;
+      const ux = u.x;
+      const uy = u.y;
+      let reach = bestD + 0.01;
+      const n = units.length;
+      if (scan.game === game) {
+        const near = scanNearest(game, owner, ux, uy, minR, bestD);
+        if (near !== undefined) {
+          best = near;
+          bestD = scanD;
+          reach = bestD + 0.01;
+          const box = hostileBox(owner);
+          if (ux < box.x0 - reach || ux > box.x1 + reach || uy < box.y0 - reach || uy > box.y1 + reach) {
+            return best;
+          }
+          for (let i = 0; i < scan.blds.length; i++) {
+            const dx = ux - scan.bxs[i];
+            if (dx > reach || dx < -reach) continue;
+            const dy = uy - scan.bys[i];
+            if (dy > reach || dy < -reach) continue;
+            const b = scan.blds[i];
+            if (b.owner === owner || b.hp <= 0) continue;
+            const d = Math.hypot(dx, dy);
+            if (d < minR || d >= bestD) continue;
+            if (!D.Combat.canSee(game, owner, scan.bxs[i], scan.bys[i])) continue;
+            bestD = d;
+            reach = d + 0.01;
+            best = b;
+          }
+          return best;
+        }
+      }
+      for (let i = 0; i < n; i++) {
+        const o = units[i];
+        const dx = ux - o.x;
+        if (dx > reach || dx < -reach) continue;
+        const dy = uy - o.y;
+        if (dy > reach || dy < -reach) continue;
+        if (o.owner === owner || o.hp <= 0) continue;
+        const d = Math.hypot(dx, dy);
         if (d < minR || d >= bestD) continue;
+        if (!D.Combat.canSee(game, owner, o.x, o.y)) continue;
         bestD = d;
+        reach = d + 0.01;
         best = o;
       }
-      for (const b of game.buildings) {
-        if (b.owner === u.owner || b.hp <= 0 || b.type === 'concrete') continue;
-        const c = D.Entities.buildingCenter(b);
-        if (!D.Combat.canSee(game, u.owner, c.x, c.y)) continue;
-        const d = Math.hypot(u.x - c.x, u.y - c.y);
+      const buildings = game.buildings;
+      for (let i = 0, n = buildings.length; i < n; i++) {
+        const b = buildings[i];
+        const cx = b.tileX + b.tileW / 2;
+        const dx = ux - cx;
+        if (dx > reach || dx < -reach) continue;
+        const cy = b.tileY + b.tileH / 2;
+        const dy = uy - cy;
+        if (dy > reach || dy < -reach) continue;
+        if (b.owner === owner || b.hp <= 0 || b.type === 'concrete') continue;
+        const d = Math.hypot(dx, dy);
         if (d < minR || d >= bestD) continue;
+        if (!D.Combat.canSee(game, owner, cx, cy)) continue;
         bestD = d;
+        reach = d + 0.01;
         best = b;
       }
       return best;
@@ -502,6 +685,15 @@
     },
 
     tick(game, dt) {
+      D.Combat.beginScan(game);
+      try {
+        D.Combat.tickAll(game, dt);
+      } finally {
+        D.Combat.endScan();
+      }
+    },
+
+    tickAll(game, dt) {
       // units fire
       // Note: regenerate magazine *after* fire attempt so a 0.99→1.0 regen on the
       // same tick cannot fire while the UI still shows 0/5 (floor of 0.99).
@@ -591,11 +783,16 @@
         // find target in [minRange, range] — LRT ignores melee under the barrel
         let best = null;
         let bestD = def.weapon.range + 0.01;
-        for (const o of game.units) {
+        const near = scanNearest(game, b.owner, c.x, c.y, minR, bestD);
+        if (near !== undefined) best = near;
+        if (near === undefined) for (const o of game.units) {
+          const dx = c.x - o.x;
+          const dy = c.y - o.y;
+          if (Math.abs(dx) > bestD + 0.01 || Math.abs(dy) > bestD + 0.01) continue;
           if (o.owner === b.owner || o.hp <= 0) continue;
-          if (!D.Combat.canSee(game, b.owner, o.x, o.y)) continue;
-          const d = Math.hypot(c.x - o.x, c.y - o.y);
+          const d = Math.hypot(dx, dy);
           if (d < minR || d >= bestD) continue;
+          if (!D.Combat.canSee(game, b.owner, o.x, o.y)) continue;
           bestD = d;
           best = o;
         }

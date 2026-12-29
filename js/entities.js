@@ -7,6 +7,37 @@
   /** Projectiles/fx use a separate counter so they cannot desync unit/building ids. */
   let nextFxId = 1;
 
+  /**
+   * id -> first index in an entity array, so lookups skip the linear scan.
+   * Rebuilt when the array or its length changes; a hit is always verified.
+   */
+  function makeIndex() {
+    return { list: null, len: -1, at: new Map() };
+  }
+  const unitIndex = makeIndex();
+  const buildingIndex = makeIndex();
+
+  function buildIndex(ix, list) {
+    ix.list = list;
+    ix.len = list.length;
+    ix.at.clear();
+    for (let i = 0; i < list.length; i++) {
+      const id = list[i].id;
+      if (!ix.at.has(id)) ix.at.set(id, i);
+    }
+  }
+
+  function lookup(ix, list, id) {
+    if (ix.list !== list || ix.len !== list.length) buildIndex(ix, list);
+    const i = ix.at.get(id);
+    if (i === undefined) return undefined;
+    const e = list[i];
+    if (e.id === id) return e;
+    buildIndex(ix, list);
+    const j = ix.at.get(id);
+    return j === undefined ? undefined : list[j];
+  }
+
   D.Entities = {
     resetIds() {
       nextId = 1;
@@ -152,9 +183,12 @@
     },
 
     getById(game, id) {
-      let e = game.units.find((u) => u.id === id);
-      if (e) return e;
-      return game.buildings.find((b) => b.id === id) || null;
+      if (typeof id !== 'number' || id !== id) {
+        const e = game.units.find((u) => u.id === id);
+        if (e) return e;
+        return game.buildings.find((b) => b.id === id) || null;
+      }
+      return lookup(unitIndex, game.units, id) || lookup(buildingIndex, game.buildings, id) || null;
     },
 
     removeUnit(game, u) {
@@ -162,6 +196,7 @@
       u.hp = 0;
       const i = game.units.indexOf(u);
       if (i >= 0) game.units.splice(i, 1);
+      unitIndex.list = null;
       if (game.selection && game.selection.ids) {
         const si = game.selection.ids.indexOf(u.id);
         if (si >= 0) game.selection.ids.splice(si, 1);
@@ -182,6 +217,7 @@
       }
       const i = game.buildings.indexOf(b);
       if (i >= 0) game.buildings.splice(i, 1);
+      buildingIndex.list = null;
       // free dock waiters etc. handled by harvest FSM
     },
 
