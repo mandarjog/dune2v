@@ -122,6 +122,7 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8',
   '.md': 'text/plain; charset=utf-8',
   '.wasm': 'application/wasm',
+  '.m4a': 'audio/mp4',
 };
 
 function safeJoin(root, reqPath) {

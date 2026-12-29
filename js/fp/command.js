@@ -653,6 +653,7 @@
       if (look) look.done();
       if (air) air.done();
       D.CmdUnits.end(0);
+      D.CmdUnits.markEnd();
     }
   }
 

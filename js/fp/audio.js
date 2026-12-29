@@ -15,6 +15,62 @@
   let voices = 0;
   let listener = { x: 0, y: 0, z: 0 };
   const lastAt = {};
+  let ground = null; // recorded sound of driving, laid out as in CLIPS: [start, length, count]
+  let groundLoad = null;
+  let rolling = null;
+  const CLIPS = { sand: [0.5, 7, 1], gravel: [8.55, 7, 1], kick: [16.1, 1.1, 6], scatter: [23, 0.7, 4], knock: [26, 0.22, 8] };
+
+  function loadGround() {
+    if (groundLoad || !global.fetch) return;
+    groundLoad = global.fetch('assets/fp/ground.m4a')
+      .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('ground sounds: ' + r.status))))
+      .then((b) => new Promise((ok, no) => ctx.decodeAudioData(b, ok, no)))
+      .then((buf) => {
+        ground = buf;
+        if (engine && !engine.lfo) startRolling();
+      })
+      .catch((e) => console.warn('Could not load ground sounds', e));
+  }
+
+  /** One clip played round and round without a seam. */
+  function roll(name) {
+    const [t, len] = CLIPS[name];
+    const s = ctx.createBufferSource();
+    s.buffer = ground;
+    s.loop = true;
+    s.loopStart = t;
+    s.loopEnd = t + len;
+    const f = ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.Q.value = 0;
+    f.frequency.value = 3000;
+    const g = ctx.createGain();
+    g.gain.value = 0;
+    s.connect(f).connect(g).connect(master);
+    s.start(0, t + Math.random() * len);
+    return { s, f, g };
+  }
+  function startRolling() {
+    if (ground && !rolling) rolling = { sand: roll('sand'), gravel: roll('gravel'), soft: 0 };
+  }
+  function clip(name, dest, gain, rate) {
+    const [t0, len, n] = CLIPS[name];
+    const t = t0 + Math.floor(Math.random() * n) * (len + 0.05);
+    const s = ctx.createBufferSource();
+    s.buffer = ground;
+    s.playbackRate.value = rate;
+    const g = ctx.createGain();
+    // Ramp the ends so a decoder's small offset cannot click.
+    const now = ctx.currentTime, dur = len / rate;
+    g.gain.setValueAtTime(0, now);
+    g.gain.linearRampToValueAtTime(gain, now + 0.004);
+    g.gain.setValueAtTime(gain, now + dur * 0.8);
+    g.gain.linearRampToValueAtTime(0, now + dur);
+    s.connect(g).connect(dest);
+    voices++;
+    s.onended = () => voices--;
+    s.start(now, t, len);
+  }
 
   function ensure() {
     if (ctx) return true;
@@ -153,9 +209,17 @@
     h.connect(hf).connect(hg).connect(master);
     h.start(0, 1.3);
     wind = { w, wf, wg, h, hf, hg };
+    if (!air) {
+      loadGround();
+      startRolling();
+    }
   }
 
   function stopLoops() {
+    if (rolling) {
+      for (const r of [rolling.sand, rolling.gravel]) (r.s.stop(), r.g.disconnect());
+      rolling = null;
+    }
     if (engine) {
       engine.o1.stop();
       engine.o2.stop();
@@ -172,6 +236,15 @@
       wind.hg.disconnect();
       wind = null;
     }
+  }
+
+  const GROUND = { sand: 0.32, gravel: 0.32, kick: 0.2, scatter: 0.22, knock: 0.22 };
+  /** Keep repeats of the driver's own ground sounds apart, and thin out those of others. */
+  function rest(kind, p, gap) {
+    const key = kind + (p ? 'Other' : 'Me'), t = ctx.currentTime;
+    if (lastAt[key] && t - lastAt[key] < gap) return false;
+    lastAt[key] = t;
+    return true;
   }
 
   D.FPAudio = {
@@ -219,7 +292,7 @@
       engine.o2.frequency.setTargetAtTime(f * 0.5, t, 0.15);
       engine.f.frequency.setTargetAtTime(180 + load * 500, t, 0.15);
       engine.g.gain.setTargetAtTime(0.06 + load * 0.06, t, 0.15);
-      engine.ng.gain.setTargetAtTime(Math.abs(speed01) * 0.12, t, 0.2);
+      engine.ng.gain.setTargetAtTime(Math.abs(speed01) * 0.12 * (rolling ? 1 - rolling.soft : 1), t, 0.2);
       const howl = gale.wind * 0.6 + gale.storm;
       wind.wf.frequency.setTargetAtTime(350 + Math.sin(t * 0.3) * 120 + Math.abs(speed01) * 300 + howl * (250 + Math.sin(t * 1.3) * 120), t, 0.5);
       wind.wg.gain.setTargetAtTime(0.05 + gale.wind * 0.12 + gale.storm * 0.22, t, 0.6);
@@ -293,54 +366,37 @@
       burst(master, t, 0.15, 'bandpass', 900, 400, g * 0.5);
     },
 
-    /** Soft hiss of sand thrown up by the tracks. */
+    /** Tracks rolling over loose ground: pace, and the share of them in sand and in gravel. */
+    ground(pace, sand, gravel) {
+      if (!rolling) return;
+      const t = ctx.currentTime, k = Math.min(1, pace * 1.1);
+      const set = (r, g) => {
+        r.g.gain.setTargetAtTime(g * Math.sqrt(k), t, k > 0.02 ? 0.25 : 0.35);
+        r.f.frequency.setTargetAtTime(1800 + k * 6000, t, 0.3);
+        r.s.playbackRate.setTargetAtTime(0.75 + k * 0.3, t, 0.3);
+      };
+      set(rolling.sand, GROUND.sand * sand);
+      set(rolling.gravel, GROUND.gravel * gravel);
+      // Sand swallows the grind of the tracks.
+      rolling.soft = 0.7 * sand + 0.5 * gravel;
+    },
+
+    /** A spill of sand thrown off the tracks. */
     sand(k, p) {
-      if (!allow('sand', p || null, 0.15)) return;
-      const dest = out(p);
-      const t = ctx.currentTime;
-      const dur = 0.35 + Math.random() * 0.3;
-      const s = noise();
-      const f = ctx.createBiquadFilter();
-      f.type = 'bandpass';
-      f.Q.value = 0.8;
-      f.frequency.setValueAtTime(1800 + Math.random() * 800, t);
-      f.frequency.exponentialRampToValueAtTime(900, t + dur);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.05 + k * 0.06, t + 0.08);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-      s.connect(f).connect(g).connect(dest);
-      voices++;
-      s.onended = () => voices--;
-      s.start(t, Math.random());
-      s.stop(t + dur + 0.05);
+      if (!ground || !allow('sand', p || null, 0.5) || !rest('sand', p, 0.45)) return;
+      clip('kick', out(p), GROUND.kick * (0.5 + 0.5 * k) * (0.7 + Math.random() * 0.4), 0.85 + Math.random() * 0.25);
     },
 
-    /** Crunch and rattle of gravel under the tracks. */
+    /** Gravel scattered from under the tracks. */
     gravel(k, p) {
-      if (!allow('gravel', p || null, 0.15)) return;
-      const dest = out(p);
-      const t = ctx.currentTime;
-      const n = 3 + Math.floor(Math.random() * 4);
-      for (let i = 0; i < n; i++) {
-        const f = 1200 + Math.random() * 2200;
-        burst(dest, t + Math.random() * 0.25, 0.025 + Math.random() * 0.03, 'bandpass', f, f * 0.6, 0.08 + k * 0.1);
-      }
-      burst(dest, t, 0.18, 'lowpass', 700, 250, 0.06 + k * 0.06);
+      if (!ground || !allow('gravel', p || null, 0.5) || !rest('gravel', p, 0.35)) return;
+      clip('scatter', out(p), GROUND.scatter * (0.5 + 0.5 * k) * (0.7 + Math.random() * 0.4), 0.85 + Math.random() * 0.2);
     },
 
-    /** A pebble striking the hull with a short, dull thud. */
+    /** A pebble knocking against the hull. */
     clink(p) {
-      if (!allow('clink', p || null, 0.1)) return;
-      const t = ctx.currentTime;
-      if (!p && lastAt.clinkMe && t - lastAt.clinkMe < 0.06) return;
-      if (!p) lastAt.clinkMe = t;
-      const dest = out(p);
-      const f = 140 + Math.random() * 80;
-      const g = 0.12 + Math.random() * 0.08;
-      thump(dest, t, f, f * 0.5, 0.07 + Math.random() * 0.04, g, 'sine');
-      burst(dest, t, 0.05, 'lowpass', 700 + Math.random() * 300, 180, g * 1.4);
-      burst(dest, t, 0.015, 'bandpass', 1100, 700, g * 0.3);
+      if (!ground || !allow('clink', p || null, 0.3) || !rest('clink', p, 0.09)) return;
+      clip('knock', out(p), GROUND.knock * (0.5 + Math.random() * 0.5), 0.85 + Math.random() * 0.3);
     },
 
     dry() {

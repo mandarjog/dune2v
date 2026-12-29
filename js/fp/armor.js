@@ -19,6 +19,81 @@
                  mix(mix(kh(i + vec3(0,0,1)), kh(i + vec3(1,0,1)), f.x), mix(kh(i + vec3(0,1,1)), kh(i + vec3(1,1,1)), f.x), f.y), f.z); }
     `;
 
+  // ---------- running tracks ----------
+  // Track links and wheels stay merged into the hull. The `run` attribute says how each
+  // vertex moves: (z, y, s, 1) rides the track loop from s meters along it, and
+  // (z, y, r, 2) turns about the axle at (z, y) with radius r. Outlines run
+  // counter-clockwise in (z, y), so going forward runs the bottom links toward +z.
+  const STEPS = 256, ROWS = 64;
+  const known = new Map();
+  let loops = null;
+
+  /** Remember a closed (z, y) outline for links to run around. */
+  function loop(pts) {
+    const key = pts.join(';');
+    if (known.has(key)) return known.get(key);
+    if (!loops) loops = new THREE.DataTexture(new Float32Array(STEPS * ROWS * 4), STEPS, ROWS, THREE.RGBAFormat, THREE.FloatType);
+    const row = known.size % ROWS;
+    const seg = [];
+    let total = 0;
+    pts.forEach((p, i) => {
+      const q = pts[(i + 1) % pts.length], l = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      if (l > 1e-6) seg.push({ p, q, l, at: total });
+      total += l;
+    });
+    const at = (s) => {
+      s = ((s % total) + total) % total;
+      let i = 0;
+      while (i < seg.length - 1 && seg[i + 1].at <= s) i++;
+      const g = seg[i], t = (s - g.at) / g.l;
+      return [g.p[0] + (g.q[0] - g.p[0]) * t, g.p[1] + (g.q[1] - g.p[1]) * t];
+    };
+    const d = loops.image.data;
+    for (let i = 0; i < STEPS; i++) {
+      const s = (i / STEPS) * total, c = at(s), a = at(s - 0.08), b = at(s + 0.08);
+      const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      d.set([c[0], c[1], (b[0] - a[0]) / l, (b[1] - a[1]) / l], (row * STEPS + i) * 4);
+    }
+    loops.needsUpdate = true;
+    const get = (i) => d.subarray((row * STEPS + i) * 4, (row * STEPS + i) * 4 + 4);
+    const L = {
+      row, total,
+      /** [z, y, dz, dy] as the shader sees it. */
+      sample(s) {
+        const f = ((((s % total) + total) % total) / total) * STEPS, i = Math.floor(f), t = f - i;
+        const A = get(i % STEPS), B = get((i + 1) % STEPS);
+        const r = [0, 1, 2, 3].map((k) => A[k] + (B[k] - A[k]) * t), l = Math.hypot(r[2], r[3]) || 1;
+        return [r[0], r[1], r[2] / l, r[3] / l];
+      },
+    };
+    known.set(key, L);
+    return L;
+  }
+
+  const RUN_PARS = `
+    attribute vec4 run; uniform highp sampler2D runPath; uniform vec4 runBy;
+    vec4 runAt(float s) {
+      float f = fract(s / runBy.z) * ${STEPS}.0;
+      int i = int(f), r = int(runBy.w + 0.5);
+      vec4 q = mix(texelFetch(runPath, ivec2(i % ${STEPS}, r), 0), texelFetch(runPath, ivec2((i + 1) % ${STEPS}, r), 0), fract(f));
+      q.zw = normalize(q.zw);
+      return q;
+    }
+    vec2 runTurn(vec2 p, vec2 c) { return vec2(p.x * c.x - p.y * c.y, p.x * c.y + p.y * c.x); }`;
+  const RUN_BODY = `
+    vec2 runTo = run.xy; vec2 runC = vec2(1.0, 0.0);
+    if (run.w > 0.5) {
+      float go = position.x < 0.0 ? runBy.x : runBy.y;
+      if (run.w < 1.5) {
+        vec4 a = runAt(run.z), b = runAt(run.z + go);
+        runC = vec2(dot(a.zw, b.zw), a.z * b.w - a.w * b.z);
+        runTo = b.xy;
+      } else {
+        float t = go / run.z;
+        runC = vec2(cos(t), sin(t));
+      }
+    }`;
+
   function material(scheme) {
     const T = D.FPAssets.tex.ww1;
     const m = new THREE.MeshStandardMaterial({
@@ -43,14 +118,25 @@
       sideBand: { value: new THREE.Vector4(...(scheme.side ? scheme.side.band : [0, 0, 0, 0])) },
     };
     if (scheme.side) m.userData.sideBand = U.sideBand.value;
+    // A tank whose tracks run gets its own copy: left and right travel, loop length, loop row.
+    if (scheme.run) {
+      U.runPath = { value: loops };
+      U.runBy = m.userData.runBy = { value: new THREE.Vector4(0, 0, scheme.run.total, scheme.run.row) };
+    }
     m.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, U);
+      if (scheme.run) {
+        sh.vertexShader = sh.vertexShader
+          .replace('#include <common>', '#include <common>\n' + RUN_PARS)
+          .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>' + RUN_BODY + '\nobjectNormal.zy = runTurn(objectNormal.zy, runC);')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.zy = runTo + runTurn(position.zy - run.xy, runC);');
+      }
       sh.vertexShader = sh.vertexShader
         .replace('#include <common>', '#include <common>\nattribute vec4 surf; attribute float occ; varying vec4 vS; varying float vOcc; varying vec3 vP; varying vec3 vN;')
         .replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
-           vS = surf; vOcc = occ; vP = position; vN = objectNormal;`
+           vS = surf; vOcc = occ; vP = position; vN = objectNormal;` + (scheme.run ? ' vS.z += transformed.y - position.y; if (run.w > 0.5 && run.w < 1.5) vOcc = mix(vOcc, 0.85, 0.75);' : '')
         );
       sh.fragmentShader = sh.fragmentShader
         .replace(
@@ -165,7 +251,7 @@
            reflectedLight.indirectSpecular *= kO;`
         );
     };
-    m.customProgramCacheKey = () => 'ww1-armor';
+    m.customProgramCacheKey = () => (scheme.run ? 'ww1-armor-run' : 'ww1-armor');
     return m;
   }
 
@@ -303,7 +389,7 @@
         new THREE.Vector3(sx || 1, sy || 1, sz || 1)
       );
       g.applyMatrix4(m);
-      this.list.push({ g, mat, wear });
+      this.list.push({ g, mat, wear, run: this.run, tint: this.tint });
       return this;
     }
     addM(mat, geo, m) {
@@ -455,7 +541,8 @@
       const S = new Float32Array(n * 4);
       let o = 0;
       let pi = 0;
-      for (const { g, mat, wear } of this.list) {
+      const R = this.list.some((e) => e.run) ? new Float32Array(n * 4) : null;
+      for (const { g, mat, wear, run, tint } of this.list) {
         pi++;
         const r1 = Math.abs(Math.sin(pi * 12.9898 + this.lift) * 43758.5453) % 1;
         const r2 = Math.abs(Math.sin(pi * 78.233 + this.lift * 3) * 24634.6345) % 1;
@@ -465,7 +552,8 @@
         P.set(pa, o * 3);
         N.set(na, o * 3);
         const sc = 1 / mat.scale;
-        const tone = mat.kind === 7 || mat.kind === 6 ? 1 : 0.93 + r1 * 0.14;
+        const tone = tint || (mat.kind === 7 || mat.kind === 6 ? 1 : 0.93 + r1 * 0.14);
+        if (run) for (let i = 0; i < cnt; i++) R.set(run, (o + i) * 4);
         // Flat faces share one projection per triangle to avoid smearing.
         for (let t = 0; t < cnt; t += 3) {
           let ax = 0, ay = 0, az = 0;
@@ -501,6 +589,7 @@
       geo.setAttribute('uv', new THREE.BufferAttribute(UV, 2));
       geo.setAttribute('color', new THREE.BufferAttribute(C, 3));
       geo.setAttribute('surf', new THREE.BufferAttribute(S, 4));
+      if (R) geo.setAttribute('run', new THREE.BufferAttribute(R, 4));
       geo.setAttribute('occ', new THREE.BufferAttribute(new Float32Array(n).fill(1), 1));
       geo.computeBoundingSphere();
       const mesh = new THREE.Mesh(geo, this.mat);
@@ -597,6 +686,7 @@
     paint,
     wrap,
     walk,
+    loop,
     kit: (mat, lift, low) => new Kit(mat, lift, low),
     bakeOcclusion,
   };

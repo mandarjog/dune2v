@@ -218,6 +218,26 @@ describe('FPFlight', () => {
     for (let i = 0; i < 300; i++) D.FPFlight.step(f, { lift: -1 }, 1 / 60, flat, bounds);
     assert.ok(f.y >= D.FPFlight.MIN_ALT * 0.6 - 1e-6);
   });
+  it('slows to a crawl, holds it, and picks cruise back up', () => {
+    const f = craft();
+    const fly = (input, s) => {
+      for (let i = 0; i < s * 60; i++) D.FPFlight.step(f, input, 1 / 60, flat, bounds);
+    };
+    fly({ throttle: -1 }, 4);
+    assert.ok(f.speed < 5);
+    fly({}, 3);
+    assert.ok(Math.abs(f.speed - D.FPFlight.CRAWL) < 0.5);
+    const y = f.y;
+    fly({ lift: 1 }, 2);
+    assert.ok(f.y > y + 8, 'still climbs at a crawl');
+    f.pitch = f.wantPitch = 0;
+    fly({ throttle: 1 }, 1.7);
+    fly({}, 6);
+    assert.ok(Math.abs(f.speed - D.FPFlight.CRUISE) < 3);
+    fly({ throttle: -1 }, 1);
+    fly({ boost: true }, 0.1);
+    assert.equal(f.pace, D.FPFlight.CRUISE);
+  });
   it('launches toward the enemy and spots hostiles', () => {
     const game = D.Game.create();
     D.Scenario.startMassArmies(game, { perSide: 10, ai: false, sandworms: false });

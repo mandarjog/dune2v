@@ -79,16 +79,35 @@
       k.side(N.track, A.wrap(circles, 0.03), w, x, 0);
       return;
     }
-    const path = A.walk(A.wrap(circles, 0), o.pitch || 0.2);
-    for (const s of path) {
+    const outline = A.wrap(circles, 0);
+    const path = A.walk(outline, o.pitch || 0.2);
+    const L = A.loop(outline);
+    if (laying && laying.k === k) laying.run = { row: L.row, total: L.total, pitch: path[0].len };
+    const waves = Math.max(2, Math.round(L.total / 2.3));
+    for (const q of path) {
+      const along = q.s + q.len / 2;
+      const [a, b, da, db] = L.sample(along);
+      const s = { a, b, da, db, len: q.len };
       // Outward normal of a counter-clockwise walk in (z, y) is (db, -da).
       const rx = Math.atan2(-s.db, s.da);
       const nz = s.db, ny = -s.da;
+      k.run = [a, b, along, 1];
+      // Uneven wear along the run lets the eye follow it at speed.
+      const f = (along / L.total) * TAU;
+      k.tint = 1 + 0.45 * Math.sin(f * waves) + 0.25 * Math.sin(f * (waves * 2 + 1) + 1) + 0.2 * Math.sin(along * 91.7);
       k.bit(N.track, w, 0.05, s.len * 0.86, x, s.b + ny * 0.01, s.a + nz * 0.01, rx);
       k.bit(N.track, w * 0.96, 0.05, 0.035, x, s.b + ny * 0.055 + s.db * 0.03, s.a + nz * 0.055 + s.da * 0.03, rx);
       k.bit(N.track, 0.03, 0.04, s.len * 0.5, x + w / 2, s.b - ny * 0.01, s.a - nz * 0.01, rx);
       k.bit(N.track, 0.03, 0.04, s.len * 0.5, x - w / 2, s.b - ny * 0.01, s.a - nz * 0.01, rx);
     }
+    k.run = k.tint = null;
+  }
+
+  /** Build a wheel that turns with the track as it runs. */
+  function wheel(k, z, y, r, make) {
+    if (!k.low) k.run = [z, y, r, 2];
+    make();
+    k.run = null;
   }
 
   /** Open running gear: track, sprocket, idler and road wheels. */
@@ -100,17 +119,24 @@
       const fx = x + (s * w) / 2;
       for (const [z, y, r] of circles) {
         if (r < 0.2) continue;
-        k.axle(o.wheel || N.trim, r * 0.8, 0.04, fx, y, z, 18);
-        k.axle(N.hole, r * 0.55, 0.05, fx, y, z, 12);
-        k.axle(N.steel, r * 0.22, 0.1, fx, y, z, 10);
-        if (!k.low) for (let i = 0; i < 6; i++) k.bit(N.trim, 0.07, r * 0.16, r * 1.3, fx, y, z, (i / 6) * Math.PI);
+        wheel(k, z, y, r, () => {
+          k.axle(o.wheel || N.trim, r * 0.8, 0.04, fx, y, z, 18);
+          k.axle(N.hole, r * 0.55, 0.05, fx, y, z, 12);
+          k.axle(N.steel, r * 0.22, 0.1, fx, y, z, 10);
+          if (!k.low) for (let i = 0; i < 3; i++) k.bit(i ? N.trim : N.steel, 0.07 + i * 0.004, r * 0.16, r * 1.3, fx, y, z, (i / 3) * Math.PI);
+        });
       }
       if (o.road) {
         const [z0, z1, n, r] = o.road;
         for (let i = 0; i < n; i++) {
           const z = z0 + ((z1 - z0) * i) / Math.max(1, n - 1);
-          k.axle(o.wheel || N.trim, r, 0.05, fx, r + 0.06, z, 10);
-          if (!k.low) k.axle(N.steel, r * 0.35, 0.09, fx, r + 0.06, z, 6);
+          wheel(k, z, r + 0.06, r, () => {
+            k.axle(o.wheel || N.trim, r, 0.05, fx, r + 0.06, z, 10);
+            if (!k.low) {
+              k.axle(N.steel, r * 0.35, 0.09, fx, r + 0.06, z, 6);
+              k.bit(N.hole, 0.07, r * 0.4, r * 0.3, fx, r * 1.62 + 0.06, z);
+            }
+          });
         }
       }
     }
@@ -468,8 +494,11 @@
     // Tail steering wheels.
     for (const s of [-1, 1]) {
       k.rod(N.steel, 0.06, [s * 0.4, 1.3, R.b - 1.0], [s * 0.45, 0.6, R.b + 0.9], 8);
-      k.axle(N.trim, 0.6, 0.08, s * 0.55, 0.6, R.b + 0.9, 20);
-      k.axle(N.track, 0.62, 0.06, s * 0.55, 0.6, R.b + 0.9, 20);
+      wheel(k, R.b + 0.9, 0.6, 0.6, () => {
+        k.axle(N.trim, 0.6, 0.08, s * 0.55, 0.6, R.b + 0.9, 20);
+        k.axle(N.track, 0.62, 0.06, s * 0.55, 0.6, R.b + 0.9, 20);
+        for (let i = 0; i < 3; i++) k.bit(N.steel, 0.1, 0.07, 1.05, s * 0.55, 0.6, R.b + 0.9, (i / 3) * Math.PI);
+      });
       k.axle(N.steel, 0.12, 1.3, 0, 0.6, R.b + 0.9, 8);
     }
     pennant(V, k, 0.55, R.H + 0.4, z + 1.0);
@@ -608,10 +637,15 @@
       const x = s * 0.85;
       track(k, N, x, 0.36, [[-2.05, 0.95, 0.5], [-1.4, 0.2, 0.15], [1.2, 0.2, 0.15], [1.55, 0.5, 0.4]], { pitch: 0.2 });
       // Spoked front idler and the beam above the road wheels.
-      k.axle(N.trim, 0.44, 0.4, x, 0.95, -2.05, 20);
-      k.axle(N.steel, 0.12, 0.5, x, 0.95, -2.05, 10);
-      if (!k.low) for (let i = 0; i < 8; i++) k.bit(N.strap, 0.43, 0.07, 0.8, x, 0.95, -2.05, (i * Math.PI) / 8);
-      k.axle(N.trim, 0.33, 0.4, x, 0.5, 1.55, 16);
+      wheel(k, -2.05, 0.95, 0.5, () => {
+        k.axle(N.trim, 0.44, 0.4, x, 0.95, -2.05, 20);
+        k.axle(N.steel, 0.12, 0.5, x, 0.95, -2.05, 10);
+        if (!k.low) for (let i = 0; i < 4; i++) k.bit(i ? N.strap : N.steel, 0.43 + i * 0.004, 0.07, 0.8, x, 0.95, -2.05, (i * Math.PI) / 4);
+      });
+      wheel(k, 1.55, 0.5, 0.4, () => {
+        k.axle(N.trim, 0.33, 0.4, x, 0.5, 1.55, 16);
+        for (let i = 0; i < 3; i++) k.bit(N.steel, 0.42 + i * 0.004, 0.06, 0.55, x, 0.5, 1.55, (i * Math.PI) / 3);
+      });
       k.box(N.trimPlate, 0.42, 0.3, 2.9, x, 0.52, -0.1, -0.05, 0, 0, 0.02);
       k.rod(N.steel, 0.07, [x, 0.7, 1.3], [x, 1.1, -0.8], 8);
       if (!k.low) for (let i = 0; i < 9; i++) k.axle(N.steel, 0.11, 0.4, x, 0.22, -1.3 + i * 0.3, 8);
@@ -623,6 +657,7 @@
     slit(V, k, 'f', 0, 1.5, -1.28, 0.26);
     // Trench-crossing tail.
     k.side(N.trim, [[1.4, 0.8], [2.6, 0.15], [2.75, 0.15], [1.5, 1.05]], 0.8, 0, 0.02);
+    both((s, face) => insignia(V, k, face, s * 0.62, 1.22, -1.1, 0.36));
     exhaust(V, k, -0.72, 1.42, 1.0, 1.0);
     shovel(V, k, 0.3, 1.42, 1.0);
     V.turret(1.6, -0.1, (t) => {
@@ -630,7 +665,6 @@
       strapRing(V, t, 0.615, 0.08, 24);
       strapRing(V, t, 0.565, 0.55, 24);
       t.lathe(N.trim, [[0.32, 0.6], [0.28, 0.76], [0.18, 0.86], [0.01, 0.9]], 0, 0, 0.12);
-      both((s, face) => insignia(V, t, face, s * 0.6, 0.33, 0, 0.36));
       hatch(V, t, 'b', 0, 0.3, 0.58, 0.45, 0.45);
     }, [0, 0.33, -0.6], (g) => cannon(g, N, 1.1, 0.05));
     pennant(V, k, 0.55, 1.55, 0.6);
@@ -711,15 +745,20 @@
       const x = s * 1.35;
       track(k, N, x, 0.5, [[-2.9, 0.68, 0.62], [2.9, 0.68, 0.62], [-1.6, 0.3, 0.25], [1.6, 0.3, 0.25]], { pitch: 0.24 });
       for (const z of [-2.9, 2.9]) {
-        k.axle(N.trim, 0.56, 0.56, x, 0.68, z, 24);
-        k.axle(N.plain, 0.4, 0.62, x, 0.68, z, 20);
-        k.axle(N.steel, 0.13, 0.74, x, 0.68, z, 10);
-        if (!k.low) for (let i = 0; i < 10; i++) k.bit(N.strap, 0.66, 0.05, 0.05, x, 0.68 + Math.sin(i * 0.628) * 0.27, z + Math.cos(i * 0.628) * 0.27);
+        wheel(k, z, 0.68, 0.62, () => {
+          k.axle(N.trim, 0.56, 0.56, x, 0.68, z, 24);
+          k.axle(N.plain, 0.4, 0.62, x, 0.68, z, 20);
+          k.axle(N.steel, 0.13, 0.74, x, 0.68, z, 10);
+          if (!k.low) for (let i = 0; i < 10; i++) k.bit(i % 5 ? N.strap : N.hole, 0.66, i % 5 ? 0.05 : 0.12, i % 5 ? 0.05 : 0.12, x, 0.68 + Math.sin(i * 0.628) * 0.27, z + Math.cos(i * 0.628) * 0.27);
+        });
       }
       k.box(N.trimPlate, 0.5, 0.25, 3.6, x, 0.75, 0);
       for (const z of [-1.5, -0.6, 0.6, 1.5]) {
-        k.axle(N.trim, 0.3, 0.56, x, 0.38, z, 16);
-        k.axle(N.steel, 0.08, 0.64, x, 0.38, z, 8);
+        wheel(k, z, 0.38, 0.34, () => {
+          k.axle(N.trim, 0.3, 0.56, x, 0.38, z, 16);
+          k.axle(N.steel, 0.08, 0.64, x, 0.38, z, 8);
+          k.bit(N.hole, 0.58, 0.09, 0.09, x, 0.57, z);
+        });
       }
       for (const z of [-0.9, 0.9]) k.cyl(N.steel, 0.11, 0.11, 0.5, x + s * 0.2, 0.95, z, 0, 0, 0, 10);
     });
@@ -730,7 +769,8 @@
     strapRingAt(V, k, 0.955, 2.6, -0.9);
     k.cyl(N.trim, 0.45, 0.48, 0.45, 0, 2.92, -0.7, 0, 0, 0, 16);
     both((s, face) => {
-      insignia(V, k, face, s * 0.985, 2.25, -0.9, 0.55);
+      // Behind the beam, leaving room ahead of it for the number.
+      insignia(V, k, -s * 2.5, s * Math.sin(2.5) * 0.985, 2.25, -0.9 - Math.cos(2.5) * 0.985, 0.45);
       louvre(V, k, face, s * 1.5, 1.62, 2.0, 1.5, 0.25);
       k.box(N.wood, 0.25, 0.5, 2.2, s * 0.9 + s * 0.2, 2.07, 2.0, 0, 0, 0, 0.02);
     });
@@ -813,8 +853,8 @@
   BUILD.ger.combatTank = ['A7V', (V) => {
     const { k, N } = V;
     const L = 7.3, W = 1.55, top = 2.75;
-    runningGear(k, N, 1.05, 0.5, [[-2.6, 0.45, 0.4], [2.6, 0.45, 0.4]], { road: [-2.0, 2.0, 12, 0.11], pitch: 0.24 });
-    a7vHull(k, N, L, W, 0.75, top);
+    runningGear(k, N, 1.15, 0.5, [[-2.8, 0.45, 0.4], [2.8, 0.45, 0.4]], { road: [-2.2, 2.2, 12, 0.11], pitch: 0.24 });
+    a7vHull(k, N, L, W, 0.88, top);
     cupola(V, k, 0, top, 0, 1.6, 0.6, 1.5);
     V.casemate(0, 1.55, -L / 2, 1.5, 0.075, 0.6);
     fixedMg(V, k, 'b', 0.4, 1.6, L / 2, 0.6);
@@ -830,7 +870,7 @@
     });
     slit(V, k, 'f', 0, 2.08, -L / 2, 0.5);
     V.exhaust = [0, top + 0.1, 1.7];
-    towHook(V, k, 0.5, 0.9, L / 2 + 0.05);
+    towHook(V, k, 0.5, 1.0, L / 2 + 0.05);
     pennant(V, k, 1.0, top, 2.5);
     return { eye: [0, 4.4, 0.4], roof: [0, top + 0.65, -0.2], radius: 2.45, height: 3.4, len: 7.4 };
   }];
@@ -866,6 +906,7 @@
       insignia(V, k, face, s * 0.96, 2.0, 0, 0.8);
       for (let i = 0; i < 3; i++) k.box(N.wood, 0.06, 0.2, 7.6, s * 1.67, 1.5 + i * 0.24, 0, 0, 0, 0, 0);
       for (let i = 0; i < 7; i++) k.bit(N.steel, 0.1, 0.95, 0.08, s * 1.68, 1.75, -3.7 + i * 1.233);
+      k.box(N.trimPlate, 0.06, 0.7, 1.9, s * 1.75, 1.75, -1.6, 0, 0, 0, 0.01); // board for the number
       for (const z of [-0.9, 0.9]) k.rod(N.steel, 0.04, [s * 1.2, 2.0, z * 1.2], [s * 1.2, 3.5, z * 1.2], 6);
       for (const z of [-1.08, 1.08]) k.bit(N.steel, 0.5, 0.05, 0.06, s * 1.05, 2.0, z);
     });
@@ -940,7 +981,7 @@
     const hull = V.k.build('hull');
     root.add(hull);
     if (V.mounts[0]) V.mounts[0].name = 'turret';
-    return { root, info, treads: V.treads, staff: V.staff || null, exhaust: V.exhaust || [0, info.height * 0.7, info.len / 2] };
+    return { root, info, treads: V.treads, run: V.run, staff: V.staff || null, exhaust: V.exhaust || [0, info.height * 0.7, info.len / 2] };
   }
 
   function contactShadow(w, l) {
@@ -1144,6 +1185,7 @@
   let charred = null;
   /** Turn a model into a burnt-out hulk. */
   function wreck(obj) {
+    release(obj);
     charred = charred || D.FPArmor.material({ burnt: true });
     obj.traverse((o) => {
       if (o.isMesh && o.name !== 'contact') o.material = charred;
@@ -1157,6 +1199,66 @@
         m.t.position.x += (Math.random() - 0.5) * 0.4;
       }
     }
+  }
+
+  const built = new Map(); // per model: track loop and the geometry kept for finding number spots
+
+  /** How fast the links are shown running. At full speed true motion would strobe. */
+  const shown = (v) => v / Math.sqrt(1 + (v / 4.5) * (v / 4.5));
+
+  /** Run both tracks of a model on by the travel (meters) and turn (radians, right positive) of its hull. */
+  function run(obj, travel, turn, dt) {
+    const B = built.get(obj.userData.key);
+    if (!B || dt <= 0) return;
+    const swing = turn * obj.userData.tread;
+    if (!obj.running) {
+      if (Math.abs(travel) + Math.abs(swing) < 1e-4) return;
+      const hull = obj.children[0].levels[0].object;
+      // One material per tank: each pair of tracks has run its own way.
+      hull.material = D.FPArmor.material(Object.assign({}, LIVERY[obj.userData.nation].scheme, { run: B.run }));
+      obj.running = hull.material.userData.runBy.value;
+    }
+    obj.running.x += shown((travel + swing) / dt) * dt;
+    obj.running.y += shown((travel - swing) / dt) * dt;
+  }
+
+  /** Give back the material a model's running tracks used. */
+  function release(obj) {
+    if (!obj.running) return;
+    const hull = obj.children[0].levels[0].object;
+    hull.material.dispose();
+    hull.material = livery(obj.userData.nation).mat;
+    obj.running = null;
+  }
+
+  /** Where a model's number goes. */
+  function numberSpots(obj) {
+    const B = built.get(obj.userData.key);
+    return D.FPNumbers.tank(obj.userData.key, obj.userData, () => {
+      const t = obj.getObjectByName('turret');
+      return { parts: B.parts, at: t && t.position.toArray() };
+    });
+  }
+  function surfaces(root) {
+    root.updateMatrixWorld(true);
+    const parts = [];
+    const free = D.FPWW1.mounts(root).find((m) => !m.arc && m.t.name === 'turret');
+    root.traverse((o) => {
+      if (!o.isMesh || !o.geometry.attributes.surf) return;
+      const gun = o.name === 'barrel', mine = free && o.parent === free.t;
+      parts.push({ geo: o.geometry, m: o.matrixWorld.clone(), host: mine ? 1 : 0, grade: gun || (!mine && o.name !== 'hull') ? () => 0 : D.FPNumbers.armorGrade });
+    });
+    return parts;
+  }
+
+  /** Tanks whose hulls hide their tracks from the driver's seat. */
+  const HIDDEN = { usa: ['trike', 'harvester', 'mcv'], ger: ['trike', 'quad', 'combatTank', 'harvester'], uk: [] };
+
+  /** Where to look at the right-hand track from, for a tank with hidden tracks. */
+  function peekSpot(id, type, t) {
+    if (!HIDDEN[id].includes(type)) return null;
+    const zs = t.pts.map((q) => q[0]), z0 = Math.min(...zs), z1 = Math.max(...zs), top = Math.max(...t.pts.map((q) => q[1]));
+    return { at: [t.x + t.w / 2 + 0.3, top * 0.6, z0 + (z1 - z0) * 0.45], dist: 2.8 + (z1 - z0) * 0.4 };
   }
 
   function nationOf(owner) {
@@ -1175,6 +1277,9 @@
       return list ? pick(list, o, d) : null;
     },
     wreck,
+    run,
+    release,
+    numberSpots,
     livery,
     init(three) {
       THREE = three;
@@ -1194,6 +1299,8 @@
       const flag = new THREE.Color(hex).lerp(new THREE.Color('#6a5e4c'), 0.35).multiplyScalar(0.8);
       const hi = assemble(id, type, false, piloted);
       D.FPArmor.bakeOcclusion(hi.root);
+      const key = id + ':' + type + (piloted ? ':p' : '');
+      if (!built.has(key)) built.set(key, { run: hi.run, parts: surfaces(hi.root) });
       const root = new THREE.Group();
       const box = new THREE.Box3().setFromObject(hi.root.getObjectByName('hull'));
       const lods = [];
@@ -1208,6 +1315,7 @@
       };
       const hullHi = hi.root.getObjectByName('hull');
       const lo = assemble(id, type, true, piloted);
+      if (piloted) built.get(key).peek = peekSpot(id, type, hi.treads[0]);
       const hullLo = lo.root.getObjectByName('hull');
       root.add(pair(hullHi, hullLo));
       hi.root.children.slice().forEach((m, i) => {
@@ -1222,7 +1330,9 @@
       });
       root.add(contactShadow(box.max.x - box.min.x + 1.6, box.max.z - box.min.z + 1.6));
       zones.set(id + type, hitZones(id, type, hi.treads));
-      root.userData = Object.assign({ tread: hi.treads[0].x, treadW: hi.treads[0].w, model: BUILD[id][type][0], nation: id, exhaust: hi.exhaust, staff: hi.staff, flag: flag.toArray(), half: (box.max.x - box.min.x) / 2 }, hi.info);
+      const low = Math.min(...hi.treads[0].pts.map((q) => q[1]));
+      const grip = hi.treads[0].pts.filter((q) => q[1] < low + 0.2).map((q) => q[0]);
+      root.userData = Object.assign({ key, peek: built.get(key).peek || null, grip: [Math.min(...grip), Math.max(...grip)], tread: hi.treads[0].x, treadW: hi.treads[0].w, model: BUILD[id][type][0], nation: id, exhaust: hi.exhaust, staff: hi.staff, flag: flag.toArray(), half: (box.max.x - box.min.x) / 2 }, hi.info);
       return root;
     },
 

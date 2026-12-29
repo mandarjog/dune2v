@@ -135,13 +135,19 @@ In single player, click **Enter vehicle** and then one of your vehicles, or sele
 | G | Nearby units follow you |
 | X | Nearby units hold position |
 | Tab | Free the mouse |
-| M | Toggle voice callouts (they cycle through English, Chinese, Marathi and Hindi) |
+| M | Switch voice callouts between English, Multilingual and Off |
 | R | Start or stop recording a video |
 | Esc | Free the mouse, then press again to exit |
+
+The **Voice** button, or **M**, switches the callouts. **English**, the default, speaks English in British, French and German accents in turn. **Multilingual** cycles through English, Chinese, Marathi and Hindi, and only subtitles a line the browser has no voice for. The game remembers whichever of the two you last chose.
 
 The **Record** button, or **R**, records the 3D view with its sound effects in a vehicle or the ornithopter. Stopping or leaving the view downloads the clip. Clips leave out the HUD and the spoken voice callouts.
 
 While you drive, each tank has weak spots, and the target label names the one under your crosshair. Two hits on the **tracks** immobilize the tank, though it can still shoot. A hit in the **crew** compartment is critical: the first sets it belching smoke and the second destroys it. Hits elsewhere do normal damage.
+
+Looking down from the driver's seat shows your own tracks running. Each track throws dust up behind it as it moves. On tanks whose hull hides the tracks, lowering the view further draws the camera out beside one of them.
+
+Every tank and building has its object id painted on it in small figures that can be read up close: black on tanks, white low on the walls of buildings. The HUD shows the same number with the unit's name.
 
 In 3D every army fields First World War tanks and infantry: Atreides are American, Harkonnen German and Ordos British. This changes only how they look.
 
@@ -162,7 +168,7 @@ Wind gusts blow dust across the map from time to time, alternating between south
 
 ### Ornithopter reconnaissance (single player)
 
-Click **Ornithopter** or press **O** to take off from your base. Steer with the mouse, **W/S** change speed, **Shift** boosts, **A/D** bank, **Space/C** climb and descend, **V** switches to the cockpit, and pressing **Esc** twice lands.
+Click **Ornithopter** or press **O** to take off from your base. Steer with the mouse, **S** slows the craft down to about 11 km/h and it keeps that pace, **W** speeds it up again, **Shift** boosts, **A/D** bank, **Space/C** climb and descend, **V** switches to the cockpit, and pressing **Esc** twice lands.
 
 ### Save / refresh
 

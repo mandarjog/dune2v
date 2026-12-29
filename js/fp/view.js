@@ -7,6 +7,7 @@
 
   const VIEW_DIST = 420;
   const SHADOW_DIST = 140;
+  const LOWEST = -1.2; // how far down the driver can look
 
   let game = null;
   let THREE = null;
@@ -40,6 +41,7 @@
   const wrecks = [];
   const remains = []; // fallen soldiers and burnt-out hulls
   let pennants = null;
+  let numbers = null; // painted on tanks and buildings in the first-person view
   const breeze = { x: 0, z: -1.5 };
   const keys = Object.create(null);
 
@@ -163,13 +165,14 @@
          <b>F</b> squad fire · <b>G</b> follow me · <b>X</b> hold · <b>Tab</b> free mouse · <b>M</b> voice · <b>R</b> record · <b>Esc Esc</b> exit
        </div>
        <div class="fp-keys fp-flykeys">
-         <b>Mouse</b> steer · <b>W/S</b> speed · <b>Shift</b> boost · <b>A/D</b> bank<br>
+         <b>Mouse</b> steer · <b>W/S</b> faster/slower · <b>Shift</b> boost · <b>A/D</b> bank<br>
          <b>Space/C</b> climb/descend · <b>V</b> cockpit · <b>Tab</b> free mouse · <b>M</b> voice · <b>R</b> record · <b>Esc Esc</b> land
        </div>
        <button type="button" class="corner-btn fp-exit" id="btn-fp-exit">Exit vehicle</button>
        <button type="button" class="corner-btn fp-record" id="btn-fp-record" title="Record the 3D view with sound (R)">Record (R)</button>
        <button type="button" class="corner-btn fp-mood-in hidden" id="btn-fp-mood-in">Sky</button>
-       <button type="button" class="corner-btn fp-weather-in hidden" id="btn-fp-weather-in">Weather</button>`
+       <button type="button" class="corner-btn fp-weather-in hidden" id="btn-fp-weather-in">Weather</button>
+       <button type="button" class="corner-btn fp-voice-in" id="btn-fp-voice-in" title="Switch voice callouts between English accents, several languages and off (M)">Voice</button>`
     );
     els.view.appendChild(els.hud);
     wrap.appendChild(els.view);
@@ -215,6 +218,12 @@
       els.weatherIn.blur();
       cycleWeather();
     });
+    els.voiceIn = q('.fp-voice-in');
+    els.voiceIn.addEventListener('click', () => {
+      els.voiceIn.blur();
+      cycleVoice();
+    });
+    labelVoice();
 
     const top = document.querySelector('#sidebar .sidebar-top');
     els.tac = el('div', 'fp-tactical hidden');
@@ -335,6 +344,7 @@
     fx = D.FPEffects.create(THREE, scene);
     weather = D.FPWeather.create(THREE, scene);
     pennants = D.FPWW1.flags(scene);
+    numbers = D.FPNumbers.batch(scene);
 
     const A = D.FPAssets.addons;
     const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
@@ -476,9 +486,14 @@
     }
   }
 
+  function dropView(v) {
+    scene.remove(v.obj);
+    if (v.obj.running) D.FPWW1.release(v.obj);
+  }
+
   function clearEntities() {
     for (const m of [units, buildings, worms]) {
-      for (const v of m.values()) scene.remove(v.obj);
+      for (const v of m.values()) dropView(v);
       m.clear();
     }
     prev.clear();
@@ -493,6 +508,7 @@
     if (pennants) {
       pennants.begin(0, 0);
       pennants.end();
+      numbers.end();
     }
   }
 
@@ -623,13 +639,25 @@
     }
     // Moving the mouse right turns clockwise on the map.
     st.look += (e.movementX || 0) * s;
-    st.pitch = Math.max(-0.6, Math.min(0.45, st.pitch - (e.movementY || 0) * s));
+    st.pitch = Math.max(LOWEST, Math.min(0.45, st.pitch - (e.movementY || 0) * s));
   }
 
   function toast(text) {
     els.toast.textContent = text;
     els.toast.classList.add('show');
     st.toastUntil = st.time + 2.2;
+  }
+
+  function labelVoice() {
+    els.voiceIn.textContent = 'Voice: ' + D.FPVoice.label() + ' (M)';
+  }
+
+  function cycleVoice() {
+    D.FPVoice.cycle();
+    labelVoice();
+    const mode = D.FPVoice.mode();
+    if (!mode) els.voice.classList.remove('show');
+    toast(mode === 'en' ? 'Voice: English accents' : mode === 'multi' ? 'Voice: multilingual' : 'Voice off');
   }
 
   function syncRecord() {
@@ -714,9 +742,13 @@
   function entityName(e) {
     if (!e) return '';
     const def = e.tileW != null ? D.config.buildings[e.type] : D.config.units[e.type];
-    const model = e.tileW == null && D.FPWW1.name(e.type, e.owner);
-    if (model) return model;
-    return (def && def.name) || e.type;
+    const name = (def && def.name) || e.type;
+    return numbered(e) ? name + ' #' + e.id : name;
+  }
+
+  /** Tanks and buildings carry their id painted on them. */
+  function numbered(e) {
+    return e.tileW != null ? e.type !== 'concrete' : D.FPWW1.has(e.type);
   }
 
   const aimedShots = new Map(); // projectile id -> spot on the target's hull
@@ -824,42 +856,26 @@
     return 'rock';
   }
 
-  /** Random spray of sand or pebbles from one of a moving vehicle's tracks. */
-  function kickUp(v, x, y, z, dirSign, k, mps, isMe) {
-    const d = F().dir(v.hull);
-    const fx0 = d.x * dirSign;
-    const fz0 = d.z * dirSign;
-    // Right-hand side of the travel direction.
-    const rx = -fz0;
-    const rz = fx0;
-    const side = Math.random() < 0.5 ? -1 : 1;
-    const half = v.info.radius * 0.6;
-    // Mostly from the leading end, where the driver can see it.
-    const along = v.info.len * (0.35 + Math.random() * 0.2);
-    const px = x + fx0 * along + rx * side * half;
-    const pz = z + fz0 * along + rz * side * half;
-    const py = terrain.heightAt(px, pz);
-    const fwd = mps + 2 + Math.random() * 3;
-    const out = 1 + Math.random() * 2.5;
-    const vx = fx0 * fwd + rx * side * out;
-    const vz = fz0 * fwd + rz * side * out;
-    const at = isMe ? null : { x: px, y: py, z: pz };
-    // Kick up whatever lies under this track.
-    const tile = groundKind({ x: F().toMapX(px), y: F().toMapY(pz) });
-    if (tile === 'paved') return;
-    const under = tile === 'sand' ? 'sand' : terrain.surfaceAt(px, pz);
-    if (under === 'bedrock') return;
-    if (under === 'soil') {
-      fx.dust(px, py, pz, 0.3 * k);
-      return;
-    }
+  /** What lies under a track at a world point. */
+  function underfoot(x, z) {
+    const tile = groundKind({ x: F().toMapX(x), y: F().toMapY(z) });
+    return tile === 'rock' ? terrain.surfaceAt(x, z) : tile;
+  }
+
+  /** A heavier spray of sand or a scatter of pebbles off the back of a track. */
+  function kickUp(at, under, bx, bz, ox, oz, pace, k, hullV, isMe) {
+    const y = terrain.heightAt(at.x, at.z);
+    const throwV = Math.min(6, 2 + pace * 0.4) * (0.7 + Math.random() * 0.6), out = 0.4 + Math.random() * 1.2;
+    const vx = bx * throwV + ox * out, vz = bz * throwV + oz * out;
+    const heard = isMe ? null : { x: at.x, y, z: at.z };
     if (under === 'sand') {
-      fx.sandKick(px, py, pz, vx, vz, k);
-      D.FPAudio.sand(k, at);
-    } else {
-      const hull = { x: x + fx0 * v.info.len * 0.3 + rx * side * half * 0.5, y, z: z + fz0 * v.info.len * 0.3 + rz * side * half * 0.5, vx: fx0 * mps, vz: fz0 * mps };
-      fx.pebbles(px, py, pz, vx, vz, k, hull, (b) => D.FPAudio.clink(isMe ? null : b));
-      D.FPAudio.gravel(k, at);
+      fx.sandKick(at.x, y, at.z, vx, vz, k);
+      D.FPAudio.sand(k, heard);
+    } else if (under !== 'soil' && under !== 'bedrock' && under !== 'paved') {
+      // Some stones flick up against the end of the hull just ahead of where they left.
+      const hull = { x: at.x - bx * 0.4, y, z: at.z - bz * 0.4, vx: hullV.x, vz: hullV.z };
+      fx.pebbles(at.x, y, at.z, vx, vz, k, hull, (b) => D.FPAudio.clink(isMe ? null : b));
+      D.FPAudio.gravel(k, heard);
     }
   }
 
@@ -867,7 +883,7 @@
     let v = units.get(u.id);
     const driven = !!u.pilot;
     if (v && v.driven === driven) return v;
-    if (v) scene.remove(v.obj);
+    if (v) dropView(v);
     const obj = cmd ? D.CmdUnits.unit(u.type, u.owner) : D.FPModels.unit(u.type, u.owner, driven);
     obj.rotation.order = 'YXZ';
     const parts = D.FPModels.parts(obj);
@@ -885,6 +901,7 @@
     obj.add(ring);
     v = { u, obj, parts, info, ring, driven, hull: u.facing || 0, aim: u.facing || 0, roll: 0, tilt: 0, walk: 0, kick: 0, shadow: true, dust: 0, gunZ: parts.gun ? parts.gun.position.z : 0 };
     if (!cmd) scene.add(obj);
+    if (!cmd && parts.mounts) v.marks = D.FPWW1.numberSpots(obj);
     units.set(u.id, v);
     return v;
   }
@@ -907,7 +924,7 @@
     obj.position.set(x, b.type === 'concrete' ? top - 0.1 : top - 0.3, z);
     terrain.clearStones(x, z, hx, hz);
     const parts = D.FPModels.parts(obj);
-    v = { obj, parts, info: obj.userData, aim: 0, shadow: true };
+    v = { obj, parts, info: obj.userData, aim: 0, shadow: true, id: b.id };
     scene.add(obj);
     buildings.set(b.id, v);
     return v;
@@ -1194,6 +1211,56 @@
     }
   }
 
+  /** Turn the tracks by how far the hull has come. Each leaves dust behind its trailing end. */
+  function runTracks(v, x, z, dt, isMe, topSpeed) {
+    const was = v.rolled || (v.rolled = { x, z, hull: v.hull, run: [0, 0], under: ['sand', 'sand'] });
+    const d = F().dir(v.hull);
+    const travel = (x - was.x) * d.x + (z - was.z) * d.z, turn = F().angleDiff(was.hull, v.hull);
+    was.x = x; was.z = z; was.hull = v.hull;
+    if (dt <= 0 || Math.abs(travel) > 8) return;
+    D.FPWW1.run(v.obj, travel, turn, dt);
+    const { tread, treadW, grip } = v.info;
+    const far = Math.hypot(x - camera.position.x, z - camera.position.z);
+    if (isMe) {
+      const pace = (Math.abs(travel) + Math.abs(turn) * tread) / dt;
+      was.pace = (was.pace || 0) + (pace - (was.pace || 0)) * Math.min(1, dt * 8);
+    }
+    if (!isMe && far > 50) return;
+    for (let i = 0; i < 2; i++) {
+      const side = i ? 1 : -1, went = travel - side * turn * tread;
+      if (!isMe && Math.abs(went) < 1e-3) continue;
+      // Just past where the track lifts off the ground.
+      const end = went >= 0 ? grip[1] + 0.7 : grip[0] - 0.7;
+      was.run[i] += Math.abs(went);
+      const gap = isMe ? 0.45 : far < 25 ? 0.8 : 1.4;
+      if (isMe && (was.look || 0) <= 0) {
+        const at = onHull(x, z, d, side * tread, 0);
+        was.under[i] = underfoot(at.x, at.z);
+      }
+      if (was.run[i] < gap) continue;
+      was.run[i] = Math.random() * gap * 0.5;
+      const pace = Math.abs(went) / dt;
+      if (pace < 0.7) continue;
+      const go = Math.sign(went), k = Math.min(1, pace / Math.max(3, topSpeed));
+      const at = onHull(x, z, d, side * tread + (Math.random() - 0.5) * treadW, end + go * Math.random() * 0.3);
+      const under = underfoot(at.x, at.z);
+      if (under === 'paved') continue;
+      const bx = -d.x * go, bz = -d.z * go;
+      // right = (-d.z, d.x)
+      const ox = -d.z * side, oz = d.x * side;
+      const loose = under === 'sand' ? 1 : under === 'bedrock' ? 0.2 : 0.45;
+      fx.tread(at.x, terrain.heightAt(at.x, at.z), at.z, bx, bz, ox, oz, pace, k * loose, treadW);
+      if (k > 0.2 && Math.random() < (gap / Math.max(pace, 2)) * (isMe ? 1.3 : 0.8) * (under === 'sand' ? 1 : 0.8)) {
+        kickUp(at, under, bx, bz, ox, oz, pace, k, { x: (d.x * travel) / dt, z: (d.z * travel) / dt }, isMe);
+      }
+    }
+    if (isMe) {
+      was.look = (was.look || 0) <= 0 ? 0.2 : was.look - dt;
+      const share = (kind) => (was.under[0] === kind ? 0.5 : 0) + (was.under[1] === kind ? 0.5 : 0);
+      D.FPAudio.ground(Math.min(1, was.pace / Math.max(3, topSpeed)), share('sand'), share('pebbles'));
+    }
+  }
+
   function syncUnits(dt, alpha, me) {
     findCramped(dt);
     pennants.begin(dt, Math.min(1, Math.hypot(breeze.x, breeze.z) / 12));
@@ -1313,17 +1380,19 @@
         if (dist < 160) {
           const ground = mps > 0.2 ? groundKind({ x: F().toMapX(x), y: F().toMapY(z) }) : 'sand';
           tankTrail(v, x, y, z, mps, dirSign, speed01, dist, isMe, dt, ground);
-          if (speed01 > 0.2 && ground !== 'paved' && !cmd && (isMe || dist < 60) && Math.random() < dt * (isMe ? 2.5 : 1.2) * (0.4 + speed01)) {
-            kickUp(v, x, y, z, dirSign, speed01, mps, isMe);
-          }
+          if (!cmd && dist < 80) runTracks(v, x, z, dt, isMe, topSpeed);
           // Cloth streams with the air going past it.
           const d = F().dir(v.hull);
           const wx = breeze.x - d.x * dirSign * mps * 0.6, wz = breeze.z - d.z * dirSign * mps * 0.6;
           const to = F().facingFromDir(wx, wz);
           v.flag = v.flag != null ? F().turnToward(v.flag, to, 5 * dt) : to;
           if (!isMe && !cmd) pennants.add(v.obj, v.flag, (u.id * 1.7) % 6.28);
+          if (!cmd && v.marks && dist < 60) {
+            v.obj.updateMatrixWorld(true);
+            for (const s of v.marks) numbers.add(s.host ? v.parts.turret.matrixWorld : v.obj.matrixWorld, s, u.id, camera.position);
+          }
         } else {
-          v.mark = null;
+          v.mark = v.rolled = null;
           if (cmd && cmd.air && v.flag == null) v.flag = F().facingFromDir(breeze.x, breeze.z);
         }
         const hurt = 1 - u.hp / u.hpMax;
@@ -1348,7 +1417,7 @@
       if (!live.has(id)) {
         if (v.drive) wrecks.push(v);
         if (cmd && cmd.gone) cmd.gone(v);
-        if (st.time - st.enteredAt < 0.1 || !leaveRemains(v)) scene.remove(v.obj);
+        if (st.time - st.enteredAt < 0.1 || !leaveRemains(v)) dropView(v);
         units.delete(id);
       }
     }
@@ -1383,7 +1452,15 @@
         v.aim = F().turnToward(v.aim, b._aimFacing, 2.5 * dt);
         v.parts.turret.rotation.y = F().yaw(v.aim);
       }
+      if (b.buildProgress >= 1 && numbered(b) && (cmd ? D.CmdUnits.near(v.obj) : dist < D.FPNumbers.FAR + 25)) {
+        v.marks = v.marks || D.FPModels.numbers(b.type, b.owner, b.tileW, b.tileH);
+        v.obj.updateMatrixWorld(true);
+        if (cmd) D.CmdUnits.mark(v);
+        else for (const s of v.marks) numbers.add(v.obj.matrixWorld, s, b.id, camera.position);
+      }
     }
+    if (!cmd) numbers.end();
+    else D.CmdUnits.markEnd();
     for (const [id, v] of buildings) {
       if (!live.has(id)) {
         scene.remove(v.obj);
@@ -1595,6 +1672,28 @@
     } else {
       pos = v.obj.localToWorld(local);
     }
+    let look = st.look, pitch = st.pitch;
+    const peek = v.info.peek;
+    if (peek) {
+      // These tracks are hidden from the seat, so looking well down draws the view out
+      // over the nearer one.
+      const rel = F().angleDiff(v.hull, st.look);
+      const k = THREE.MathUtils.smoothstep(-st.pitch, 0.6, 1.05);
+      if (k === 0) st.peekSide = rel < -0.05 ? -1 : 1;
+      if (k > 0) {
+        const side = st.peekSide || 1, c = Math.cos(rel);
+        const out = 1 - 0.75 * Math.max(0, side * Math.sin(rel)); // gazing away from the hull
+        // Turn in toward the hull, the other way round when facing astern.
+        const yaw = st.look - side * 0.6 * c;
+        const dip = -0.35 - (-st.pitch - 0.6) * 0.6;
+        look = st.look + F().angleDiff(st.look, yaw) * k * out;
+        pitch = st.pitch + (dip - st.pitch) * k * out;
+        const at = v.obj.localToWorld(new THREE.Vector3(side * peek.at[0], peek.at[1], peek.at[2]));
+        const back = new THREE.Vector3(0, 0, peek.dist).applyEuler(new THREE.Euler(pitch, F().yaw(look), 0, 'YXZ')).add(at);
+        pos.lerp(back, k * out);
+        pos.y = Math.max(pos.y, terrain.heightAt(pos.x, pos.z) + 1);
+      }
+    }
     const sp = Math.abs(u.pilot.speed) / (D.config.units[u.type].speed || 1);
     const vib = 0.012 + sp * 0.03;
     st.recoil = Math.max(0, st.recoil - dt * 3);
@@ -1603,8 +1702,8 @@
     pos.y += Math.sin(st.time * 31) * vib + (Math.random() - 0.5) * sh;
     pos.x += (Math.random() - 0.5) * sh;
     camera.position.copy(pos);
-    camera.rotation.y = F().yaw(st.look);
-    camera.rotation.x = st.pitch + st.recoil * 0.025 + v.tilt * 0.25 * Math.cos(F().angleDiff(v.hull, st.look));
+    camera.rotation.y = F().yaw(look);
+    camera.rotation.x = pitch + st.recoil * 0.025 + v.tilt * 0.25 * Math.cos(F().angleDiff(v.hull, st.look));
     camera.rotation.z = v.roll * 0.2;
     camera.updateMatrixWorld();
   }
@@ -1612,7 +1711,7 @@
   function updateHud(u) {
     const def = D.config.units[u.type];
     const w = def.weapon;
-    els.name.textContent = D.FPWW1.name(u.type, u.owner) || def.name;
+    els.name.textContent = entityName(u);
     const r = Math.max(0, u.hp / u.hpMax);
     els.bar.style.width = (r * 100).toFixed(1) + '%';
     els.bar.style.background = r > 0.6 ? '#3ecf4a' : r > 0.3 ? '#e0c040' : '#e04040';
@@ -1991,7 +2090,7 @@
     els.hp.textContent = 'ALT ' + Math.round(f.alt || 0) + ' m';
     els.speed.textContent = Math.round(f.speed * 3.6) + ' km/h';
     els.ammo.textContent = 'Recon';
-    els.ready.textContent = f.speed > 70 ? 'BOOST' : 'CRUISE';
+    els.ready.textContent = f.speed > 70 ? 'BOOST' : f.pace < D.FPFlight.CRUISE ? 'SLOW' : 'CRUISE';
     els.ready.classList.add('ok');
     els.reload.style.width = ((f.speed / D.FPFlight.BOOST) * 100).toFixed(1) + '%';
     els.target.textContent = '';
@@ -2102,6 +2201,7 @@
       st.unitId = u.id;
       st.look = u.facing;
       st.pitch = -0.05;
+      st.peekSide = 0;
       st.lastHp = u.hp;
       openView(u.type);
       const v = unitView(u);
@@ -2270,7 +2370,7 @@
           if (!e.repeat) command('follow');
           break;
         case 'KeyM':
-          if (!e.repeat) toast(D.FPVoice.toggle() ? 'Voice on' : 'Voice off');
+          if (!e.repeat) cycleVoice();
           break;
         case 'KeyR':
           if (!e.repeat) toggleRecording();

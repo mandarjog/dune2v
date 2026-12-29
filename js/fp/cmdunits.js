@@ -11,7 +11,7 @@
   const batches = [];
   const kinds = new Map();
   let holderGeo = null;
-  let crowd = null, drawn = null;
+  let crowd = null, drawn = null, numbers = null, fixed = null;
 
   const sideColor = (owner) => new THREE.Color(D.Seats && D.Seats.color ? D.Seats.color(owner) : '#4a90d9');
 
@@ -128,6 +128,11 @@
         if (g) K.parts.push({ path: [K.tree.children.length - 1], batch: batch(g, mat([0.2, 0.8, 0, 0.42]), true), geo: g });
       }
     });
+    // Found only once a flight comes close enough to see them.
+    K.marks = () => D.FPNumbers.tank('far:' + info.nation + ':' + type, info, () => ({
+      at: free[0] && free[0].t.position.toArray(),
+      parts: K.parts.map((p, i) => ({ geo: p.geo, host: i ? 1 : 0, m: i ? new THREE.Matrix4().makeTranslation(free[0].t.position) : null, grade: D.FPNumbers.armorGrade })),
+    }));
     kinds.set(key, K);
     return K;
   }
@@ -331,6 +336,8 @@
       // Lean figures away from the camera so they stand up on screen.
       tilt = new THREE.Matrix4().makeRotationX(-0.5);
       drawn = decals();
+      numbers = D.FPNumbers.batch(group);
+      fixed = D.FPNumbers.batch(group);
     },
     group: () => group,
     /** Run fn with units drawn in the command view's style even during a flight. */
@@ -383,6 +390,19 @@
     end(dt) {
       drawn.U.uT.value = (drawn.U.uT.value + dt) % 1000;
       for (const b of batches) b.end();
+      numbers.end();
+    },
+
+    /** Painted numbers show only on a low flight; from the command camera they are too far off. */
+    near(o) {
+      return !!air && air.distanceTo(o.position) < D.FPNumbers.FAR + 25;
+    },
+    /** Numbers on buildings are gathered apart from those on units. */
+    markEnd() {
+      fixed.end();
+    },
+    mark(v) {
+      for (const s of v.marks) fixed.add(v.obj.matrixWorld, s, v.id, air);
     },
 
     animate(v, dt, mps, aiming) {
@@ -422,6 +442,9 @@
     o.updateMatrixWorld(true);
     if (C.K) {
       C.K.parts.forEach((p, i) => (C.wreck ? C.burnt[i] : p.batch).add(p.path.length ? o.children[p.path[0]].matrixWorld : o.matrixWorld));
+      if (air && !C.wreck && v.u && air.distanceTo(o.position) < 70) {
+        for (const s of C.K.marks()) numbers.add(s.host ? o.children[C.K.parts[s.host].path[0]].matrixWorld : o.matrixWorld, s, v.u.id, air);
+      }
       const own = air ? C.K.info : v.info;
       tmp.makeScale(own.half * 2 + 2.2, 1, own.len + 2.4).setPosition(0, 0.25, 0).premultiply(o.matrixWorld);
       if (!v.aloft) drawn.blob.add(tmp);

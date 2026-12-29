@@ -219,6 +219,19 @@
   pointer-events: auto;
 }
 
+.fp-voice-in {
+  position: absolute;
+  top: 192px;
+  right: 10px;
+  pointer-events: auto;
+}
+
+/* Take the next free row when Sky or Weather is absent. */
+.fp-mood-in.hidden + .fp-weather-in { top: 120px; }
+.fp-mood-in.hidden ~ .fp-voice-in,
+.fp-weather-in.hidden ~ .fp-voice-in { top: 156px; }
+.fp-mood-in.hidden + .fp-weather-in.hidden + .fp-voice-in { top: 120px; }
+
 @media (max-width: 1300px) {
   .fp-keys { bottom: 130px; }
 }

@@ -947,19 +947,46 @@ const DUST = [0.75, 0.52, 0.32];
           cloud(x + rnd(0.3), y + 0.15, z + rnd(0.3), { vx: rnd(0.3), vy: 0.3, vz: rnd(0.3), drag: 1, life: 1.2, s0: 0.25, s1: 0.9, a: 0.22, g: y - 0.1 });
         },
 
-        /** A spray of sand thrown from a track. */
+        /**
+         * Dust thrown up where a track leaves the ground. (bx, bz) points back along the
+         * way the hull came, (ox, oz) away from its side; `speed` is the track's pace.
+         */
+        tread(x, y, z, bx, bz, ox, oz, speed, k, w) {
+          if (Math.random() > budget() + 0.4) return;
+          const s = Math.min(1, 0.35 + k), size = 0.7 + w;
+          const back = Math.min(4, 0.8 + speed * 0.3) * rr(0.6, 1.3), out = rr(0.2, 1.1);
+          // A rolling puff that lifts off the end of the track and is left behind.
+          cloud(x, y + 0.3, z, {
+            vx: bx * back + ox * out, vy: rr(1.2, 2.8) * (0.5 + s * 0.7), vz: bz * back + oz * out,
+            drag: 1.8, rise: 0.25, life: rr(1.2, 2.4), s0: rr(0.5, 0.8) * size, s1: rr(2.4, 3.8) * size * (0.7 + s * 0.4),
+            a: 0.2 + 0.3 * Math.min(1, k * 1.3), c0: C.bright, c1: C.dust2, fin: 0.12, spin: 0.9, g: y - 0.4,
+          });
+          if (k < 0.45) return;
+          // Heavier sand flung off the links falls back sooner.
+          const fling = Math.min(5, 1.5 + speed * 0.35) * rr(0.7, 1.3);
+          cloud(x, y + 0.2, z, {
+            vx: bx * fling + ox * rr(-0.3, 0.8), vy: rr(2.5, 4.5) * (0.5 + s * 0.6), vz: bz * fling + oz * rr(-0.3, 0.8),
+            drag: 0.9, grav: 6, life: rr(0.6, 1.0), s0: 0.4 * size, s1: rr(1.1, 1.7) * size, a: 0.45 * s, c0: C.grain, c1: DUST, fin: 0.06, g: y - 0.4,
+          });
+          for (let i = 0; i < 2; i++) {
+            const f = fling * rr(0.6, 1.4), up = rr(3, 5.5);
+            cloud(x + rnd(0.25), y + 0.3, z + rnd(0.25), { vx: bx * f + ox * rnd(1), vy: up, vz: bz * f + oz * rnd(1), drag: 0.5, grav: 12, life: up / 6, s0: 0.14, s1: 0.09, a: 0.8, c0: C.clump, g: y - 0.5 });
+          }
+        },
+
+        /** An occasional heavier spray of sand from behind a track. */
         sandKick(x, y, z, vx, vz, k) {
-          const n = 3 + Math.floor(Math.random() * 3 * k + 1);
+          const n = 3 + Math.floor(Math.random() * 2 * k + 1);
           for (let i = 0; i < n; i++) {
-            cloud(x + rnd(0.3), y + 0.4, z + rnd(0.3), {
-              vx: vx + rnd(1.5), vy: 4 + Math.random() * 4 * k, vz: vz + rnd(1.5),
-              drag: 0.8, grav: 5, life: 0.8 + Math.random() * 0.7, s0: 0.6, s1: 2 + k, a: 0.5, c0: C.bright, c1: DUST, g: y - 0.2,
+            cloud(x + rnd(0.25), y + 0.3, z + rnd(0.25), {
+              vx: vx + rnd(1), vy: 3 + Math.random() * 3 * k, vz: vz + rnd(1),
+              drag: 1.0, grav: 5, life: 0.9 + Math.random() * 0.6, s0: 0.6, s1: 2.2 + k, a: 0.4, c0: C.bright, c1: DUST, fin: 0.08, g: y - 0.3,
             });
           }
           for (let i = 0; i < 6; i++) {
-            cloud(x + rnd(0.3), y + 0.3, z + rnd(0.3), {
-              vx: vx + rnd(2.5), vy: 5 + Math.random() * 5, vz: vz + rnd(2.5),
-              grav: 14, life: 0.8, s0: 0.22, s1: 0.14, a: 0.9, c0: C.grain, g: y - 0.5,
+            cloud(x + rnd(0.25), y + 0.3, z + rnd(0.25), {
+              vx: vx + rnd(1.5), vy: 4 + Math.random() * 3.5, vz: vz + rnd(1.5),
+              grav: 14, life: 0.9, s0: 0.18, s1: 0.12, a: 0.85, c0: C.clump, g: y - 0.5,
             });
           }
         },
@@ -974,13 +1001,13 @@ const DUST = [0.75, 0.52, 0.32];
             const l = rr(0.12, 0.26);
             const b = bit({
               x: x + rnd(0.3), y: y + 0.3, z: z + rnd(0.3),
-              vx: vx + rnd(2), vy: 5 + Math.random() * 4 * k, vz: vz + rnd(2),
+              vx: vx + rnd(1.5), vy: 3 + Math.random() * 4 * k, vz: vz + rnd(1.5),
               s: 0.018 + Math.random() * 0.022, life: 1.2, ground: y,
             }, l, l * 0.72, l * 0.45);
-            if (hull && i < 2 && Math.random() < 0.6) {
-              // Aim this one at the hull so it lands on the armor.
-              const t = rr(0.35, 0.55);
-              const tx = hull.x + rnd(1.2) + hull.vx * t, tz = hull.z + rnd(1.2) + hull.vz * t, ty = hull.y + rr(1.7, 2.3);
+            if (hull && i < 2 && Math.random() < (i ? 0.12 : 0.5)) {
+              // Flicked up off the track against the end of the hull.
+              const t = rr(0.12, 0.25);
+              const tx = hull.x + rnd(0.4) + hull.vx * t, tz = hull.z + rnd(0.4) + hull.vz * t, ty = hull.y + rr(0.7, 1.3);
               b.vx = (tx - b.x) / t;
               b.vz = (tz - b.z) / t;
               b.vy = (ty - b.y) / t + 0.5 * 14 * t;

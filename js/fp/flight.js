@@ -2,13 +2,16 @@
 /**
  * Ornithopter flight model. Pure math in world meters; heading is a map facing.
  * The craft always glides forward, banks into turns, and trades altitude for speed.
+ * Below cruise it holds the pace it was slowed to until sped up again.
  */
 (function (global) {
   'use strict';
   const D = (global.Dune2 = global.Dune2 || {});
 
   const CRUISE = 38;
-  const SLOW = 16;
+  const SLOW = 16; // launch speed
+  const CRAWL = 3;
+  const LIFT = 16; // slow flight climbs and sinks at least as briskly as this pace allows
   const FAST = 62;
   const BOOST = 95;
   const MIN_ALT = 8;
@@ -21,6 +24,7 @@
 
   D.FPFlight = {
     CRUISE,
+    CRAWL,
     BOOST,
     MIN_ALT,
     MAX_ALT,
@@ -46,6 +50,7 @@
         pitch: 0.1,
         roll: 0,
         speed: SLOW,
+        pace: CRUISE,
         wantHeading: heading,
         wantPitch: 0.1,
         climb: 0,
@@ -82,26 +87,38 @@
         f.wantHeading = F.turnToward(f.wantHeading, home, 2.5 * dt);
       }
 
+      // Throttle down below cruise in proportion, so the slow end stays easy to set.
+      let pace = f.pace == null ? CRUISE : f.pace;
+      if (input.boost) pace = CRUISE;
+      else if (input.throttle < 0) pace = Math.max(CRAWL, pace * Math.exp(-1.3 * dt));
+      else if (input.throttle > 0) pace = Math.min(CRUISE, pace * Math.exp(1.6 * dt));
+      f.pace = pace;
+      const setting = pace < CRUISE;
+      // 0 at a crawl, 1 from the launch speed up.
+      const way = clamp((f.speed - CRAWL) / (SLOW - CRAWL), 0, 1);
+
       const dh = F.angleDiff(f.heading, f.wantHeading);
       const rate = clamp(dh * 2.6, -1.6, 1.6);
       f.heading += rate * dt;
       // Bank into the turn: turning right drops the right wing (negative roll).
-      const wantRoll = clamp(-rate * 0.55, -0.9, 0.9);
+      const wantRoll = clamp(-rate * 0.55, -0.9, 0.9) * (0.35 + 0.65 * way);
       f.roll += (wantRoll - f.roll) * Math.min(1, dt * 4);
       f.pitch += (f.wantPitch - f.pitch) * Math.min(1, dt * 2.5);
 
-      let target = CRUISE;
-      if (input.boost) target = BOOST;
-      else if (input.throttle > 0) target = FAST;
-      else if (input.throttle < 0) target = SLOW;
-      target -= f.pitch * 30;
-      f.speed += (target - f.speed) * Math.min(1, dt * (input.boost ? 1.6 : 0.9));
+      let target = pace, trade = 30, ease = 0.9;
+      if (input.boost) (target = BOOST), (ease = 1.6);
+      else if (input.throttle > 0 && !setting) target = FAST;
+      else if (setting) (trade = (30 * pace) / CRUISE / 2), (ease = 2.2);
+      else if (f.speed < SLOW) ease = 1.6;
+      target -= f.pitch * trade;
+      f.speed += (target - f.speed) * Math.min(1, dt * ease);
 
       const d = F.dir(f.heading);
       const cp = Math.cos(f.pitch);
       f.x += d.x * cp * f.speed * dt;
       f.z += d.z * cp * f.speed * dt;
-      f.y += Math.sin(f.pitch) * f.speed * dt;
+      const rise = setting ? Math.max(f.speed, LIFT) : f.speed;
+      f.y += Math.sin(f.pitch) * rise * dt;
       f.x = clamp(f.x, 5, bounds.w - 5);
       f.z = clamp(f.z, 5, bounds.h - 5);
 

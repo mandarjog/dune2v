@@ -567,7 +567,8 @@
       b.cyl(P.dark, s * 0.35, s * 0.35, 0.1, x, y + s * 0.6 + 0.05, z, 0, 0, 0, 12);
     };
     const pipe = (x, y0, y1, z, r) => b.cyl(P.steel, r, r, y1 - y0, x, (y0 + y1) / 2, z, 0, 0, 0, 8);
-    const block = (bw, bh, bd, x, z) => {
+    // `blank` leaves one bay of each long wall windowless for the building's number.
+    const block = (bw, bh, bd, x, z, blank) => {
       // Sloped plinth and main concrete body.
       b.box(P.wall2, bw + 0.5, 1.0, bd + 0.5, x, base + 0.5, z, 0, 0, 0, 0.2);
       b.box(P.wall, bw, bh, bd, x, base + bh / 2, z, 0, 0, 0, 0.25);
@@ -585,6 +586,7 @@
         const px = x - bw / 2 + ((i + 0.5) * bw) / n;
         for (const s of [-1, 1]) {
           b.box(P.wall2, 0.6, bh, 0.6, px - bw / n / 2 + 0.3, base + bh / 2, z + s * (bd / 2 + 0.1), 0, 0, 0, 0.08);
+          if (blank && i === 1) continue;
           b.box(P.dark, bw / n - 1.2, 0.8, 0.12, px + 0.3, base + bh * 0.62, z + s * (bd / 2 + 0.1), 0, 0, 0, 0);
           b.box(P.glass, bw / n - 1.5, 0.5, 0.14, px + 0.3, base + bh * 0.62, z + s * (bd / 2 + 0.12), 0, 0, 0, 0);
           b.box(P.steel, bw / n - 1.1, 0.1, 0.3, px + 0.3, base + bh * 0.62 - 0.45, z + s * (bd / 2 + 0.15), 0, 0, 0, 0);
@@ -631,7 +633,7 @@
         height = 14;
         break;
       case 'windtrap':
-        block(w * 0.8, 3, d * 0.8, 0, 0);
+        block(w * 0.8, 3, d * 0.8, 0, 0, true);
         for (const x of [-hw * 0.4, hw * 0.4]) {
           b.lathe(P.clad, [[1.6, 0], [1.7, 2], [2.2, 4.5], [3.2, 7], [3.0, 7], [2.0, 4.5], [1.5, 2]], x, base + 3, 0, 28);
           b.cyl(P.trim, 3.25, 3.1, 0.4, x, base + 9.8, 0, 0, 0, 0, 28);
@@ -739,8 +741,8 @@
       case 'longRangeTower': {
         const lrt = type === 'longRangeTower';
         const th = lrt ? 7 : 2.5;
-        b.cyl(P.wall, 3, 4, th, 0, base + th / 2, 0, 0, 0, 0, 8);
-        b.cyl(P.trim, 3.1, 3.15, 0.4, 0, base + th - 0.4, 0, 0, 0, 0, 8);
+        b.cyl(P.wall, 3, 4, th, 0, base + th / 2, 0, 0, Math.PI / 8, 0, 8);
+        b.cyl(P.trim, 3.1, 3.15, 0.4, 0, base + th - 0.4, 0, 0, Math.PI / 8, 0, 8);
         const t = turretGroup(root, base + th, 0);
         const tb = new Builder(base + th);
         tb.plan(P.armor, [[-0.6, -1.9], [0.6, -1.9], [1.6, -0.8], [1.6, 1.3], [1.1, 1.9], [-1.1, 1.9], [-1.6, 1.3], [-1.6, -0.8]], 1.3, 0, 0.2);
@@ -833,6 +835,7 @@
       initMaterials();
       D.FPSoldiers.init(three);
       D.FPWW1.init(three);
+      D.FPNumbers.init(three);
     },
 
     unit(type, owner, piloted) {
@@ -849,6 +852,28 @@
       return template('b:' + type + ':' + owner + ':' + tileW + 'x' + tileH, () =>
         building(palette(owner), type, tileW * T, tileH * T)
       );
+    },
+
+    /** Where a building wears its number: low on every wall. */
+    numbers(type, owner, tileW, tileH) {
+      const w = tileW * D.FPFrame.TILE, d = tileH * D.FPFrame.TILE;
+      return D.FPNumbers.spots('b:' + type + tileW + 'x' + tileH, () => {
+        const root = D.FPModels.building(type, owner, tileW, tileH);
+        root.updateMatrixWorld(true);
+        const parts = [];
+        const solid = new Set([mats.wall, mats.clad, mats.slab, mats.concrete, mats.paint]);
+        root.traverse((o) => {
+          if (!o.isMesh || o.parent.name === 'barrel') return;
+          let still = true;
+          for (let p = o; p; p = p.parent) if (p.name === 'mover' || p.name === 'turret') still = false;
+          // Metal fittings may show through a stroke; glass, machinery and bright trim may not.
+          const grade = !still || o.material === mats.glass || o.material === mats.glow || o.material === mats.armor ? 0 : o.material === mats.clad ? 1 : solid.has(o.material) ? 0.9 : 0.2;
+          parts.push({ geo: o.geometry, m: o.matrixWorld.clone(), grade: () => grade });
+        });
+        // 0.3 is where the ground meets the model (view.js buildingView), 0.8 the top of its slab.
+        // The windtrap's low walls end under the funnels on its roof.
+        return D.FPNumbers.building(w, d, 0.3, 0.8, parts, type === 'windtrap' ? 3.8 : 0);
+      });
     },
 
     /** Advance a building's machinery. */

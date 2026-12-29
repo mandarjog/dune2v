@@ -97,16 +97,77 @@
     },
   };
 
-  /**
-   * Each announcement uses the next language in turn. `sec` is speaking time per character.
-   * Without a Marathi voice, a Hindi one reads the same script.
-   */
-  const LANGS = [
-    { id: 'en', tag: 'en-US', match: /^en/i, sec: 0.065 },
-    { id: 'zh', tag: 'zh-CN', match: /^(zh|cmn)(?:[-_](?:hans|cn|tw|sg)\b|$)/i, sec: 0.22 },
-    { id: 'mr', tag: 'mr-IN', match: /^mr/i, sec: 0.08, fallback: 'hi' },
-    { id: 'hi', tag: 'hi-IN', match: /^hi/i, sec: 0.075 },
+  // Each mode gives every announcement the next voice in turn. `sec` is speaking time per character.
+
+  /** Groups of the browser's voices. `home` marks the usual home of an accent. */
+  const VOICES = {
+    en: { match: /^en/i },
+    zh: { match: /^(zh|cmn)(?:[-_](?:hans|cn|tw|sg)\b|$)/i },
+    mr: { match: /^mr/i },
+    hi: { match: /^hi/i },
+    gb: { match: /^en[-_]gb/i, home: /^en[-_]gb/i },
+    fr: { match: /^fr/i, home: /^fr[-_]fr/i },
+    de: { match: /^de/i, home: /^de[-_]de/i },
+  };
+
+  /** English spelled as French and German voices would sound it out, word by word. */
+  const respell = (table) => {
+    const map = {};
+    for (const pair of table.split(' ')) {
+      const [w, said] = pair.split(':');
+      map[w] = said;
+    }
+    return (text) => text.replace(/[A-Za-z]+/g, (w) => map[w.toLowerCase()] || w);
+  };
+  const ACCENTED = {
+    fr: respell(
+      'aboard:euborde acquired:eukouaïeurde ahead:euhède airborne:èreborne approaching:euprôtching are:ar attack:eutake ' +
+      'beginning:biguining behind:bihaïnde below:bilô board:borde cannot:kanote capacitors:keupassiteurze carries:karize ' +
+      'charging:tcharding commander:comandeur company:keumpani contact:konntakte copy:kopi critical:kritikol cycling:saïkling ' +
+      'destroyed:distroïde digging:diguing down:daone drop:drope enemy:ennemy engaging:innguédjing eyes:aïze fast:faste ' +
+      'fire:faïre firing:faïring forces:forsize friendly:frèndli get:guète got:gote gun:geun has:az have:ave here:hîre ' +
+      'hiding:haïding holding:ôlding hostile:ostaïl hostiles:ostaïlz hull:eule i:aï in:inn incoming:innkeuming ' +
+      'integrity:inntègriti is:iz it:itt laying:léing let:lète lighting:laïting man:mann mark:marke move:mouve moving:mouving ' +
+      'much:meutche no:nô of:ove on:ôn one:wann online:onlaïne opening:ôpeuning ornithopter:ornitopteur our:awer out:aote ' +
+      'passed:paste position:pozicheune positions:pozicheunze pouring:pôring range:réïndje ready:rèdi recharging:ritcharding ' +
+      'reconnaissance:rikoneussance reloading:rilôding right:raït rock:roque roll:rôle sandstorm:sandstorme scratch:skratche ' +
+      'see:si shells:chèlze six:sixe spotted:spotèd standing:stannding suppressing:seuprèssing systems:sisteumze take:téïke ' +
+      'taking:téïking target:targuite that:zatt the:ze them:zèm they:zé this:ziss to:tou under:eundeur unit:younite ' +
+      'units:younitse up:eup us:eusse vehicle:viikeul visibility:vizibiliti warning:worning we:wie weapons:wèponz ' +
+      'welcome:welcomm what:wott with:wize wormsign:wormsaïn your:yor zeroed:zirôd',
+    ),
+    de: respell(
+      'acquired:äkwaierd ahead:ähedd airborne:ärborn approaching:äproutsching are:ar attack:ätäk beginning:biginning ' +
+      'behind:bihaind below:bilou board:bord cannot:kännot capacitors:käpässitors carries:kärris charging:tschardsching ' +
+      'commander:kommander company:kampeni contact:kontäkt copy:koppi critical:krittikel cycling:saikling destroyed:distreud ' +
+      'down:daun drop:dropp enemy:ennemi eyes:ais fast:fäst fire:faier firing:fairing forces:forsis friendly:frendli get:gett ' +
+      'got:gott gun:gann has:häs have:häv here:hier hiding:haiding hostile:hostail hostiles:hostails hull:hall i:ai ' +
+      'incoming:inkamming integrity:integriti it:itt laying:lehing let:lett lighting:laiting man:männ more:mor move:muhv ' +
+      'moving:muhving much:matsch no:nou of:ov one:wann online:onlain opening:oupening ornithopter:ornitopter our:auer out:aut ' +
+      'passed:päst position:posischen positions:posischens pouring:poring range:rehndsch ready:reddi recharging:ritschardsching ' +
+      'reconnaissance:rikonnessens reloading:rilouding right:rait roll:roul sandstorm:sändstorm sandworm:sändwörm ' +
+      'scratch:skrätch see:sih shells:schells standing:ständing suppressing:sapressing systems:sistems take:tehk taking:tehking ' +
+      'that:dätt the:de them:demm they:deh this:diss to:tu under:ander unit:junit units:junits up:app us:aß vehicle:wihikel ' +
+      'visibility:wisibiliti warning:worning we:wih weapons:weppens welcome:welkam what:watt with:wis wormsign:wörmsain you:ju ' +
+      'your:jor zeroed:siroud',
+    ),
+  };
+
+  /** Normal mode: English in three accents. */
+  const ACCENTS = [
+    { id: 'gb', tag: 'en-GB', sec: 0.065, voice: 'gb', otherwise: 'en' },
+    { id: 'fr', tag: 'en-GB', sec: 0.075, voice: 'fr', otherwise: 'en' },
+    { id: 'de', tag: 'en-GB', sec: 0.075, voice: 'de', otherwise: 'en' },
   ];
+  /** Multilingual mode. Without a Marathi voice, a Hindi one reads the same script. `stop` is each script's full stop. */
+  const LANGS = [
+    { id: 'en', tag: 'en-US', sec: 0.065 },
+    { id: 'zh', tag: 'zh-CN', sec: 0.22, stop: ['。', '，'] },
+    { id: 'mr', tag: 'mr-IN', sec: 0.08, fallback: 'hi', stop: ['।', ','] },
+    { id: 'hi', tag: 'hi-IN', sec: 0.075, stop: ['।', ','] },
+  ];
+  const MODES = { en: { order: ACCENTS, label: 'English' }, multi: { order: LANGS, label: 'Multilingual' } };
+  const STORE = 'dune2_voice';
   const linesFor = (lang) => TRANSLATIONS[lang] || LINES;
 
   const COOLDOWN = { contact: 20, hit: 8, lowHp: 15, kill: 4, reload: 6, recharge: 6, worm: 20, underAttack: 20, lost: 12, unarmed: 4, recon: 10 };
@@ -115,11 +176,17 @@
 
   let voices = {};
   let turn = 0;
+  let heard = 0;
+  let mode = 'en';
   let enabled = true;
   let active = false;
   let busyUntil = 0;
   const last = {};
   let onLine = null;
+
+  try {
+    if (global.localStorage && global.localStorage.getItem(STORE) === 'multi') mode = 'multi';
+  } catch (e) { /* storage may be off */ }
 
   function synth() {
     return global.speechSynthesis || null;
@@ -129,33 +196,53 @@
     const s = synth();
     if (!s) return;
     const list = s.getVoices();
+    heard = list.length;
     const bad = /bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|albert|fred|junior|ralph|kathy|grandma|grandpa/i;
     const pref = /google|natural|premium|enhanced|daniel|aaron|alex|samantha|evan|nathan|reed|rocko|eddy|flo|sandy|shelley|microsoft/i;
+    // A family of flatter voices, whose French and German renditions mumble English.
+    const flat = /^(eddy|flo|reed|rocko|sandy|shelley|jacques)/i;
+    const liked = (v) => (pref.test(v.name) ? 1 : 0);
     voices = {};
-    for (const L of LANGS) {
-      const good = list.filter((v) => L.match.test(v.lang) && !bad.test(v.name));
+    for (const id in VOICES) {
+      const V = VOICES[id];
+      const good = list.filter((v) => V.match.test(v.lang) && !bad.test(v.name));
+      let rank = liked;
       // Chinese puts natural and mainland Mandarin voices first.
-      const rank = L.id === 'zh'
-        ? (v) => (/cn|hans/i.test(v.lang) ? 2 : 0) + (/^(eddy|flo|reed|rocko|sandy|shelley)/i.test(v.name) ? 0 : 4)
-        : (v) => (pref.test(v.name) ? 1 : 0);
-      good.sort((a, b) => rank(b) - rank(a) || pref.test(b.name) - pref.test(a.name));
-      const best = L.id === 'zh' ? good.filter((v) => rank(v) === rank(good[0])) : good;
-      voices[L.id] = best.slice(0, 6);
+      if (id === 'zh') rank = (v) => (/cn|hans/i.test(v.lang) ? 2 : 0) + (flat.test(v.name) ? 0 : 4);
+      // For an accent, take clear voices of that country that will not switch over to plain English.
+      if (V.home) rank = (v) => (flat.test(v.name) ? 0 : 4) + (/multilingual/i.test(v.name) ? 0 : 2) + (V.home.test(v.lang) ? 1 : 0);
+      good.sort((a, b) => rank(b) - rank(a) || liked(b) - liked(a));
+      const best = rank === liked ? good : good.filter((v) => rank(v) === rank(good[0]));
+      voices[id] = best.slice(0, 6);
     }
   }
 
   /** Hindi voices stumble on letters only Marathi uses. */
   const forHindiVoice = (text) => text.replace(/ळ/g, 'ल').replace(/ॲ/g, 'ऐ').replace(/ऱ/g, 'र');
+  /** Some voices read "!" and ":" aloud as words, so hand them plainer marks. */
+  const plainStops = (text, [stop, pause]) => text.replace(/[!！?？]+/g, stop).replace(/[:：]/g, pause);
 
   if (synth()) {
     pickVoices();
     if (synth().addEventListener) synth().addEventListener('voiceschanged', pickVoices);
   }
 
+  function setMode(m) {
+    if (!MODES[m]) return;
+    if (m !== mode) turn = 0;
+    mode = m;
+    enabled = true;
+    if (synth()) synth().cancel();
+    try {
+      if (global.localStorage) global.localStorage.setItem(STORE, m);
+    } catch (e) { /* storage may be off */ }
+  }
+
   D.FPVoice = {
     LINES,
     TRANSLATIONS,
     LANGS,
+    ACCENTS,
 
     start(cb) {
       active = true;
@@ -170,10 +257,21 @@
       if (synth()) synth().cancel();
     },
 
-    toggle() {
-      enabled = !enabled;
-      if (!enabled && synth()) synth().cancel();
-      return enabled;
+    /** 'en' or 'multi' while speaking; null when off. */
+    mode: () => (enabled ? mode : null),
+    label: () => (enabled ? MODES[mode].label : 'Off'),
+    setMode,
+
+    /** Step through English, Multilingual and Off. */
+    cycle() {
+      busyUntil = 0;
+      if (!enabled) setMode('en');
+      else if (mode === 'en') setMode('multi');
+      else {
+        setMode('en'); // the next step turns English back on
+        enabled = false;
+      }
+      return D.FPVoice.label();
     },
 
     /** Speak a callout. Urgent lines interrupt; others wait their turn or drop. */
@@ -185,8 +283,9 @@
       if (!urgent && now < busyUntil) return false;
       last[kind] = now;
       const i = Math.floor(Math.random() * LINES[kind].length);
-      const L = LANGS[turn];
-      turn = (turn + 1) % LANGS.length;
+      const order = MODES[mode].order;
+      const L = order[turn % order.length];
+      turn = (turn + 1) % order.length;
       const text = linesFor(L.id)[kind][i];
       const sys = SYSTEM.has(kind);
       const sign = Math.floor(Math.random() * CALLSIGNS.length);
@@ -197,13 +296,23 @@
       const s = synth();
       if (!s || !global.SpeechSynthesisUtterance) return true;
       if (urgent) s.cancel();
-      let pool = voices[L.id] || [];
-      const borrowed = !pool.length && L.fallback && (voices[L.fallback] || []).length > 0;
-      if (borrowed) pool = voices[L.fallback];
-      const u = new SpeechSynthesisUtterance(borrowed ? forHindiVoice(text) : text);
+      const id = L.voice || L.id;
+      let pool = voices[id] || [];
+      let said = text;
+      if (L.stop) {
+        // With no voice for the script the browser would read it in English, naming only the punctuation.
+        if (!pool.length && L.fallback && (voices[L.fallback] || []).length) {
+          pool = voices[L.fallback];
+          said = forHindiVoice(text);
+        }
+        if (!pool.length && heard) return true;
+        said = plainStops(said, L.stop);
+      } else if (ACCENTED[id] && pool.length) said = plainStops(ACCENTED[id](text), ['.', ',']);
+      else if (!pool.length && L.otherwise) pool = voices[L.otherwise] || [];
+      const u = new SpeechSynthesisUtterance(said);
       if (pool.length) u.voice = pool[sys || pool.length === 1 ? 0 : 1 + (sign % (pool.length - 1))];
       u.lang = (u.voice && u.voice.lang) || L.tag;
-      const pace = L.id === 'en' ? 0.1 : 0;
+      const pace = /^en/i.test(u.lang) ? 0.1 : 0;
       u.rate = (sys ? 0.95 : 1.05) + pace;
       u.pitch = sys ? 0.9 : 0.8 + Math.random() * 0.3;
       u.volume = 0.9;
