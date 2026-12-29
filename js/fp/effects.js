@@ -384,6 +384,74 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
     return m;
   }
 
+  /**
+   * Every puff in one fixed layout. Emitters describe puffs with many different
+   * object literals, and reading those in the per-frame loops is slow.
+   */
+  class Puff {
+    constructor(p) {
+      this.x = p.x; this.y = p.y; this.z = p.z;
+      this.vx = p.vx; this.vy = p.vy; this.vz = p.vz;
+      this.age = p.age; this.life = p.life;
+      this.rot = p.rot; this.spin = p.spin; this.tex = p.tex; this.key = p.key;
+      this.drag = p.drag || 0; this.grav = p.grav || 0; this.rise = p.rise || 0;
+      this.g = p.g;
+      this.blow = p.grav ? 0.12 : p.blow != null ? p.blow : 0.45;
+      this.wispy = p.seed != null;
+      this.seed = this.wispy ? p.seed : 0;
+      this.drift = p.drift || 0;
+      this.lean = p.lean || null;
+      this.c0 = p.c0; this.c1 = p.c1 || p.c0;
+      this.fin = p.fin || Math.min(0.4, p.life * 0.12);
+      this.a = p.a;
+      this.grow = p.grow || 0;
+      this.s0 = p.s0; this.s1 = p.s1;
+      this.o = p.o || null;
+      this.heat = p.heat || 0;
+      this.burn = p.burn === undefined ? NaN : p.burn;
+      this.wide = p.wide || 0.85 + ((this.seed * 31.7) % 1) * 0.4;
+      this.gain = p.gain || 0.25;
+      this.spray = p.spray || 0;
+      this.back = p.solid ? 0.3 : 1;
+      this.tall = p.tall || 1;
+    }
+  }
+
+  /**
+   * Stable order of up to `max` keys, farthest first, ties in their given order.
+   * A radix sort over the bits of the keys; they are squared distances, never negative.
+   */
+  function depthSort(max) {
+    const keys = new Float64Array(max), bits = new Uint32Array(keys.buffer);
+    const lo = new Uint32Array(max), hi = new Uint32Array(max);
+    let from = new Uint16Array(max), to = new Uint16Array(max);
+    const count = new Uint16Array(2048);
+    const pass = (word, shift, n) => {
+      count.fill(0);
+      for (let i = 0; i < n; i++) count[(word[i] >>> shift) & 2047]++;
+      if (count[(word[0] >>> shift) & 2047] === n) return;
+      let at = 0;
+      for (let d = 0; d < 2048; d++) { const c = count[d]; count[d] = at; at += c; }
+      for (let i = 0; i < n; i++) { const j = from[i]; to[count[(word[j] >>> shift) & 2047]++] = j; }
+      const t = from; from = to; to = t;
+    };
+    return {
+      keys,
+      sort(n) {
+        for (let i = 0; i < n; i++) {
+          // Inverted so that the largest key comes first; -0 and +0 are one key.
+          const z = keys[i] === 0;
+          lo[i] = z ? 0xffffffff : ~bits[i * 2];
+          hi[i] = z ? 0xffffffff : ~bits[i * 2 + 1];
+          from[i] = i;
+        }
+        pass(lo, 0, n); pass(lo, 11, n); pass(lo, 22, n);
+        pass(hi, 0, n); pass(hi, 11, n); pass(hi, 22, n);
+        return from;
+      },
+    };
+  }
+
   function cloudPool(THREE, group, max) {
     const { geo, arr, send } = quadGeo(THREE, { iPos: 3, iCol: 4, iA: 4, iB: 4, iC: 4, iD: 4 }, max);
     const U = {
@@ -402,19 +470,22 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor }), 2);
     const list = [];
     const order = [];
+    const depth = depthSort(max);
     return {
       U,
       list,
       flames: [],
       spawn(p) {
-        if (list.length >= max) return;
+        if (list.length >= max) return p;
         p.age = -(p.wait || 0);
         p.rot = Math.random() * TAU;
         p.spin = rnd(p.spin != null ? p.spin : 0.5);
         p.tex = Math.floor(Math.random() * 4);
         p.key = 0;
         if (U.wisps.value && (p.o || p.wisp)) p.seed = Math.abs(p.rot * 13.37 + p.x * 0.618 + p.z * 0.382) % 1;
-        list.push(p);
+        const q = new Puff(p);
+        list.push(q);
+        return q;
       },
       update(dt, cam) {
         let n = 0;
@@ -424,17 +495,17 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
           if (p.age >= p.life) continue;
           list[n++] = p;
           if (p.age < 0) continue;
-          const drag = Math.exp(-(p.drag || 0) * dt);
+          const drag = Math.exp(-p.drag * dt);
           p.vx *= drag;
-          p.vy = p.vy * drag - (p.grav || 0) * dt + (p.rise || 0) * dt;
+          p.vy = p.vy * drag - p.grav * dt + p.rise * dt;
           p.vz *= drag;
           // Smoke takes a moment to be caught by the wind; wind is stronger higher up.
           const up = clamp01((p.y - p.g) / 12);
-          const blow = (p.grav ? 0.12 : p.blow != null ? p.blow : 0.45) * (0.25 + 0.75 * Math.min(1, p.age / 1.2)) * (0.6 + up * 0.7);
+          const blow = p.blow * (0.25 + 0.75 * Math.min(1, p.age / 1.2)) * (0.6 + up * 0.7);
           p.x += (p.vx + windV.x * blow) * dt;
           p.y += p.vy * dt;
           p.z += (p.vz + windV.z * blow) * dt;
-          if (p.seed != null && p.drift) {
+          if (p.wispy && p.drift) {
             // Cooled smoke wanders apart on slow eddies.
             const e = p.drift * Math.min(1, p.age / 1.5), ph = p.seed * 40 + p.age * 0.7;
             p.x += Math.sin(ph) * e * dt;
@@ -451,15 +522,18 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
           p.key = (p.x - cam.x) ** 2 + (p.y - cam.y) ** 2 + (p.z - cam.z) ** 2;
         }
         list.length = n;
-        order.length = 0;
-        for (let i = 0; i < n; i++) if (list[i].age >= 0) order.push(list[i]);
-        for (let i = 0; i < this.flames.length && order.length < max; i++) order.push(this.flames[i]);
-        order.sort((a, b) => b.key - a.key);
+        const keys = depth.keys;
+        let shown = 0;
+        for (let i = 0; i < n; i++) if (list[i].age >= 0) (order[shown] = list[i]), (keys[shown++] = list[i].key);
+        const puffs = shown, flames = this.flames;
+        for (let i = 0; i < flames.length && shown < max; i++) (order[shown] = flames[i]), (keys[shown++] = flames[i].key);
+        const rank = depth.sort(shown);
         const { iPos, iCol, iA, iB, iC, iD } = arr;
         let m = 0;
-        for (let i = 0; i < order.length; i++) {
-          const p = order[i];
-          if (p.flame) {
+        for (let i = 0; i < shown; i++) {
+          const r = rank[i];
+          if (r >= puffs) {
+            const p = order[r];
             const j = m * 4;
             iPos[m * 3] = p.x; iPos[m * 3 + 1] = p.y; iPos[m * 3 + 2] = p.z;
             iA[j] = p.w; iA[j + 1] = p.f; iA[j + 2] = p.kind; iA[j + 3] = p.h;
@@ -470,15 +544,16 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
             m++;
             continue;
           }
+          const p = order[r];
           const t = p.age / p.life;
-          const c0 = p.c0, c1 = p.c1 || c0;
+          const c0 = p.c0, c1 = p.c1;
           iPos[m * 3] = p.x;
           iPos[m * 3 + 1] = p.y;
           iPos[m * 3 + 2] = p.z;
           iCol[m * 4] = c0[0] + (c1[0] - c0[0]) * t;
           iCol[m * 4 + 1] = c0[1] + (c1[1] - c0[1]) * t;
           iCol[m * 4 + 2] = c0[2] + (c1[2] - c0[2]) * t;
-          const fin = Math.min(1, p.age / (p.fin || Math.min(0.4, p.life * 0.12)));
+          const fin = Math.min(1, p.age / p.fin);
           iCol[m * 4 + 3] = p.a * fin * (1 - t * t * 0.6) * Math.min(1, (1 - t) * 2.5) * (K.on ? (K.thin) : 1);
           const grow = p.grow ? 0.55 * (1 - Math.exp(-p.age * p.grow)) + 0.45 * Math.pow(t, 0.7) : Math.pow(t, 0.6);
           iA[m * 4] = (p.s0 + (p.s1 - p.s0) * grow) * 1.15 * (K.air ? 1 + Math.min(0.6, Math.max(0, Math.sqrt(p.key) - 40) / 300) : K.smoke);
@@ -498,28 +573,29 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
             iB[m * 4 + 1] = p.heat ? p.heat * Math.max(0, 1 - p.age / p.burn) ** 1.5 : 0;
             iC[m * 4 + 3] = 0;
           }
-          if (p.seed != null) {
+          if (p.wispy) {
             // Hold the fireball whole while it burns, then let it fray.
             const hot = p.heat ? Math.max(0, 1 - p.age / p.burn) : 0;
             const k = p.heat ? clamp01((0.62 - hot) / 0.45) : 1;
             iD[m * 4] = k * k * (3 - 2 * k);
             iD[m * 4 + 1] = (p.seed * 640 + p.age * 7) % 64;
-            iD[m * 4 + 2] = p.wide || 0.85 + ((p.seed * 31.7) % 1) * 0.4;
+            iD[m * 4 + 2] = p.wide;
             iD[m * 4 + 3] = p.seed;
-            iCol[m * 4 + 3] *= 1 + (p.gain || 0.25) * iD[m * 4];
+            iCol[m * 4 + 3] *= 1 + p.gain * iD[m * 4];
           } else iD[m * 4] = 0;
           if (p.spray) {
             iA[m * 4 + 1] = p.spray;
             iC[m * 4] = p.vx; iC[m * 4 + 1] = p.vy; iC[m * 4 + 2] = p.vz; iC[m * 4 + 3] = -1 - p.rot / TAU;
           }
-          iB[m * 4 + 2] = p.solid ? 0.3 : 1;
-          iB[m * 4 + 3] = p.tall || 1;
+          iB[m * 4 + 2] = p.back;
+          iB[m * 4 + 3] = p.tall;
           m++;
         }
         send(m);
       },
       clear() {
         list.length = 0;
+        order.length = 0;
         send(0);
       },
     };
@@ -945,8 +1021,7 @@ const DUST = [0.75, 0.52, 0.32];
         if (o.a == null) o.a = 0.6;
         if (!o.c0) o.c0 = DUST;
         if (o.g == null && P === smoke) o.g = groundAt(x, z, y - o.s1);
-        P.spawn(o);
-        return o;
+        return P.spawn(o) || o;
       };
       const cloud = (x, y, z, o) => puff(smoke, x, y, z, o);
       const spark = (x, y, z, o) => puff(glow, x, y, z, Object.assign({ c0: FIRE, c1: EMBER, a: 1 }, o));
