@@ -117,18 +117,20 @@
       sh.vertexShader = sh.vertexShader
         .replace(
           '#include <common>',
-          '#include <common>\nattribute vec4 layers; varying vec4 vLayers; varying vec3 vWPos; varying vec3 vWNrm;'
+          '#include <common>\nattribute vec4 layers; varying vec4 vLayers; varying vec3 vWPos; varying vec3 vWNrm; attribute vec3 apron; varying vec4 vApron;'
         )
         .replace(
           '#include <begin_vertex>',
-          '#include <begin_vertex>\nvLayers = layers; vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz; vWNrm = normalize(mat3(modelMatrix) * objectNormal);'
+          '#include <begin_vertex>\nvLayers = layers; vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz; vWNrm = normalize(mat3(modelMatrix) * objectNormal);\n'
+          // Detail is chosen by how far off it looks: through the sight, distant ground is nearer.
+          + 'float lens = projectionMatrix[1][1] * 0.7002; vApron = vec4(apron, 1.0 / mix(1.0, lens, smoothstep(1.25, 1.9, lens)));'
         );
       sh.fragmentShader = sh.fragmentShader
         .replace(
           '#include <common>',
           `#include <common>
           uniform sampler2D tSand, nSand, tGrain, nGrain, tGround, nGround, tRock, nRock, tBed, nBed, tCliff, nCliff;
-          varying vec4 vLayers; varying vec3 vWPos; varying vec3 vWNrm;
+          varying vec4 vLayers; varying vec3 vWPos; varying vec3 vWNrm; varying vec4 vApron;
           float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
           float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
             return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }
@@ -154,7 +156,9 @@
         )
         .replace(
           '#include <map_fragment>',
-          `vec2 wp = vWPos.xz;
+          `// On the apron below a cliff the ground's pattern is laid along the slope instead of straight down.
+           vec2 wp = vWPos.xz + vApron.yz;
+           float apronK = vApron.x;
            float macro = vn(wp * 0.02) * 0.6 + vn(wp * 0.09) * 0.4;
            float micro = vn(wp * 0.7);
            // Wind ripples about half a meter apart, with fine grain on top.
@@ -164,13 +168,19 @@
            vec3 sand = mix(texture2D(tSand, uvS).rgb, texture2D(tSand, uvS2).rgb, mixS);
            sand = max(vec3(0.0), vec3(0.5, 0.41, 0.27) + (sand - vec3(0.5, 0.41, 0.27)) * 1.25);
            vec2 uvF = wp / 2.2;
-           float near = 1.0 - smoothstep(6.0, 30.0, length(vViewPosition));
+           float near = 1.0 - smoothstep(6.0, 30.0, length(vViewPosition) * vApron.w);
            float grain = dot(texture2D(tGrain, uvF).rgb, vec3(0.333)) / 0.213;
+           // Loose sand sliding off a cliff holds only faint ripples and a few soft runnels.
+           float runnel = 0.0;
+           if (apronK > 0.0) {
+             runnel = (vn(vWPos.xz * 0.45 + 71.0) * 0.6 + vn(vWPos.xz * 1.3 + 13.0) * 0.4 - 0.5) * apronK;
+             sand = mix(sand, vec3(0.51, 0.409, 0.271), 0.6 * apronK) * (1.0 + runnel * 0.22);
+           }
            sand *= mix(1.0, clamp(grain, 0.6, 1.4), 0.5 * near);
            float sl = dot(sand, vec3(0.333));
            vec3 sandCol = sand * mix(vec3(0.95, 0.78, 0.62), vec3(1.12, 0.95, 0.78), macro);
            vec3 nS = mix(tn(nSand, uvS), tn(nSand, uvS2), mixS);
-           nS.xy *= 0.5;
+           nS.xy *= 0.5 * (1.0 - 0.7 * apronK);
            nS.xy += tn(nGrain, uvF).xy * 0.8 * near;
 
            // Stony ground: gravel of mixed sizes, bare bedrock, packed soil and drifted sand.
@@ -229,7 +239,8 @@
            if (wC > 0.0) {
              vec3 cn = normalize(vWNrm);
              vec3 bw = pow(abs(cn) * vec3(1.5, 1.0, 1.5), vec3(6.0)); bw /= (bw.x + bw.y + bw.z);
-             float cDist = length(vViewPosition);
+             vec2 wp = vWPos.xz;
+             float cDist = length(vViewPosition) * vApron.w;
              float cNear = 1.0 - smoothstep(40.0, 140.0, cDist);
              float cMid = 1.0 - smoothstep(150.0, 420.0, cDist);
              // Gullies run down the fall line.
@@ -356,7 +367,7 @@
            if (gSun.w > 0.0) {
              // Seen from afar, the cliffs around the field become the nearest ridge of the range.
              float gD2 = length(vGRay);
-             float gK = smoothstep(380.0, 700.0, gD2) * smoothstep(0.5, 5.0, vWPos.y) * gSun.w * (1.0 - smoothstep(0.0022, 0.0045, fogDensity));
+             float gK = smoothstep(380.0, 700.0, gD2 * sqrt(vApron.w)) * smoothstep(0.5, 5.0, vWPos.y) * gSun.w * (1.0 - smoothstep(0.0022, 0.0045, fogDensity));
              if (gK > 0.001) {
                vec3 gDir2 = vGRay / gD2;
                vec3 gA = gAir(fogColor, gDir2);
@@ -574,7 +585,7 @@
       });
       sh.vertexShader = sh.vertexShader
         .replace('#include <common>', `#include <common>
-          attribute float cav; attribute vec4 seat; attribute vec4 seat2; attribute vec3 groundN; attribute vec3 tintC; varying vec3 vTint;
+          attribute float cav; attribute vec4 seat; attribute vec4 seat2; attribute vec3 groundN; attribute vec3 tintC; varying vec3 vTint; varying float vLens;
           varying vec3 vRP; varying vec3 vRN; varying vec4 vSeat; varying vec4 vSeat2; varying vec3 vGroundN;`)
         .replace('#include <begin_vertex>', `#include <begin_vertex>
           #ifdef USE_INSTANCING
@@ -589,11 +600,12 @@
           vSeat = seat;
           vGroundN = groundN; vTint = tintC;
           #endif
-          vSeat2 = seat2;`);
+          vSeat2 = seat2;
+          float lens = projectionMatrix[1][1] * 0.7002; vLens = 1.0 / mix(1.0, lens, smoothstep(1.25, 1.9, lens));`);
       sh.fragmentShader = sh.fragmentShader
         .replace('#include <common>', `#include <common>
           uniform sampler2D tStone, nStone, aStone, tWall, nWall, tGrit;
-          varying vec3 vRP; varying vec3 vRN; varying vec4 vSeat; varying vec4 vSeat2; varying vec3 vGroundN; varying vec3 vTint;
+          varying vec3 vRP; varying vec3 vRN; varying vec4 vSeat; varying vec4 vSeat2; varying vec3 vGroundN; varying vec3 vTint; varying float vLens;
           float rh(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
           float rn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
             return mix(mix(rh(i),rh(i+vec2(1,0)),f.x), mix(rh(i+vec2(0,1)),rh(i+vec2(1,1)),f.x), f.y); }
@@ -614,7 +626,7 @@
           float rDist = length(vViewPosition);
           vec3 tq = vRP * sc * 3.1 + 0.31;
           vec2 m1 = texture2D(nStone, tq.zy).xy * 2.0 - 1.0, m2 = texture2D(nStone, tq.xz).xy * 2.0 - 1.0, m3 = texture2D(nStone, tq.xy).xy * 2.0 - 1.0;
-          float fine = 1.0 - smoothstep(15.0, 60.0, rDist);
+          float fine = 1.0 - smoothstep(15.0, 60.0, rDist * vLens);
           pert += (vec3(0.0, m1.y, m1.x) * bw.x + vec3(m2.x, 0.0, m2.y) * bw.y + vec3(m3.x, m3.y, 0.0) * bw.z) * 0.7 * fine;
           // Bedding shows on the flanks of the larger blocks.
           vec3 tw = vRP * sc * 0.55 + vSeat2.z * 3.0;
@@ -657,6 +669,50 @@
     return mat;
   }
 
+  /**
+   * The sloping apron at the foot of each cliff. Per vertex: how much of it lies on that slope,
+   * and an offset that unfolds the ground pattern up the slope so it is not stretched there.
+   */
+  function apronOf(rise, nx, ny, cell) {
+    const out = new Float32Array(nx * ny * 3);
+    const at = (i, j) => rise[Math.max(0, Math.min(ny - 1, j)) * nx + Math.max(0, Math.min(nx - 1, i))];
+    const lean = new Float32Array(nx * ny);
+    for (let j = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++) {
+        const r = rise[j * nx + i];
+        // The steepest side of this vertex, so the foot of a tilted quad is covered too.
+        const gx = Math.max(Math.abs(at(i + 1, j) - r), Math.abs(at(i - 1, j) - r)) / cell;
+        const gz = Math.max(Math.abs(at(i, j + 1) - r), Math.abs(at(i, j - 1) - r)) / cell;
+        lean[j * nx + i] = smooth(0.2, 0.6, Math.hypot(gx, gz));
+      }
+    }
+    for (let j = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++) {
+        const k = j * nx + i;
+        let m = lean[k];
+        if (m < 1) {
+          let n = 0;
+          if (i > 0) n = Math.max(n, lean[k - 1]);
+          if (i < nx - 1) n = Math.max(n, lean[k + 1]);
+          if (j > 0) n = Math.max(n, lean[k - nx]);
+          if (j < ny - 1) n = Math.max(n, lean[k + nx]);
+          m = Math.max(m, n * 0.3);
+        }
+        out[k * 3] = m;
+        if (rise[k] <= 0) continue;
+        // Uphill, taken over a few cells so the unfolding stays smooth.
+        const ux = at(i + 2, j) - at(i - 2, j) + at(i + 1, j) - at(i - 1, j);
+        const uz = at(i, j + 2) - at(i, j - 2) + at(i, j + 1) - at(i, j - 1);
+        const l = Math.hypot(ux, uz);
+        if (l < 1e-3) continue;
+        const o = (Math.min(rise[k], 12) * 0.5) / l;
+        out[k * 3 + 1] = ux * o;
+        out[k * 3 + 2] = uz * o;
+      }
+    }
+    return out;
+  }
+
   D.FPTerrain = {
     noise,
     fbm,
@@ -674,6 +730,7 @@
       const ny = h * SUB + 1;
       const heights = new Float32Array(nx * ny);
       const layers = new Float32Array(nx * ny * 4);
+      const rise = new Float32Array(nx * ny);
 
       for (let j = 0; j < ny; j++) {
         for (let i = 0; i < nx; i++) {
@@ -692,8 +749,9 @@
           y += (swell - 0.5) * BUMP;
           const cw = smooth(0.3, 0.85, c);
           const strata = Math.floor(cw * 6) / 6;
-          y += (cw * 0.7 + strata * 0.3) * (16 + fbm(mx * 0.3, my * 0.3) * 16);
           const k = j * nx + i;
+          rise[k] = (cw * 0.7 + strata * 0.3) * (16 + fbm(mx * 0.3, my * 0.3) * 16);
+          y += rise[k];
           heights[k] = y;
           layers[k * 4] = r;
           layers[k * 4 + 1] = smooth(0.05, 0.4, cw);
@@ -708,6 +766,7 @@
       for (let k = 0; k < pos.count; k++) pos.setY(k, heights[k]);
       geo.computeVertexNormals();
       geo.setAttribute('layers', new THREE.BufferAttribute(layers, 4));
+      geo.setAttribute('apron', new THREE.BufferAttribute(apronOf(rise, nx, ny, F.TILE / SUB), 3));
       const mat = terrainMaterial(THREE);
       const mesh = new THREE.Mesh(geo, mat);
       mesh.receiveShadow = true;
@@ -784,6 +843,7 @@
       }
       outer.computeVertexNormals();
       outer.setAttribute('layers', new THREE.BufferAttribute(ol, 4));
+      outer.setAttribute('apron', new THREE.BufferAttribute(new Float32Array(op.count * 3), 3));
       const backdrop = new THREE.Mesh(outer, mat);
       backdrop.name = 'backdrop';
 
