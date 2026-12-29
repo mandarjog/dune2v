@@ -446,7 +446,7 @@
   function building(w, d, ground, floor, parts, eaves) {
     const aim = ground + 2 * MAN, top = Math.min(aim + 1.2, eaves || Infinity);
     return {
-      parts, size: BUILDING, least: 0.86, tol: 0.1, slopeV: 0.8, pad: 0.35, deep: Math.min(w, d) / 4, deepest: 3, lift: 0.02, edge: 0.75,
+      parts, size: BUILDING, least: 0.86, tol: 0.1, slope: 0.3, slopeV: 0.8, pad: 0.35, deep: Math.min(w, d) / 4, deepest: 3, lift: 0.02, edge: 0.75,
       cells: Math.min(420, Math.round(Math.max(w, d) / 0.08)), step: 0.16, settle: true, sizes: [1, 0.82],
       sides: ['back', 'front', 'left', 'right'].map((side) => ({
         side, band: [floor, top + 0.3], v0: floor + 0.9, v1: top, aim, above: 2.5, reach: 1.5, aimU: 0, reachU: 10,

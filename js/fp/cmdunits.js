@@ -11,7 +11,7 @@
   const batches = [];
   const kinds = new Map();
   let holderGeo = null;
-  let crowd = null, drawn = null, numbers = null, fixed = null;
+  let crowd = null, drawn = null, numbers = null;
 
   const sideColor = (owner) => new THREE.Color(D.Seats && D.Seats.color ? D.Seats.color(owner) : '#4a90d9');
 
@@ -408,7 +408,6 @@
       tilt = new THREE.Matrix4().makeRotationX(-0.5);
       drawn = decals();
       numbers = D.FPNumbers.batch(group);
-      fixed = D.FPNumbers.batch(group);
     },
     group: () => group,
     /** Run fn with units drawn in the command view's style even during a flight. */
@@ -476,13 +475,6 @@
     /** Painted numbers show only on a low flight; from the command camera they are too far off. */
     near(o) {
       return !!air && air.distanceTo(o.position) < D.FPNumbers.FAR + 25;
-    },
-    /** Numbers on buildings are gathered apart from those on units. */
-    markEnd() {
-      fixed.end();
-    },
-    mark(v) {
-      for (const s of v.marks) fixed.add(v.obj.matrixWorld, s, v.id, air);
     },
 
     animate(v, dt, mps, aiming) {

@@ -1,16 +1,21 @@
 /* global Dune2 */
 /**
  * Direct vehicle control for the first-person view.
- * Pure simulation: the piloted unit keeps its normal speed, weapon and damage.
+ * Pure simulation. Damage and cruising speed stay the vehicle's own; D.config.pilot
+ * sets what the commander gets on top of them.
  */
 (function (global) {
   'use strict';
   const D = (global.Dune2 = global.Dune2 || {});
 
-  D.config.pilot = Object.assign({ magazine: 8, regenSec: 8, cooldownScale: 0.4, shotInterval: 0.35, regenDelay: 1.2, hpScale: 3 }, D.config.pilot || {});
+  D.config.pilot = Object.assign({ magazine: 8, regenSec: 8, cooldownScale: 0.4, shotInterval: 0.35, regenDelay: 1.2, hpScale: 3, rangeScale: 2, sightMargin: 3, farPrecision: 0.2, boostScale: 1.6, boostSec: 6, boostRecover: 8 }, D.config.pilot || {});
 
-  const SQUAD_RADIUS = 6;
-  const ESCORT_LEASH = 12;
+  const SQUAD_RADIUS = 10;
+  const ESCORT_LEASH = 24; // escorts and units the commander sent off still answer this far out
+  const SWITCH_RADIUS = 20; // how far off another vehicle can be taken over
+  const STEER_IN = 0.12; // seconds to reach full steering lock
+  const STEER_OUT = 0.08;
+  const CORNER = 0.3; // tiles a hull eases sideways to clear a corner it clips
   const BODY_RADIUS = 0.28;
 
   /** Turn rate (rad/s) and acceleration (tiles/s²) per vehicle class. */
@@ -102,9 +107,108 @@
     return t;
   }
 
+  function angleDiff(from, to) {
+    let d = (to - from) % (Math.PI * 2);
+    if (d > Math.PI) d -= Math.PI * 2;
+    if (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  }
+
+  const reach = new WeakMap(); // weapon def -> the same weapon in the commander's hands
+
+  /** A walkable point at or near (x, y), or null. */
+  function openGround(map, x, y) {
+    x = Math.max(0.5, Math.min(map.width - 0.5, x));
+    y = Math.max(0.5, Math.min(map.height - 0.5, y));
+    if (walkable(map, x, y)) return { x, y };
+    for (let r = 1; r <= 6; r++) {
+      for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * Math.PI * 2, px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
+        if (px > 0 && py > 0 && px < map.width && py < map.height && walkable(map, px, py)) return { x: px, y: py };
+      }
+    }
+    return null;
+  }
+
+  /** Friends clear the commander's lane, and walk around the commander when their way leads through. */
+  function makeWay(game, u, near) {
+    const dt = D.config.DT_SEC, sp = u.pilot.speed, moving = Math.abs(sp) > 0.05;
+    const fx = Math.cos(u.facing) * (sp < 0 ? -1 : 1), fy = Math.sin(u.facing) * (sp < 0 ? -1 : 1);
+    const W = game.wrecks;
+    const shift = (o, dx, dy) => {
+      const x = o.x + dx, y = o.y + dy;
+      if (!walkable(game.map, x, y) || (W && !W.free(o, x, y))) return false;
+      o.x = x;
+      o.y = y;
+      return true;
+    };
+    for (const o of near) {
+      if (o === u || o.owner !== u.owner || o.pilot || D.Combat.isImmobile(o)) continue;
+      const gap = body(u).r + body(o).r, rx = o.x - u.x, ry = o.y - u.y, d = Math.hypot(rx, ry);
+      if (d > gap + 1.2 || d < 1e-4) continue;
+      const pace = Math.max(0.6, D.Orders.speedOf(game, o)) * dt;
+      if (moving) {
+        const ahead = rx * fx + ry * fy, lat = ry * fx - rx * fy;
+        if (ahead > 0 && ahead < gap + 0.5 + Math.abs(sp) * 0.6 && Math.abs(lat) < gap + 0.1) {
+          const s = lat < 0 ? -1 : 1, go = Math.min(gap + 0.1 - Math.abs(lat), pace * 1.3);
+          if (shift(o, -fy * s * go, fx * s * go) || shift(o, fy * s * go, -fx * s * go)) continue;
+        }
+      }
+      // Heading into the commander's hull: swing round it.
+      if (!o.path || !o.path.length || d > gap + 0.35) continue;
+      // Waypoints under the hull can never be reached.
+      while (o.path.length > 1 && Math.hypot(o.path[0].x - u.x, o.path[0].y - u.y) < gap + 0.15) o.path.shift();
+      const wp = o.path[0], end = o.path[o.path.length - 1];
+      let gx = wp.x - o.x, gy = wp.y - o.y;
+      const gl = Math.hypot(gx, gy);
+      if (gl < 1e-3 || Math.hypot(end.x - u.x, end.y - u.y) < gap) continue;
+      gx /= gl; gy /= gl;
+      if (-(rx * gx + ry * gy) / d < 0.5) continue;
+      const s = rx * gy - ry * gx < 0 ? -1 : 1; // keep to the side already taken
+      const tx = (-ry / d) * s, ty = (rx / d) * s;
+      if (!shift(o, tx * pace, ty * pace)) shift(o, -tx * pace, -ty * pace);
+    }
+  }
+
+  function escort(o, leader) {
+    o.order = { type: 'follow', targetId: leader.id, escort: true };
+    o.orders = [o.order];
+    o.path = [];
+    o.stuck = false;
+    o.stuckReason = null;
+  }
+
   D.Pilot = {
     SQUAD_RADIUS,
+    SWITCH_RADIUS,
     BODY_RADIUS,
+
+    /** The weapon as the commander fires it: same damage, longer reach. */
+    weaponOf(u) {
+      const def = u && D.config.units[u.type];
+      const w = def && def.weapon;
+      if (!w) return null;
+      let r = reach.get(w);
+      if (!r || r.range !== w.range * D.config.pilot.rangeScale) reach.set(w, (r = Object.assign({}, w, { range: w.range * D.config.pilot.rangeScale })));
+      return r;
+    },
+
+    /** Chance that a shot aimed at a weak spot `dist` tiles off finds it. */
+    precision(u, dist) {
+      const w = D.Pilot.weaponOf(u);
+      if (!w) return 0;
+      const sure = D.config.units[u.type].weapon.range;
+      if (dist <= sure || w.range <= sure) return 1;
+      const k = Math.min(1, (dist - sure) / (w.range - sure));
+      return 1 + (D.config.pilot.farPrecision - 1) * k;
+    },
+
+    /** How far the driver sees from the vehicle, in tiles. */
+    sightOf(u) {
+      const def = D.config.units[u.type] || {};
+      const w = D.Pilot.weaponOf(u);
+      return Math.max((def.sight || 3) + D.config.pilot.sightMargin, w ? w.range + D.config.pilot.sightMargin : 8);
+    },
 
     available(game) {
       return !!(
@@ -138,10 +242,16 @@
       u.pilot = {
         throttle: 0,
         steer: 0,
+        turn: 0, // eased steering, -1..1
+        align: false, // bringing the hull round to the aim
+        boost: false,
+        charge: 1, // overdrive left, 0..1
+        spent: false,
         speed: 0,
         aim: u.facing,
         blocked: false,
         escort: [],
+        sent: [],
         hpScale: D.config.pilot.hpScale,
       };
       // Scale current and max HP together so the health fraction is unchanged.
@@ -186,9 +296,43 @@
       u.path = [];
     },
 
-    /** throttle: +1 forward, -1 reverse. steer: +1 right, -1 left. */
-    setInput(u, throttle, steer, aim) {
+    /** Move the commander into another vehicle, taking the squad along. */
+    transfer(game, from, to) {
+      if (!from || !from.pilot || from === to || !D.Pilot.canPilot(game, to)) return false;
+      const escorts = from.pilot.escort.filter((id) => id !== to.id);
+      const sent = (from.pilot.sent || []).filter((id) => id !== to.id);
+      const charge = from.pilot.charge;
+      if (!D.Pilot.enter(game, to)) return false;
+      to.pilot.escort = escorts;
+      to.pilot.sent = sent;
+      to.pilot.charge = charge;
+      for (const id of escorts) {
+        const o = D.Entities.getById(game, id);
+        if (o && o.order && o.order.type === 'follow' && o.order.targetId === from.id) escort(o, to);
+      }
+      return true;
+    },
+
+    /** The nearest other vehicle the commander could take over from (x, y), armed ones first. */
+    nearestVehicle(game, x, y, radius) {
+      let best = null, bd = Infinity;
+      for (const o of game.units) {
+        if (o.pilot || !D.Pilot.canPilot(game, o) || D.Combat.isImmobile(o)) continue;
+        const d = Math.hypot(o.x - x, o.y - y);
+        if (d > (radius || SWITCH_RADIUS)) continue;
+        const score = d + (isArmed(o) ? 0 : 1000);
+        if (score < bd) (bd = score), (best = o);
+      }
+      return best;
+    },
+
+    /** throttle: +1 forward, -1 reverse. steer: +1 right, -1 left. opts: { boost, align }. */
+    setInput(u, throttle, steer, aim, opts) {
       if (!u || !u.pilot) return;
+      if (opts) {
+        u.pilot.boost = !!opts.boost;
+        u.pilot.align = !!opts.align;
+      }
       u.pilot.throttle = Math.max(-1, Math.min(1, throttle || 0));
       u.pilot.steer = Math.max(-1, Math.min(1, steer || 0));
       if (aim != null && isFinite(aim)) u.pilot.aim = wrapAngle(aim);
@@ -200,8 +344,15 @@
       const def = D.config.units[u.type];
       const h = handling(u.type);
       const immobile = D.Combat.isImmobile(u);
-      if (immobile) p.throttle = p.steer = 0;
-      const top = def ? D.Orders.speedOf(game, u) : 1;
+      if (immobile) (p.throttle = p.steer = 0), (p.align = false);
+      const C = D.config.pilot;
+      // Overdrive runs on a charge. Run dry, it has to recover some before it answers again.
+      if (p.charge == null) p.charge = 1;
+      if (p.spent && p.charge >= 0.3) p.spent = false;
+      p.boosting = !!p.boost && !p.spent && p.throttle > 0;
+      p.charge = p.boosting ? Math.max(0, p.charge - dt / C.boostSec) : Math.min(1, p.charge + dt / C.boostRecover);
+      if (p.boosting && p.charge <= 0) p.spent = true;
+      const top = (def ? D.Orders.speedOf(game, u) : 1) * (p.boosting ? C.boostScale : 1);
       const target = p.throttle >= 0 ? p.throttle * top : p.throttle * top * 0.5;
       const braking = p.throttle === 0 || (p.speed !== 0 && Math.sign(target) !== Math.sign(p.speed));
       const rate = h.accel * (braking ? 1.8 : 1) * dt;
@@ -209,32 +360,66 @@
       else if (p.speed > target) p.speed = Math.max(target, p.speed - rate);
 
       // Map y grows downward, so a larger facing turns clockwise (to the right).
-      if (p.steer) {
-        const dir = p.speed < -0.05 ? -1 : 1;
-        u.facing = wrapAngle(u.facing + p.steer * dir * h.turn * dt);
+      // Steering eases in and out, so a tap makes a small correction.
+      const dir = p.speed < -0.05 ? -1 : 1;
+      let want = p.steer * dir, cap = Infinity;
+      if (!p.steer && p.align) {
+        const off = angleDiff(u.facing, p.aim);
+        cap = Math.abs(off);
+        want = Math.max(-1, Math.min(1, off * 3));
+      }
+      const cur = p.turn || 0;
+      const easing = Math.abs(want) > Math.abs(cur) && want * cur >= 0;
+      const slew = dt / (easing ? STEER_IN : STEER_OUT);
+      p.turn = immobile ? 0 : cur + Math.max(-slew, Math.min(slew, want - cur));
+      if (p.turn) {
+        let step = p.turn * h.turn * dt;
+        if (cap < Infinity && step * want > 0 && Math.abs(step) > cap) step = Math.sign(step) * cap;
+        u.facing = wrapAngle(u.facing + step);
       }
 
       p.blocked = false;
       if (p.speed !== 0) {
-        const nx = u.x + Math.cos(u.facing) * p.speed * dt;
-        const ny = u.y + Math.sin(u.facing) * p.speed * dt;
+        const len = Math.abs(p.speed) * dt;
+        const hx = Math.cos(u.facing) * Math.sign(p.speed), hy = Math.sin(u.facing) * Math.sign(p.speed);
+        const nx = u.x + hx * len;
+        const ny = u.y + hy * len;
         const map = game.map;
+        const open = (x, y) => canStand(map, u, x, y) && !(game.wrecks && !game.wrecks.free(u, x, y));
         if (game.wrecks && canStand(map, u, nx, ny) && game.wrecks.stop(u, nx, ny)) {
           // Held against a wreck.
         } else if (canStand(map, u, nx, ny)) {
           u.x = nx;
           u.y = ny;
-        } else if (canStand(map, u, nx, u.y) && Math.abs(nx - u.x) > 1e-5 && !(game.wrecks && !game.wrecks.free(u, nx, u.y))) {
-          u.x = nx;
-          p.speed *= 0.9;
-          p.blocked = true;
-        } else if (canStand(map, u, u.x, ny) && Math.abs(ny - u.y) > 1e-5 && !(game.wrecks && !game.wrecks.free(u, u.x, ny))) {
-          u.y = ny;
-          p.speed *= 0.9;
-          p.blocked = true;
         } else {
-          p.speed = 0;
           p.blocked = true;
+          // Glance along a wall, keeping most of the pace the angle allows.
+          const alongX = Math.abs(hx) > 0.2 && open(nx, u.y);
+          const alongY = Math.abs(hy) > 0.2 && open(u.x, ny);
+          if (alongX || alongY) {
+            const onX = alongX && (!alongY || Math.abs(hx) >= Math.abs(hy));
+            const share = Math.abs(onX ? hx : hy);
+            const go = Math.sign(onX ? hx : hy) * len * Math.min(1, share * 1.15);
+            if (onX) u.x = open(u.x + go, u.y) ? u.x + go : nx;
+            else u.y = open(u.x, u.y + go) ? u.y + go : ny;
+            // Scrub off speed in proportion to how squarely the wall is met.
+            const keep = top * Math.max(0.35, share);
+            if (Math.abs(p.speed) > keep) p.speed *= Math.max(keep / Math.abs(p.speed), 1 - 3 * dt);
+          } else {
+            // Clipping a corner: ease sideways around it when a little room would clear it.
+            let side = 0;
+            for (let k = 0.05; k <= CORNER + 1e-9 && !side; k += 0.05) {
+              for (const s of [1, -1]) {
+                const ox = u.x - hy * k * s, oy = u.y + hx * k * s;
+                if (open(ox, oy) && open(ox + hx * 0.25, oy + hy * 0.25)) { side = s; break; }
+              }
+            }
+            const sx = u.x - hy * side * len * 0.8, sy = u.y + hx * side * len * 0.8;
+            if (side && open(sx, sy)) {
+              u.x = sx;
+              u.y = sy;
+            } else p.speed = 0;
+          }
         }
       }
     },
@@ -330,6 +515,7 @@
         if (dx * dx + dy * dy < R2) near.push(o);
       }
       const map = game.map;
+      makeWay(game, u, near);
       for (let iter = 0; iter < 3; iter++) {
         for (let i = 0; i < near.length; i++) {
           const a = near[i];
@@ -347,8 +533,11 @@
             const nx = d > 1e-5 ? dx / d : Math.cos(a.id + b.id);
             const ny = d > 1e-5 ? dy / d : Math.sin(a.id + b.id);
             const pen = min - d;
-            const ma = ba.m * (a.pilot ? 1.5 : 1);
-            const mb = bb.m * (b.pilot ? 1.5 : 1);
+            // Friends give way to their commander.
+            const friendly = a.owner === b.owner && !!(a.pilot || b.pilot);
+            const heft = friendly ? 4 : 1.5;
+            const ma = ba.m * (a.pilot ? heft : 1);
+            const mb = bb.m * (b.pilot ? heft : 1);
             const ka = mb / (ma + mb);
             const kb = ma / (ma + mb);
             const ax = a.x - nx * pen * ka;
@@ -376,8 +565,13 @@
               const head = (nx * fx + ny * fy) * sgn;
               if (head > 0.3 && Math.abs(pl.pilot.speed) > 0.05) {
                 const ratio = body(other).m / (body(other).m + body(pl).m);
-                pl.pilot.impact = Math.max(pl.pilot.impact || 0, Math.abs(pl.pilot.speed) * ratio * head);
-                pl.pilot.speed *= 1 - 0.35 * ratio * head;
+                if (friendly && !D.Combat.isImmobile(other)) {
+                  pl.pilot.impact = Math.max(pl.pilot.impact || 0, Math.abs(pl.pilot.speed) * ratio * head * 0.3);
+                  pl.pilot.speed *= 1 - 0.12 * ratio * head;
+                } else {
+                  pl.pilot.impact = Math.max(pl.pilot.impact || 0, Math.abs(pl.pilot.speed) * ratio * head);
+                  pl.pilot.speed *= 1 - 0.35 * ratio * head;
+                }
               }
             }
           }
@@ -410,16 +604,23 @@
      */
     fire(game, u, aim) {
       if (!u || !u.pilot || u.hp <= 0) return { ok: false, reason: 'pilot' };
-      const def = D.config.units[u.type];
-      const w = def && def.weapon;
+      const w = D.Pilot.weaponOf(u);
       if (!w || !u.weapon) return { ok: false, reason: 'unarmed' };
       const t = hostileTarget(game, u, aim && aim.targetId);
       let x = aim && aim.x != null ? aim.x : u.x + Math.cos(u.pilot.aim) * w.range;
       let y = aim && aim.y != null ? aim.y : u.y + Math.sin(u.pilot.aim) * w.range;
       if (t) {
         const c = center(t);
-        if (D.Combat.inWeaponRange(w, Math.hypot(c.x - u.x, c.y - u.y))) {
-          return D.Combat.fireManual(game, u, t, c.x, c.y, aim.part);
+        const dist = Math.hypot(c.x - u.x, c.y - u.y);
+        if (D.Combat.inWeaponRange(w, dist)) {
+          let part = aim.part;
+          const chance = D.Pilot.precision(u, dist);
+          // Past normal range the round may stray off the weak spot and strike plain armor.
+          const strayed = (part === 'track' || part === 'crew') && chance < 1 && Math.random() >= chance;
+          if (strayed) part = 'stray';
+          const r = D.Combat.fireManual(game, u, t, c.x, c.y, part);
+          if (strayed && r.ok) r.strayed = true;
+          return r;
         }
         x = c.x;
         y = c.y;
@@ -446,17 +647,17 @@
     /** Friendly armed units that hear the pilot's orders. */
     squad(game, u) {
       if (!u || !u.pilot) return [];
-      const escort = new Set(u.pilot.escort);
+      const mine = new Set(u.pilot.escort.concat(u.pilot.sent || []));
       const out = [];
       for (const o of game.units) {
         if (o === u || o.owner !== u.owner || o.hp <= 0 || o.pilot || !isArmed(o) || D.Combat.isImmobile(o)) continue;
         const d = Math.hypot(o.x - u.x, o.y - u.y);
-        if (d <= SQUAD_RADIUS || (escort.has(o.id) && d <= ESCORT_LEASH)) out.push(o);
+        if (d <= SQUAD_RADIUS || (mine.has(o.id) && d <= ESCORT_LEASH)) out.push(o);
       }
       return out;
     },
 
-    /** kind: 'fire' | 'follow' | 'hold'. Returns { count, kind }. */
+    /** kind: 'fire' | 'advance' | 'follow' | 'hold'. Returns { count, kind }. */
     command(game, u, kind, aim) {
       const squad = D.Pilot.squad(game, u);
       const ids = squad.map((o) => o.id);
@@ -465,28 +666,36 @@
         // Nearest units take the front slots.
         squad.sort((a, b) => Math.hypot(a.x - u.x, a.y - u.y) - Math.hypot(b.x - u.x, b.y - u.y));
         u.pilot.escort = squad.map((o) => o.id);
-        for (const o of squad) {
-          o.order = { type: 'follow', targetId: u.id, escort: true };
-          o.orders = [o.order];
-          o.path = [];
-          o.stuck = false;
-          o.stuckReason = null;
-        }
+        u.pilot.sent = [];
+        for (const o of squad) escort(o, u);
         return { count: ids.length, kind };
       }
       if (kind === 'hold') {
         u.pilot.escort = [];
+        u.pilot.sent = ids;
         D.Orders.stop(game, ids);
         return { count: ids.length, kind };
+      }
+      if (kind === 'advance') {
+        const t = hostileTarget(game, u, aim && aim.targetId);
+        if (t) return Object.assign(D.Pilot.command(game, u, 'fire', aim), { kind });
+        const at = aim && aim.x != null && aim.y != null ? openGround(game.map, aim.x, aim.y) : null;
+        if (!at) return { count: 0, kind, blocked: true };
+        u.pilot.escort = [];
+        u.pilot.sent = ids;
+        D.Orders.issue(game, ids, { type: 'attack-move', x: at.x, y: at.y });
+        return { count: ids.length, kind, x: at.x, y: at.y };
       }
       if (kind === 'fire') {
         const t = hostileTarget(game, u, aim && aim.targetId);
         if (t) {
+          u.pilot.sent = ids;
           D.Orders.issue(game, ids, { type: 'attack', targetId: t.id });
           return { count: ids.length, kind, targetId: t.id };
         }
         if (!aim || aim.x == null || aim.y == null) return { count: 0, kind };
         u.pilot.escort = [];
+        u.pilot.sent = ids;
         D.Orders.issue(game, ids, { type: 'attack-ground', x: aim.x, y: aim.y });
         // Group moves fan out into formation slots; keep every gun on the same point.
         for (const o of squad) {
@@ -498,6 +707,26 @@
         return { count: ids.length, kind };
       }
       return { count: 0, kind };
+    },
+
+    /**
+     * Direct a strike group from the air: the armed friends nearest the mark, up to `max`.
+     * Attacks aim.targetId when it is a visible hostile, otherwise advances on (aim.x, aim.y).
+     */
+    direct(game, owner, aim, max) {
+      if (!D.Pilot.available(game) || !aim) return { count: 0 };
+      const t = hostileTarget(game, { owner }, aim.targetId);
+      const at = t ? center(t) : aim.x != null && aim.y != null ? openGround(game.map, aim.x, aim.y) : null;
+      if (!at) return { count: 0, blocked: true };
+      const group = game.units
+        .filter((o) => o.owner === owner && o.hp > 0 && !o.pilot && isArmed(o) && o.type !== 'saboteur' && !D.Combat.isImmobile(o))
+        .map((o) => ({ o, d: Math.hypot(o.x - at.x, o.y - at.y) }))
+        .sort((a, b) => a.d - b.d)
+        .slice(0, max || 12);
+      if (!group.length) return { count: 0 };
+      const ids = group.map((g) => g.o.id);
+      D.Orders.issue(game, ids, t ? { type: 'attack', targetId: t.id } : { type: 'attack-move', x: at.x, y: at.y });
+      return { count: ids.length, ids, targetId: t ? t.id : null, x: at.x, y: at.y };
     },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

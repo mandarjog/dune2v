@@ -181,7 +181,7 @@
     const def = target.tileW == null && D.config.units[target.type];
     if (!part || !def || def.kind !== 'vehicle' || (part !== 'track' && part !== 'crew')) {
       applyDamage(game, target, weapon, owner);
-      return null;
+      return part === 'stray' && target.hp > 0 ? 'stray' : null;
     }
     const key = part === 'track' ? 'trackHits' : 'critHits';
     const n = (target[key] = (target[key] || 0) + 1);

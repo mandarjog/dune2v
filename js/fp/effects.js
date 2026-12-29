@@ -1600,6 +1600,38 @@ const DUST = [0.75, 0.52, 0.32];
           if (hit === 'armor') api.sparks(p.x, g + 1.6, p.z, 20, 12);
         },
 
+        /** A shell bursting against a building. `n` points out of the wall. */
+        wallHit(p, n, heavy, stone) {
+          const s = heavy ? 1.4 : 1, g = groundAt(p.x, p.z, p.y - 3);
+          const { x, y, z } = p;
+          const grit = stone ? [0.42, 0.37, 0.31] : [0.2, 0.18, 0.16];
+          spark(x, y, z, { life: 0.1, s0: 3 * s, s1: 4 * s, a: 0.35, st: 0 });
+          for (let i = 0, m = count(8 * s); i < m; i++) {
+            const ox = n.x * 0.7 + rnd(0.7), oy = n.y * 0.7 + rnd(0.7), oz = n.z * 0.7 + rnd(0.7), v = rr(4, 9) * s;
+            cloud(x + ox * 0.4, y + oy * 0.4, z + oz * 0.4, {
+              vx: ox * v, vy: oy * v + 1, vz: oz * v, drag: 4, rise: 1.5, life: rr(1.8, 3), s0: 1 * s, s1: rr(3, 4.2) * s, grow: 9, a: 0.9,
+              c0: CHAR, c1: grit, o: [ox, oy, oz], heat: 1.4, burn: rr(0.4, 0.7), fin: 0.015, spin: 1.5, drift: 1, g,
+            });
+          }
+          // Pulverized masonry rolling off the wall and sinking.
+          for (let i = 0, m = count(7 * s); i < m; i++) {
+            const ox = n.x + rnd(0.8), oy = n.y + rnd(0.6), oz = n.z + rnd(0.8), v = rr(2, 6) * s;
+            cloud(x, y, z, {
+              vx: ox * v, vy: oy * v, vz: oz * v, drag: 2, rise: -0.2, life: rr(3, 5.5), s0: 1.4 * s, s1: rr(4.5, 7) * s, grow: 3, a: 0.55,
+              c0: grit, c1: C.dust2, o: [ox, oy, oz], wait: 0.06 + i * 0.03, fin: 0.15, spin: 0.5, drift: 1, g: g - 0.8,
+            });
+          }
+          api.sparks(x, y, z, stone ? 8 : 20, 11);
+          if (distTo(x, z) < 140) {
+            for (let i = 0; i < (stone ? 16 : 8) * s; i++) {
+              const v = rr(2, 8), l = rr(0.7, 1.2) * (stone ? 1 : 0.3);
+              bit({ x, y, z, vx: (n.x + rnd(0.8)) * v, vy: (n.y + rr(-0.2, 1)) * v, vz: (n.z + rnd(0.8)) * v, s: rr(0.04, 0.13), life: 3, ground: g }, 0.28 * l, 0.25 * l, 0.21 * l);
+            }
+          }
+          flash(x + n.x * 2, y, z + n.z * 2, 110 * s, 0.25);
+          smog = Math.min(1, smog + 0.015 * s);
+        },
+
         /** Something destroyed in an explosion. */
         explode(p, s) {
           fireball(p.x, groundAt(p.x, p.z, p.y - 0.6), p.z, s);

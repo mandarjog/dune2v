@@ -654,7 +654,6 @@
       if (look) look.done();
       if (air) air.done();
       D.CmdUnits.end(0);
-      D.CmdUnits.markEnd();
     }
   }
 
@@ -877,7 +876,9 @@
       if (hurt > 0.5) {
         v.emit = 0.35;
         const a = (b.id * 2.4) % 6.28;
-        fx.burn(p.x + Math.cos(a) * b.tileW * 2, p.y + (v.info.height || 5) * 0.6, p.z + Math.sin(a) * b.tileH * 2, hurt > 0.7 ? 0.7 : 0.4);
+        const at = D.FPScars && D.FPScars.vent(v, new THREE.Vector3());
+        if (at) fx.burn(at.x, at.y, at.z, hurt > 0.7 ? 0.7 : 0.4);
+        else fx.burn(p.x + Math.cos(a) * b.tileW * 2, p.y + (v.info.height || 5) * 0.6, p.z + Math.sin(a) * b.tileH * 2, hurt > 0.7 ? 0.7 : 0.4);
       } else if (v.info.smoke && v.info.smoke.length && (!game.power[b.owner] || game.power[b.owner].ratio >= 0.5)) {
         v.emit = b.type === 'barracks' ? 1.2 : 0.45;
         const s = v.info.smoke[0];

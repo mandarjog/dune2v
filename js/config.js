@@ -43,6 +43,15 @@
       shotInterval: 0.35,
       regenDelay: 1.2,
       hpScale: 3,
+      // Reach of the commander's gun against the vehicle's normal range, and how far past it the driver sees.
+      rangeScale: 2,
+      sightMargin: 3,
+      // Chance that an aimed weak-spot hit lands at full reach. It is certain within normal range.
+      farPrecision: 0.2,
+      // Overdrive: top speed multiplier, seconds it lasts and seconds to recover.
+      boostScale: 1.6,
+      boostSec: 6,
+      boostRecover: 8,
     },
 
     /**

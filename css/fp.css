@@ -402,3 +402,105 @@
 #game-wrap.cmd-live > #game-canvas {
   position: relative;
 }
+
+/* Controls */
+.fp-voice { bottom: 108px; }
+@media (max-width: 1300px) {
+  .fp-voice { bottom: 222px; }
+  .fp-hud.quiet .fp-voice, .fp-hud.nohints .fp-voice { bottom: 140px; }
+}
+@media (max-width: 1100px) {
+  .fp-keys { white-space: normal; width: min(560px, 80%); }
+  .fp-voice { bottom: 260px; }
+}
+.fp-keys { transition: opacity 1s; }
+.fp-hud.quiet .fp-keys { opacity: 0; }
+.fp-hud.nohints .fp-keys,
+.fp-hud.nohints.flying .fp-flykeys { display: none; }
+
+.fp-status .fp-name { padding-right: 36px; min-height: 22px; line-height: 22px; }
+.fp-hull {
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  width: 24px;
+  height: 24px;
+  border: 1px solid rgba(120, 210, 255, 0.35);
+  border-radius: 50%;
+}
+.fp-hull i {
+  position: absolute;
+  left: 50%;
+  top: -4px;
+  margin-left: -3px;
+  border: 3px solid transparent;
+  border-bottom: 4px solid #8fdcff;
+  border-top: 0;
+}
+.fp-hull b {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 10px;
+  height: 14px;
+  margin: -7px 0 0 -5px;
+  background: #d8f3ff;
+  clip-path: polygon(50% 0, 100% 30%, 100% 100%, 0 100%, 0 30%);
+}
+.fp-boost { height: 2px; background: rgba(255, 255, 255, 0.1); }
+.fp-boost span { display: block; height: 100%; background: #ffc46a; }
+.fp-boost.spent span { background: #e0604a; }
+.fp-hud.flying .fp-hull,
+.fp-hud.flying .fp-boost { display: none; }
+.fp-hud.flying .fp-status .fp-name { padding-right: 0; }
+.fp-hud.flying .fp-cross.lock { opacity: 1; }
+
+.fp-scope {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 0.15s;
+  background: radial-gradient(circle closest-side at center, transparent 82%, rgba(0, 0, 0, 0.55) 100%);
+}
+.fp-scope::before,
+.fp-scope::after {
+  content: '';
+  position: absolute;
+  background: rgba(160, 230, 255, 0.35);
+}
+.fp-scope::before { left: 50%; top: calc(50% + 40px); width: 1px; height: 22vh; }
+.fp-scope::after { top: 50%; left: 15%; right: 15%; height: 1px; -webkit-mask-image: linear-gradient(90deg, #000 44%, transparent 44% 56%, #000 56%); mask-image: linear-gradient(90deg, #000 44%, transparent 44% 56%, #000 56%); }
+.fp-scope span { position: absolute; left: calc(50% + 28px); top: calc(50% - 34px); font-weight: 700; color: #8fdcff; }
+.fp-hud.zoomed .fp-scope { opacity: 1; }
+.fp-hud.flying.zoomed .fp-cross { opacity: 0.9; }
+
+.fp-opts-btn {
+  position: absolute;
+  top: 48px;
+  left: 10px;
+  pointer-events: auto;
+}
+.fp-opts {
+  position: absolute;
+  top: 84px;
+  left: 10px;
+  width: 250px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  pointer-events: auto;
+  background: rgba(8, 20, 28, 0.92);
+  border: 1px solid rgba(120, 210, 255, 0.45);
+  z-index: 2;
+}
+.fp-opts.hidden { display: none; }
+.fp-opts label { cursor: pointer; }
+.fp-opts input { accent-color: #8fdcff; vertical-align: middle; }
+.fp-opts input[type=range] { display: block; width: 100%; margin: 6px 0 0; }
+.fp-opts output { float: right; color: #8fdcff; }
+.fp-opts p { margin: 0; font-size: 12px; line-height: 1.4; opacity: 0.8; }
+.fp-opts b { color: #8fdcff; }
+#app.fp-mode #minimap,
+.fp-tactical #game-canvas { cursor: crosshair; }
+.fp-hit.stray { color: #c8d2d8; font-size: 14px; }

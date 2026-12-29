@@ -3,6 +3,7 @@
  * Ornithopter flight model. Pure math in world meters; heading is a map facing.
  * The craft always glides forward, banks into turns, and trades altitude for speed.
  * Below cruise it holds the pace it was slowed to until sped up again.
+ * In a hover it hangs in place and drifts whichever way it is pushed.
  */
 (function (global) {
   'use strict';
@@ -17,9 +18,37 @@
   const MIN_ALT = 8;
   const MAX_ALT = 260;
   const RECON_RADIUS = 14; // tiles
+  const DRIFT = 14; // m/s in a hover
+  const RISE = 12;
 
   function clamp(v, a, b) {
     return Math.max(a, Math.min(b, v));
+  }
+
+  function hoverStep(f, input, dt, groundAt, bounds) {
+    const F = D.FPFrame;
+    if (input.turn) f.wantHeading += input.turn * 1.5 * dt;
+    const rate = clamp(F.angleDiff(f.heading, f.wantHeading) * 4, -2, 2);
+    f.heading += rate * dt;
+    const ease = (v, to, k) => v + (to - v) * (1 - Math.exp(-k * dt));
+    f.drift = ease(f.drift || 0, (input.throttle || 0) * DRIFT, 2.5);
+    f.slide = ease(f.slide || 0, (input.strafe || 0) * DRIFT, 2.5);
+    f.rise = ease(f.rise || 0, (input.lift || 0) * RISE, 3);
+    f.speed = Math.hypot(f.drift, f.slide);
+    // Lean into the drift.
+    f.wantPitch = 0;
+    f.pitch = ease(f.pitch, clamp(-f.drift * 0.012, -0.25, 0.2), 3);
+    f.roll = ease(f.roll, clamp(-f.slide * 0.018 - rate * 0.12, -0.4, 0.4), 3);
+    const d = F.dir(f.heading);
+    // Right of heading is (-d.z, d.x).
+    f.x = clamp(f.x + (d.x * f.drift - d.z * f.slide) * dt, 10, bounds.w - 10);
+    f.z = clamp(f.z + (d.z * f.drift + d.x * f.slide) * dt, 10, bounds.h - 10);
+    f.y += f.rise * dt;
+    const g = groundAt(f.x, f.z);
+    if (f.y < g + MIN_ALT) f.y = Math.max(g + MIN_ALT * 0.6, ease(f.y, g + MIN_ALT, 6));
+    if (f.y > g + MAX_ALT) f.y = g + MAX_ALT;
+    f.alt = f.y - g;
+    return f;
   }
 
   D.FPFlight = {
@@ -65,12 +94,29 @@
       f.wantPitch = clamp(f.wantPitch + dPitch, -0.7, 0.6);
     },
 
+    /** Hang in place, or take up the pace held before. */
+    hover(f, on) {
+      on = on == null ? !f.hover : !!on;
+      if (on && !f.hover) {
+        f.drift = f.speed;
+        f.slide = f.rise = 0;
+        f.takeoff = 0;
+      } else if (!on && f.hover) {
+        f.speed = Math.max(CRAWL, f.drift || 0);
+        f.wantPitch = 0;
+      }
+      f.hover = on;
+      return on;
+    },
+
     /**
-     * input: { throttle -1..1, turn -1..1 (right +), lift -1..1, boost }
+     * input: { throttle -1..1, turn -1..1 (right +), lift -1..1, boost, strafe -1..1 (right +, in a hover) }
      * bounds: { w, h } in meters.
      */
     step(f, input, dt, groundAt, bounds) {
       const F = D.FPFrame;
+      if (f.hover && input.boost) D.FPFlight.hover(f, false);
+      if (f.hover) return hoverStep(f, input, dt, groundAt, bounds);
       if (input.turn) f.wantHeading += input.turn * 1.3 * dt;
       if (input.lift) f.wantPitch = clamp(f.wantPitch + input.lift * 1.2 * dt, -0.7, 0.6);
       else f.wantPitch *= Math.exp(-0.35 * dt);

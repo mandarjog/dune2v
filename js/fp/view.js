@@ -75,6 +75,23 @@
     pendingEnter: null,
     flight: null,
     cockpit: false,
+    chasing: false, // third-person camera behind the vehicle
+    chaseK: 1, // its distance, scaled
+    chaseNow: 1,
+    chasePull: 1, // share of that distance left clear of walls
+    zoomOn: false, // gun sight latched with Z or the wheel
+    zoomHeld: false, // held with the right mouse button
+    zoomI: 1,
+    zoom: 1, // magnification shown now
+    cruise: false,
+    align: false,
+    free: false, // looking around the ornithopter
+    freeYaw: 0,
+    freePitch: 0,
+    flyK: 1,
+    flyNow: 1,
+    mark: null, // where troops were last sent
+    panel: false,
   };
   let lent = null;
   let cmd = null; // the live 3D command view while it owns the scene, or the flyover borrowing its world
@@ -147,6 +164,7 @@
       'fp-hud',
       `<div class="fp-vignette"></div>
        <div class="fp-hurt"></div>
+       <div class="fp-scope"><span></span></div>
        <div class="fp-cross"><i></i><i></i><i></i><i></i></div>
        <div class="fp-target"></div>
        <div class="fp-toast"></div>
@@ -155,20 +173,34 @@
        <div class="fp-compass"><div class="fp-compass-strip"></div></div>
        <div class="fp-voice"><b></b><span></span></div>
        <div class="fp-status">
+         <div class="fp-hull" title="Hull heading against your aim"><i></i><b></b></div>
          <div class="fp-name"></div>
          <div class="fp-bar"><span></span></div>
          <div class="fp-row"><span class="fp-hp"></span><span class="fp-speed"></span></div>
          <div class="fp-row"><span class="fp-ammo"></span><span class="fp-ready"></span></div>
          <div class="fp-reload"><span></span></div>
+         <div class="fp-boost"><span></span></div>
        </div>
        <div class="fp-squad"></div>
        <div class="fp-keys">
-         <b>W/S</b> drive · <b>A/D</b> steer · <b>Mouse</b> aim · <b>Click/Space</b> fire · <b>V</b> cockpit<br>
-         <b>F</b> squad fire · <b>G</b> follow me · <b>X</b> hold · <b>Tab</b> free mouse · <b>M</b> voice · <b>R</b> record · <b>Esc Esc</b> exit
+         <b>W/S</b> drive · <b>A/D</b> steer · <b>Shift</b> boost · <b>E</b> cruise · <b>Q</b> turn to aim · <b>Click/Space</b> fire · <b>RMB/Z</b> zoom<br>
+         <b>F</b> squad fire · <b>B</b> advance · <b>G</b> follow me · <b>X</b> hold · <b>T</b> switch vehicle<br>
+         <b>C</b> chase view · <b>V</b> cockpit · <b>Tab</b> free mouse · <b>M</b> voice · <b>R</b> record · <b>Esc Esc</b> exit
        </div>
        <div class="fp-keys fp-flykeys">
-         <b>Mouse</b> steer · <b>W/S</b> faster/slower · <b>Shift</b> boost · <b>A/D</b> bank<br>
-         <b>Space/C</b> climb/descend · <b>V</b> cockpit · <b>Tab</b> free mouse · <b>M</b> voice · <b>R</b> record · <b>Esc Esc</b> land
+         <b>Mouse</b> steer · <b>W/S</b> faster/slower · <b>Shift</b> boost · <b>A/D</b> bank · <b>Space/C</b> climb/descend<br>
+         <b>H</b> hover · <b>Q/E</b> strafe · <b>Click/F</b> send troops · <b>T</b> take vehicle · <b>RMB</b> look around · <b>Z</b> zoom<br>
+         <b>V</b> cockpit · <b>Tab</b> free mouse · <b>M</b> voice · <b>R</b> record · <b>Esc Esc</b> land
+       </div>
+       <button type="button" class="corner-btn fp-opts-btn" id="btn-fp-opts" title="Mouse and camera settings">Controls</button>
+       <div class="fp-opts hidden">
+         <label>Mouse sensitivity <output class="fp-sens-out"></output><input type="range" class="fp-sens" min="0.3" max="3" step="0.05"></label>
+         <label><input type="checkbox" data-opt="invertY"> Invert mouse up/down</label>
+         <label><input type="checkbox" data-opt="follow"> Hull turns to follow my aim</label>
+         <label><input type="checkbox" data-opt="chase"> Drive from the chase view</label>
+         <label><input type="checkbox" data-opt="hints"> Show key hints</label>
+         <p><b>Wheel</b> zooms or moves the camera. <b>+/−</b> change game speed. Click the tactical map or minimap to send troops there; in a vehicle, right-click it to fire there.</p>
+         <button type="button" class="corner-btn fp-opts-reset">Reset</button>
        </div>
        <button type="button" class="corner-btn fp-exit" id="btn-fp-exit">Exit vehicle</button>
        <button type="button" class="corner-btn fp-record" id="btn-fp-record" title="Record the 3D view with sound (R)">Record (R)</button>
@@ -179,6 +211,12 @@
     els.view.appendChild(els.hud);
     wrap.appendChild(els.view);
     const q = (s) => els.hud.querySelector(s);
+    els.scope = q('.fp-scope');
+    els.scopeLabel = q('.fp-scope span');
+    els.hull = q('.fp-hull b');
+    els.boost = q('.fp-boost');
+    els.boostBar = q('.fp-boost span');
+    buildOptions(q);
     els.hurt = q('.fp-hurt');
     els.cross = q('.fp-cross');
     els.target = q('.fp-target');
@@ -230,7 +268,7 @@
     const top = document.querySelector('#sidebar .sidebar-top');
     els.tac = el('div', 'fp-tactical hidden');
     els.tac.id = 'fp-tactical';
-    els.tacTitle = el('div', 'section-title fp-tac-title hidden', 'Tactical map');
+    els.tacTitle = el('div', 'section-title fp-tac-title hidden', 'Tactical map · click to send troops');
     top.after(els.tacTitle, els.tac);
 
     els.map = document.getElementById('game-canvas');
@@ -239,8 +277,15 @@
     els.canvas.addEventListener('mousedown', onMouseDown);
     window.addEventListener('mouseup', (e) => {
       if (e.button === 0) st.fireHeld = false;
-      if (e.button === 2) st.drag = false;
+      if (e.button === 2) st.drag = st.zoomHeld = st.free = false;
     });
+    els.canvas.addEventListener('wheel', onWheel, { passive: false });
+    els.map.addEventListener('mousedown', (e) => st.active && onMapClick(e, false));
+    const mm = document.getElementById('minimap');
+    if (mm) {
+      mm.addEventListener('mousedown', (e) => st.active && onMapClick(e, true));
+      mm.addEventListener('contextmenu', (e) => st.active && e.preventDefault());
+    }
     els.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     document.addEventListener('mousemove', onMouseMove);
     document.addEventListener('pointerlockchange', onLockChange);
@@ -251,7 +296,67 @@
   function clearKeys() {
     for (const k in keys) keys[k] = false;
     st.fireHeld = false;
-    st.drag = false;
+    st.drag = st.zoomHeld = st.free = false;
+  }
+
+  function buildOptions(q) {
+    const C = D.FPControls;
+    els.opts = q('.fp-opts');
+    const btn = q('.fp-opts-btn'), sens = q('.fp-sens'), out = q('.fp-sens-out');
+    const boxes = [...els.opts.querySelectorAll('[data-opt]')];
+    syncOptions = () => {
+      sens.value = C.prefs.sens;
+      out.textContent = C.prefs.sens.toFixed(2) + '×';
+      for (const b of boxes) b.checked = C.prefs[b.dataset.opt];
+      els.hud.classList.toggle('nohints', !C.prefs.hints);
+    };
+    btn.addEventListener('click', () => {
+      btn.blur();
+      showOptions(!st.panel);
+    });
+    // A focused field would swallow the driving keys.
+    const done = (e) => e.target.blur();
+    sens.addEventListener('input', () => (C.set('sens', +sens.value), syncOptions()));
+    sens.addEventListener('change', done);
+    sens.addEventListener('pointerup', done);
+    for (const b of boxes) {
+      b.addEventListener('change', () => {
+        C.set(b.dataset.opt, b.checked);
+        if (b.dataset.opt === 'chase' && !st.flight) setChase(b.checked);
+        syncOptions();
+        b.blur();
+      });
+    }
+    q('.fp-opts-reset').addEventListener('click', (e) => {
+      e.target.blur();
+      C.reset();
+      if (!st.flight) setChase(false);
+      syncOptions();
+    });
+    syncOptions();
+  }
+  let syncOptions = () => {};
+
+  function showOptions(on) {
+    st.panel = !!on;
+    els.opts.classList.toggle('hidden', !st.panel);
+    if (st.panel) {
+      syncOptions();
+      releasePointer();
+    }
+  }
+
+  function resetControls() {
+    st.zoomOn = st.zoomHeld = st.cruise = st.align = st.free = false;
+    st.zoom = 1;
+    st.freeYaw = st.freePitch = 0;
+    st.mark = null;
+    st.chasePull = 1;
+    st.chaseNow = st.chaseK;
+    st.flyNow = st.flyK;
+    els.hud.classList.remove('zoomed');
+    els.hud.classList.remove('quiet');
+    showOptions(false);
   }
 
   function loadThree() {
@@ -521,6 +626,7 @@
 
   function dropView(v) {
     scene.remove(v.obj);
+    if (v.rubble) v.rubble.dispose();
     if (v.obj.running) D.FPWW1.release(v.obj);
   }
 
@@ -532,6 +638,7 @@
     prev.clear();
     prevShells.clear();
     shellStart.clear();
+    aimedWalls.clear();
     wrecks.length = 0;
     clearRemains();
     if (fx) {
@@ -622,12 +729,13 @@
     st.locked = document.pointerLockElement === els.canvas;
     if (st.locked) {
       st.releasing = st.lostLock = false;
+      showOptions(false);
       syncResume();
       st.everLocked = true;
       st.noLock = false;
       return;
     }
-    st.fireHeld = false;
+    st.fireHeld = st.zoomHeld = st.free = false;
     // The browser swallows Esc while locked; treat that unlock as exit.
     // Browsers keep Esc to themselves while the pointer is locked, and drop the
     // lock for other reasons too. Stay in the view and let the next Esc leave it.
@@ -649,7 +757,11 @@
     if (!st.active) return;
     e.preventDefault();
     if (e.button === 2) {
-      st.drag = true;
+      // With the mouse captured the right button is free for the sight or a look around.
+      if (st.locked) {
+        if (st.flight) st.free = true;
+        else st.zoomHeld = true;
+      } else st.drag = true;
       return;
     }
     if (e.button !== 0) return;
@@ -658,22 +770,104 @@
       return;
     }
     if (!st.locked && st.noLock) lockPointer();
-    if (st.flight) return;
+    if (st.flight) return directTroops();
     st.fireHeld = true;
     tryFire(true);
   }
 
+  function pitchRange() {
+    return inCabin() ? D.FPCabin.PITCH : st.chasing ? D.FPControls.CHASE.pitch : [LOWEST, 0.45];
+  }
+
   function onMouseMove(e) {
     if (!st.active || !(st.locked || st.drag)) return;
-    const s = 0.0022;
+    const s = D.FPControls.sens(st.zoom);
+    const turn = (e.movementX || 0) * s, lift = D.FPControls.lift(e.movementY) * s;
     if (st.flight) {
-      D.FPFlight.steer(st.flight, (e.movementX || 0) * s, -(e.movementY || 0) * s);
+      if (st.free) {
+        st.freeYaw += turn;
+        st.freePitch = Math.max(-1.1, Math.min(0.6, st.freePitch + lift));
+      } else D.FPFlight.steer(st.flight, turn, lift);
       return;
     }
     // Moving the mouse right turns clockwise on the map.
-    st.look += (e.movementX || 0) * s;
-    const [lo, hi] = inCabin() ? D.FPCabin.PITCH : [LOWEST, 0.45];
-    st.pitch = Math.max(lo, Math.min(hi, st.pitch - (e.movementY || 0) * s));
+    st.look += turn;
+    const [lo, hi] = pitchRange();
+    st.pitch = Math.max(lo, Math.min(hi, st.pitch + lift));
+  }
+
+  const zooming = () => st.zoomOn || st.zoomHeld;
+
+  /** Wheel: one run from the far chase camera, in through the hatch, to the strongest sight. */
+  function onWheel(e) {
+    if (!st.active) return;
+    e.preventDefault();
+    const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+    if (!dy) return;
+    const inward = dy < 0, C = D.FPControls;
+    // Trackpads stream small steps; gather them before changing stage.
+    const now = performance.now();
+    if (now - (st.wheelAt || 0) > 300 || Math.sign(st.wheelSum || 0) === -Math.sign(dy)) st.wheelSum = 0;
+    st.wheelAt = now;
+    const stage = () => {
+      st.wheelSum = (st.wheelSum || 0) + dy;
+      if (Math.abs(st.wheelSum) < 60 || now < (st.wheelRest || 0)) return false;
+      st.wheelSum = 0;
+      st.wheelRest = now + 220;
+      return true;
+    };
+    if (zooming()) {
+      if (!stage()) return;
+      if (inward) st.zoomI = Math.min(C.ZOOMS.length - 1, st.zoomI + 1);
+      else if (st.zoomI > 0) st.zoomI--;
+      else if (!st.zoomHeld) st.zoomOn = false;
+      return;
+    }
+    const grow = Math.exp(Math.max(-120, Math.min(120, dy)) * 0.0015);
+    if (st.flight) {
+      if (!st.cockpit && !(inward && st.flyK <= 0.6)) st.flyK = Math.max(0.6, Math.min(3, st.flyK * grow));
+      else if (inward && stage()) (st.zoomOn = true), (st.zoomI = 0);
+      return;
+    }
+    if (st.chasing && !(inward && st.chaseK <= C.CHASE.near)) {
+      st.chaseK = Math.max(C.CHASE.near, Math.min(C.CHASE.far, st.chaseK * grow));
+      st.wheelSum = 0;
+      return;
+    }
+    if (inCabin() && !inward) return;
+    if (!stage()) return;
+    if (inward && st.chasing) setChase(false);
+    else if (inward) (st.zoomOn = true), (st.zoomI = 0);
+    else (st.chaseK = st.chaseNow = C.CHASE.near), setChase(true);
+  }
+
+  function toggleZoom() {
+    if (!st.zoomOn && st.zoomI === 0) st.zoomI = 1;
+    st.zoomOn = !st.zoomOn;
+  }
+
+  /** Ease the magnification toward what is asked for. */
+  function stepZoom(dt) {
+    const want = zooming() ? D.FPControls.ZOOMS[st.zoomI] : 1;
+    st.zoom += (want - st.zoom) * (1 - Math.exp(-dt * 14));
+    if (Math.abs(want - st.zoom) < 0.01) st.zoom = want;
+    const on = zooming();
+    if (on !== st.zoomShown) els.hud.classList.toggle('zoomed', (st.zoomShown = on));
+    if (on && st.zoomLabel !== want) els.scopeLabel.textContent = (st.zoomLabel = want) + '×';
+  }
+
+  const baseFov = () => (inCabin() ? D.FPCabin.FOV : 70);
+  /** The sight is always taken from the gunner's seat. */
+  const inChase = () => st.chasing && !st.cockpit && !zooming();
+
+  function setChase(on) {
+    if (on && st.cockpit) leaveCabin();
+    st.chasing = !!on;
+    st.chasePull = 1;
+    if (D.FPControls.prefs.chase !== st.chasing) D.FPControls.set('chase', st.chasing);
+    const [lo, hi] = pitchRange();
+    st.pitch = Math.max(lo, Math.min(hi, st.pitch));
+    if (st.chasing && st.pitch > -0.08) st.pitch = -0.1;
   }
 
   const inCabin = () => st.active && !st.flight && st.cockpit && cabin.mesh.visible;
@@ -695,6 +889,7 @@
     const v = units.get(st.unitId);
     if (!v || !v.info.nation) return;
     st.cockpit = true;
+    st.zoomOn = false;
     const id = st.unitId, nation = v.info.nation;
     const go = () => {
       if (!st.active || st.flight || !st.cockpit || st.unitId !== id) return;
@@ -758,7 +953,17 @@
     const aim = computeAim(u);
     const r = D.Pilot.fire(game, u, aim);
     if (r.ok) {
-      if (aim.at) {
+      // A round aimed at a building lands where the sight lay on it.
+      const bv = aim.entity && aim.entity.tileW != null && D.FPScars && buildings.get(aim.targetId);
+      if (bv) {
+        const h = D.FPScars.aim(bv, camera.getWorldPosition(new THREE.Vector3()), camera.getWorldDirection(new THREE.Vector3()));
+        if (h) {
+          const p = (game.projectiles || [])[game.projectiles.length - 1];
+          if (D.config.units[u.type].weapon.projectile) { if (p && p.src === u.id) aimedWalls.set(p.id, h); }
+          else aimedWall = { id: bv.id, h };
+        }
+      }
+      if (aim.at && !r.strayed) {
         const p = (game.projectiles || [])[game.projectiles.length - 1];
         if (p && p.src === u.id && D.config.units[u.type].weapon.projectile) aimedShots.set(p.id, aim.at);
       }
@@ -768,6 +973,7 @@
       st.shake = Math.max(st.shake, kind === 'shell' ? 0.5 : 0.08);
       st.hudAt = 0;
       consumeFx();
+      aimedWall = null;
     } else if (fresh) {
       D.FPAudio.dry();
       if (r.reason === 'unarmed') {
@@ -780,12 +986,15 @@
     }
   }
 
-  function command(kind) {
+  function command(kind, at) {
     const u = pilot();
     if (!u) return;
-    const aim = computeAim(u);
+    let aim = at || computeAim(u);
+    // Troops can be sent well past the reach of the gun.
+    if (!at && kind === 'advance' && !aim.entity && aim.far) aim = aim.far;
     const r = D.Pilot.command(game, u, kind, aim);
     st.squadAt = 0;
+    if (r.blocked) return toast('Troops cannot get there');
     if (!r.count) {
       toast('No friendly units nearby');
       D.FPVoice.say('none', true);
@@ -801,10 +1010,179 @@
     } else if (r.targetId != null) {
       toast(n + ' attacking ' + entityName(D.Entities.getById(game, r.targetId)));
       D.FPVoice.say('attack', true);
+    } else if (kind === 'advance') {
+      toast(n + ' advancing to that position');
+      D.FPVoice.say('follow', true);
+      markGround(r.x, r.y);
     } else {
       toast(n + ' firing at that position');
       D.FPVoice.say('ground', true);
+      markGround(aim.x, aim.y);
     }
+  }
+
+  function markGround(x, y) {
+    st.mark = { x, y, until: st.time + 6 };
+  }
+
+  /** Show for a few seconds where troops were sent. */
+  function drawMark() {
+    if (!els.markRing) {
+      els.markRing = new THREE.Mesh(els.ringGeo, new THREE.MeshBasicMaterial({ color: 0x7dffb0, transparent: true, opacity: 0.85, depthTest: false, depthWrite: false, fog: false }));
+      els.markRing.renderOrder = 5;
+      scene.add(els.markRing);
+    }
+    const m = st.mark, left = m ? m.until - st.time : 0;
+    els.markRing.visible = left > 0;
+    if (left <= 0) return (st.mark = null);
+    els.markRing.position.copy(worldPoint(m.x, m.y, 0.4));
+    const far = Math.max(1, camera.position.distanceTo(els.markRing.position) / 120);
+    els.markRing.scale.setScalar((4 + Math.max(0, left - 5.5) * 8) * far);
+    els.markRing.material.opacity = Math.min(0.85, left);
+  }
+
+  /** From the air: send the nearest troops at whatever lies under the crosshair. */
+  function directTroops(at) {
+    const f = st.flight;
+    if (!f) return;
+    const aim = at || airAim();
+    if (!aim) return toast('Aim at the ground or an enemy to send troops');
+    const r = D.Pilot.direct(game, f.owner, aim);
+    if (r.blocked) return toast('Troops cannot get there');
+    if (!r.count) {
+      toast('No troops to send');
+      return D.FPVoice.say('none', true);
+    }
+    const n = r.count + (r.count === 1 ? ' unit' : ' units');
+    toast(r.targetId != null ? n + ' attacking ' + entityName(D.Entities.getById(game, r.targetId)) : n + ' advancing to that position');
+    D.FPVoice.say(r.targetId != null ? 'attack' : 'follow', true);
+    markGround(r.x, r.y);
+  }
+
+  /** Orders given on the tactical map or the minimap. */
+  function onMapClick(e, mini) {
+    if (e.button !== 0 && e.button !== 2) return;
+    e.preventDefault();
+    const c = e.currentTarget, r = c.getBoundingClientRect();
+    const me = D.Game.me(game);
+    let w = null, hit = null;
+    if (mini) {
+      w = { x: ((e.clientX - r.left) / r.width) * game.map.width, y: ((e.clientY - r.top) / r.height) * game.map.height };
+    } else {
+      const view = D.Renderer.viewSize();
+      const sx = ((e.clientX - r.left) / r.width) * view.w, sy = ((e.clientY - r.top) / r.height) * view.h;
+      if (st.tac3d) {
+        D.Command.within(() => {
+          w = D.Renderer.screenToWorld(game, sx, sy);
+          const p = D.Command.pick(game, sx, sy);
+          if (p && p.entity && p.entity.owner !== me) hit = p.entity;
+        });
+      } else {
+        w = D.Renderer.screenToWorld(game, sx, sy);
+        let bd = 0.8;
+        for (const o of game.units) {
+          if (o.owner === me || o.hp <= 0 || !D.Renderer.shouldDrawUnit(game, o)) continue;
+          const d = Math.hypot(o.x - w.x, o.y - w.y);
+          if (d < bd) (bd = d), (hit = o);
+        }
+        if (!hit) hit = game.buildings.find((b) => b.owner !== me && b.hp > 0 && b.type !== 'concrete' && w.x >= b.tileX && w.y >= b.tileY && w.x < b.tileX + b.tileW && w.y < b.tileY + b.tileH && D.Renderer.shouldDrawBuilding(game, b)) || null;
+      }
+    }
+    if (!w || !isFinite(w.x) || !isFinite(w.y)) return;
+    const aim = { x: w.x, y: w.y, targetId: hit ? hit.id : null };
+    if (st.flight) directTroops(aim);
+    else command(e.button === 2 ? 'fire' : 'advance', aim);
+  }
+
+  function sightRay() {
+    camera.updateMatrixWorld();
+    const o = camera.getWorldPosition(new THREE.Vector3());
+    const d = camera.getWorldDirection(new THREE.Vector3());
+    // Nothing between a chase camera and what it follows counts.
+    if (st.rayFrom) o.addScaledVector(d, st.rayFrom);
+    return { o, d };
+  }
+
+  /** The entity among `list` nearest the line of sight. */
+  function underSight(list, o, d, reach, slack) {
+    let best = null, bs = Infinity;
+    const c = new THREE.Vector3();
+    for (const e of list) {
+      const v = sourceView(e.id);
+      if (!v || !v.obj.visible) continue;
+      const b = e.tileW != null;
+      const r = b ? Math.min(e.tileW, e.tileH) * F().TILE * 0.45 : v.info.radius || 2;
+      c.set(v.obj.position.x, v.obj.position.y + (v.info.height || 3) * 0.5, v.obj.position.z).sub(o);
+      const t = c.dot(d);
+      if (t <= 0 || t > reach) continue;
+      const miss = Math.sqrt(Math.max(0, c.lengthSq() - t * t));
+      if (miss > r + (t * slack) / st.zoom) continue;
+      const score = miss / (r + 1) + t * 0.002;
+      if (score < bs) (bs = score), (best = e);
+    }
+    return best;
+  }
+
+  function airAim() {
+    const { o, d } = sightRay(), me = st.flight.owner;
+    const foes = game.units.filter((e) => e.owner !== me && e.hp > 0);
+    const e = underSight(foes, o, d, 700, 0.02) || underSight(game.buildings.filter((b) => b.owner !== me && b.hp > 0 && b.type !== 'concrete'), o, d, 700, 0.005);
+    if (e) {
+      const p = e.tileW != null ? D.Entities.buildingCenter(e) : e;
+      return { targetId: e.id, x: p.x, y: p.y, entity: e };
+    }
+    for (let t = 2; t < 900; t += Math.max(1, t * 0.01)) {
+      const x = o.x + d.x * t, z = o.z + d.z * t;
+      if (o.y + d.y * t <= terrain.heightAt(x, z)) {
+        const mx = F().toMapX(x), my = F().toMapY(z);
+        return mx < 0 || my < 0 || mx >= game.map.width || my >= game.map.height ? null : { targetId: null, x: mx, y: my };
+      }
+    }
+    return null;
+  }
+
+  /** Take over the vehicle under the crosshair, or the nearest one. */
+  function switchVehicle() {
+    const { o, d } = sightRay();
+    const from = st.flight ? flightView() : pilot();
+    if (!from) return;
+    const reach = st.flight ? 40 : D.Pilot.SWITCH_RADIUS;
+    const mine = game.units.filter((e) => !e.pilot && D.Pilot.canPilot(game, e) && Math.hypot(e.x - from.x, e.y - from.y) <= reach);
+    const to = underSight(mine, o, d, 700, 0.02) || D.Pilot.nearestVehicle(game, from.x, from.y, reach);
+    if (!to) return toast('No other vehicle of yours nearby');
+    if (st.flight) return D.FP.enter(to.id);
+    const inside = st.cockpit;
+    if (!D.Pilot.transfer(game, from, to)) return;
+    if (inside) leaveCabin();
+    seat(to);
+    st.cruise = st.align = false;
+    st.squadAt = st.hudAt = 0;
+    if (inside) toggleCabin();
+    toast('Now driving ' + entityName(to));
+    D.FPVoice.say('enter', true);
+  }
+
+  function seat(u) {
+    const old = units.get(u.id);
+    const facing = old && old.drive ? old.hull : u.facing;
+    if (old && old.drive) u.facing = u.pilot.aim = ((facing % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+    prev.delete(u.id);
+    st.unitId = u.id;
+    st.look = u.facing;
+    st.pitch = st.chasing ? -0.1 : -0.05;
+    st.peekSide = 0;
+    st.lastHp = u.hp;
+    st.chasePull = 1;
+  }
+
+  function stepGameSpeed(dir) {
+    const steps = [0.5, 1, 1.5, 2, 3];
+    let i = steps.indexOf(game.speedMult || 1);
+    if (i < 0) i = 1;
+    const v = steps[Math.max(0, Math.min(steps.length - 1, i + dir))];
+    setSpeed(v);
+    D.FP.keepSpeed(v);
+    toast('Game speed ' + v + '×');
   }
 
   function entityName(e) {
@@ -820,8 +1198,10 @@
   }
 
   const aimedShots = new Map(); // projectile id -> spot on the target's hull
+  const aimedWalls = new Map(); // projectile id -> spot on the target building
+  let aimedWall = null;
   const PART_LABEL = { track: 'TRACKS', crew: 'CREW' };
-  const HIT_LABEL = { track: 'Track hit', disabled: 'Tracks destroyed · vehicle disabled', critical: 'Critical hit!', wrecked: 'Critical hit · destroyed' };
+  const HIT_LABEL = { track: 'Track hit', disabled: 'Tracks destroyed · vehicle disabled', critical: 'Critical hit!', wrecked: 'Critical hit · destroyed', stray: 'Missed weak spot' };
 
   /** Nearest enemy tank under the ray, with the part it strikes. */
   function hullUnderRay(u, o, d) {
@@ -845,9 +1225,7 @@
   }
 
   function computeAim(u) {
-    camera.updateMatrixWorld();
-    const o = camera.getWorldPosition(new THREE.Vector3());
-    const d = camera.getWorldDirection(new THREE.Vector3());
+    const { o, d } = sightRay();
     let best = null;
     let bestT = Infinity;
     const c = new THREE.Vector3();
@@ -857,7 +1235,7 @@
       if (t <= 0 || t > 200) return;
       const miss = Math.sqrt(Math.max(0, c.lengthSq() - t * t));
       // Slight aim assist grows with distance.
-      if (miss > r + t * 0.012) return;
+      if (miss > r + (t * 0.012) / st.zoom) return;
       if (t < bestT) {
         bestT = t;
         best = e;
@@ -896,18 +1274,19 @@
       const p = best.tileW != null ? D.Entities.buildingCenter(best) : best;
       return { targetId: best.id, x: p.x, y: p.y, dist: Math.hypot(p.x - u.x, p.y - u.y), entity: best, part: exact ? exact.part : null, at: exact ? exact.at : null };
     }
-    const def = D.config.units[u.type];
-    const range = def.weapon ? def.weapon.range : 4;
+    const w = D.Pilot.weaponOf(u);
+    const range = w ? w.range : 4;
     let x = F().toMapX(o.x + d.x * groundT);
     let y = F().toMapY(o.z + d.z * groundT);
     let dist = Math.hypot(x - u.x, y - u.y);
+    const dir = F().dir(F().facingFromDir(d.x, d.z));
+    const far = groundT >= 200 ? { x: u.x + dir.x * 12, y: u.y + dir.z * 12 } : { x, y };
     if (groundT >= 200 || dist > range * 1.5) {
-      const dir = F().dir(F().facingFromDir(d.x, d.z));
       x = u.x + dir.x * range;
       y = u.y + dir.z * range;
       dist = range;
     }
-    return { targetId: null, x, y, dist, entity: null };
+    return { targetId: null, x, y, dist, entity: null, far };
   }
 
   // ---------- entities ----------
@@ -1548,6 +1927,17 @@
     return 'ground';
   }
 
+  /** The view of the standing building whose middle is at a map point. */
+  function wallAt(mx, my) {
+    if (!D.FPScars) return null;
+    for (const b of game.buildings) {
+      if (b.type === 'concrete' || Math.abs(b.tileX + b.tileW / 2 - mx) > 0.05 || Math.abs(b.tileY + b.tileH / 2 - my) > 0.05) continue;
+      const v = buildings.get(b.id);
+      return v && v.worn && v.obj.visible ? v : null;
+    }
+    return null;
+  }
+
   function syncBuildings(dt) {
     const live = new Set();
     for (const b of game.buildings) {
@@ -1559,22 +1949,20 @@
       setShadow(v, dist < SHADOW_DIST + 20);
       v.obj.scale.y = Math.max(0.08, b.buildProgress);
       if (b.buildProgress >= 1 && v.parts.movers.length && (!game.power[b.owner] || game.power[b.owner].ratio >= 0.5)) D.FPModels.animate(v.parts, st.time + b.id * 1.7);
+      const close = b.buildProgress >= 1 && numbered(b) && (cmd ? D.CmdUnits.near(v.obj) : dist < D.FPNumbers.FAR + 25);
+      if (close) v.marks = v.marks || D.FPModels.numbers(b.type, b.owner, b.tileW, b.tileH);
+      if (D.FPScars && D.FPScars.sync(game, b, v, dt) && !cmd && dist < 220) D.FPScars.smoke(v, fx, dt);
       if (cmd) cmd.building(b, v, dt);
       if (v.parts.turret && b._aimFacing != null) {
         v.aim = F().turnToward(v.aim, b._aimFacing, 2.5 * dt);
         v.parts.turret.rotation.y = F().yaw(v.aim);
       }
-      if (b.buildProgress >= 1 && numbered(b) && (cmd ? D.CmdUnits.near(v.obj) : dist < D.FPNumbers.FAR + 25)) {
-        v.marks = v.marks || D.FPModels.numbers(b.type, b.owner, b.tileW, b.tileH);
-        v.obj.updateMatrixWorld(true);
-        if (cmd) D.CmdUnits.mark(v);
-        else for (const s of v.marks) numbers.add(v.obj.matrixWorld, s, b.id, camera.position);
-      }
+      if (close && D.FPScars) D.FPScars.number(v, v.marks, b.id);
     }
     if (!cmd) numbers.end();
-    else D.CmdUnits.markEnd();
     for (const [id, v] of buildings) {
       if (!live.has(id)) {
+        if (v.rubble) v.rubble.dispose();
         scene.remove(v.obj);
         buildings.delete(id);
       }
@@ -1666,8 +2054,9 @@
   /** Feedback for an aimed hit on tracks or crew. */
   function partHit(kind, p) {
     els.hit.textContent = HIT_LABEL[kind];
-    els.hit.className = 'fp-hit show' + (kind === 'critical' || kind === 'wrecked' ? ' crit' : '');
+    els.hit.className = 'fp-hit show' + (kind === 'critical' || kind === 'wrecked' ? ' crit' : kind === 'stray' ? ' stray' : '');
     st.hitUntil = st.time + 1.8;
+    if (kind === 'stray') return;
     const y = p.y + (p.y - terrain.heightAt(p.x, p.z) < 1 ? 1 : 0);
     fx.sparks(p.x, y, p.z, kind === 'track' ? 10 : 30, 12);
     if (kind === 'critical') fx.cookOff(p.x, y + 0.5, p.z);
@@ -1700,7 +2089,12 @@
         const hit = struck(f.x1, f.y1);
         if (f.partHit && !cmd) partHit(f.partHit, hullPoint(f.x1, f.y1, 1.2));
         const b = hullPoint(f.x1, f.y1, hit === 'ground' ? 0.2 : over() ? 2.5 : 1.2);
-        if (hit === 'armor') {
+        const wall = hit === 'armor' && wallAt(f.x1, f.y1);
+        const mark = wall && ((aimedWall && aimedWall.id === wall.id && aimedWall.h) || D.FPScars.strike(wall, a, false, 0.9));
+        if (mark) {
+          D.FPScars.hit(wall, mark, kind === 'rocket' ? 'rocket' : 'bullet');
+          D.FPScars.world(wall, mark, 0.15, b);
+        } else if (hit === 'armor') {
           // Strike the near side of the hull rather than its middle.
           const l = Math.hypot(a.x - b.x, a.z - b.z) || 1;
           b.x += ((a.x - b.x) / l) * (over() ? 2.5 : 1.4);
@@ -1724,7 +2118,22 @@
         if (f.kill === 'building') s = 3;
         else if (f.kill === 'vehicle') s = 1.8;
         else if (!f.impact) s = Math.min(2.5, (f.r || 0.5) * 2);
-        if (f.impact) fx.impact(p, 'shell', !!f.heavy, struck(f.x, f.y));
+        const wall = f.impact && wallAt(f.x, f.y);
+        let mark = null;
+        if (wall) {
+          for (const [id, s] of shellStart) {
+            if (s.wall !== wall.id || (game.projectiles || []).some((q) => q.id === id)) continue;
+            mark = s.mark;
+            shellStart.delete(id);
+            break;
+          }
+          mark = mark || D.FPScars.strike(wall, camera.position, !!f.heavy);
+        }
+        if (mark) {
+          D.FPScars.hit(wall, mark, 'shell', !!f.heavy);
+          D.FPScars.world(wall, mark, 0.6, p);
+          fx.wallHit(p, { x: mark.n[0], y: mark.n[1], z: mark.n[2] }, !!f.heavy, mark.kind === 0);
+        } else if (f.impact) fx.impact(p, 'shell', !!f.heavy, struck(f.x, f.y));
         else fx.explode(p, f.kill === 'building' ? 2.6 : f.kill === 'vehicle' ? 1.4 : s);
         snd.explode(p, s);
         if (dist < 40) st.shake = Math.max(st.shake, (1 - dist / 40) * 0.6 * s);
@@ -1744,6 +2153,11 @@
       if (!start) {
         const m = muzzleOf(s.src, s.x, s.y);
         start = { m, x: s.x, y: s.y, len: Math.max(0.1, Math.hypot(s.tx - s.x, s.ty - s.y)) };
+        const wall = !s.ground && s.targetId != null && buildings.get(s.targetId);
+        if (wall && wall.worn) {
+          start.wall = wall.id;
+          start.mark = aimedWalls.get(s.id) || D.FPScars.strike(wall, m, !!s.heavy);
+        }
         shellStart.set(s.id, start);
       }
       const pv = prevShells.get(s.id) || s;
@@ -1754,11 +2168,17 @@
       const spot = aimedShots.get(s.id);
       const on = spot && units.get(s.targetId);
       if (on) end.y = on.obj.localToWorld(spot.clone()).y;
+      const wall = start.mark && buildings.get(start.wall);
+      if (wall) D.FPScars.world(wall, start.mark, 0.3, end);
       const p = worldPoint(x, y, 0);
       const tv = !s.ground && s.targetId != null ? units.get(s.targetId) : null;
       if (tv && tv.drive) {
         p.x += (tv.drive.x - tv.sx) * k;
         p.z += (tv.drive.z - tv.sz) * k;
+      }
+      if (wall) {
+        p.x += (end.x - F().toWorldX(s.tx)) * k;
+        p.z += (end.z - F().toWorldZ(s.ty)) * k;
       }
       p.x += (start.m.x - F().toWorldX(start.x)) * (1 - k);
       p.z += (start.m.z - F().toWorldZ(start.y)) * (1 - k);
@@ -1768,11 +2188,55 @@
     fx.endShells();
     for (const id of shellStart.keys()) if (!live.has(id)) shellStart.delete(id);
     for (const id of aimedShots.keys()) if (!live.has(id)) aimedShots.delete(id);
+    for (const id of aimedWalls.keys()) if (!live.has(id)) aimedWalls.delete(id);
+  }
+
+  /** Is (x, y, z) inside a building? */
+  function inBuilding(x, y, z) {
+    const mx = F().toMapX(x), my = F().toMapY(z);
+    if (D.Map.isWalkable(game.map, Math.floor(mx), Math.floor(my))) return false;
+    for (const b of game.buildings) {
+      if (b.type === 'concrete' || mx < b.tileX || my < b.tileY || mx >= b.tileX + b.tileW || my >= b.tileY + b.tileH) continue;
+      const bv = buildings.get(b.id);
+      return !!bv && y < bv.obj.position.y + (bv.info.height || 8);
+    }
+    return false;
+  }
+
+  function placeChase(v, dt) {
+    const p = v.obj.position;
+    st.chaseNow += (st.chaseK - st.chaseNow) * (1 - Math.exp(-dt * 10));
+    const c = D.FPControls.chase(p.x, p.y, p.z, v.info.len || 6, v.info.height || 3, st.look, st.pitch, st.chaseNow);
+    // Draw in rather than back through a wall.
+    let clear = 1;
+    for (let i = 1; i <= 10; i++) {
+      const k = i / 10;
+      if (inBuilding(c.px + (c.x - c.px) * k, c.py + (c.y - c.py) * k, c.pz + (c.z - c.pz) * k)) {
+        clear = Math.max(0.15, k - 0.15);
+        break;
+      }
+    }
+    st.chasePull = clear < st.chasePull ? clear : st.chasePull + (clear - st.chasePull) * (1 - Math.exp(-dt * 3));
+    const k = st.chasePull, sh = st.shake * 0.08;
+    const x = c.px + (c.x - c.px) * k, z = c.pz + (c.z - c.pz) * k;
+    const y = Math.max(c.py + (c.y - c.py) * k, terrain.heightAt(x, z) + 1.2);
+    camera.position.set(x + (Math.random() - 0.5) * sh, y + (Math.random() - 0.5) * sh, z);
+    camera.rotation.set(st.pitch + st.recoil * 0.01, F().yaw(st.look), 0);
+    camera.updateMatrixWorld();
+    st.rayFrom = c.dist * k * Math.cos(st.pitch);
   }
 
   function placeCamera(u, dt) {
     const v = units.get(u.id);
     v.obj.updateMatrixWorld(true);
+    stepZoom(dt);
+    setFov(D.FPControls.fov(baseFov(), st.zoom));
+    st.rayFrom = 0;
+    if (inChase()) {
+      st.recoil = Math.max(0, st.recoil - dt * 3);
+      st.shake = Math.max(0, st.shake - dt * 1.8);
+      return placeChase(v, dt);
+    }
     const eye = v.info.eye;
     // Eye offset is in the turret's frame when there is a turret.
     const local = new THREE.Vector3(eye[0], eye[1], eye[2]);
@@ -1786,7 +2250,7 @@
     }
     let look = st.look, pitch = st.pitch;
     const inside = inCabin();
-    const peek = inside ? null : v.info.peek;
+    const peek = inside || st.zoom > 1.05 ? null : v.info.peek;
     if (peek) {
       // These tracks are hidden from the seat, so looking well down draws the view out
       // over the nearer one.
@@ -1810,34 +2274,42 @@
     const ride = rideOf(u, v);
     st.recoil = Math.max(0, st.recoil - dt * 3);
     st.shake = Math.max(0, st.shake - dt * 1.8);
-    const sh = st.shake * 0.12;
+    const sh = (st.shake * 0.12) / st.zoom;
     pos.y += ride.cam.y + (Math.random() - 0.5) * sh;
     pos.x += (Math.random() - 0.5) * sh;
     camera.position.copy(pos);
     camera.rotation.y = F().yaw(look);
-    camera.rotation.x = pitch + st.recoil * 0.025 + v.tilt * 0.25 * Math.cos(F().angleDiff(v.hull, st.look)) + ride.cam.pitch;
+    camera.rotation.x = pitch + (st.recoil * 0.025) / st.zoom + v.tilt * 0.25 * Math.cos(F().angleDiff(v.hull, st.look)) + ride.cam.pitch / st.zoom;
     camera.rotation.z = v.roll * 0.2 + ride.cam.roll;
     camera.updateMatrixWorld();
     if (inside) {
       // Daylight through the port lends the steel a little of its color.
       const c = mood.sun, grey = (c[0] + c[1] + c[2]) / 3, wx = D.Weather.forGame(game), dim = 1 - wx.storm * 0.25 - wx.rain * 0.3 + wx.flash * 0.4 - st.hurt * 0.3;
       cabin.update(camera, {
-        hull: v.hull, look, pitch: camera.rotation.x - st.recoil * 0.025 - ride.cam.pitch, roll: v.roll * 0.8 + ride.cam.roll,
+        hull: v.hull - st.steady, look, pitch: camera.rotation.x - (st.recoil * 0.025) / st.zoom - ride.cam.pitch / st.zoom, roll: v.roll * 0.8 + ride.cam.roll,
         nod: ride.cab.pitch, lean: ride.cab.roll, kick: st.recoil + st.shake * 0.4,
         light: c.map((k) => (0.7 + 0.3 * (k / grey)) * dim), exposure: renderer.toneMappingExposure,
       }, dt);
     }
   }
 
+  /** Odds of finding a weak spot, shown only when they are less than certain. */
+  function odds(u, dist) {
+    const c = D.Pilot.precision(u, dist);
+    return c < 1 ? ' ' + Math.min(99, Math.round(c * 100)) + '%' : '';
+  }
+
   function updateHud(u) {
-    const def = D.config.units[u.type];
-    const w = def.weapon;
+    const w = D.Pilot.weaponOf(u);
     els.name.textContent = entityName(u);
     const r = Math.max(0, u.hp / u.hpMax);
     els.bar.style.width = (r * 100).toFixed(1) + '%';
     els.bar.style.background = r > 0.6 ? '#3ecf4a' : r > 0.3 ? '#e0c040' : '#e04040';
     els.hp.textContent = 'HP ' + Math.ceil(u.hp) + '/' + u.hpMax;
-    els.speed.textContent = Math.round(Math.abs(u.pilot.speed) * F().TILE * 3.6) + ' km/h' + (groundKind(u) === 'sand' ? ' · sand' : '');
+    const pl = u.pilot;
+    els.speed.textContent = Math.round(Math.abs(pl.speed) * F().TILE * 3.6) + ' km/h' + (pl.boosting ? ' · boost' : st.cruise ? ' · cruise' : groundKind(u) === 'sand' ? ' · sand' : '');
+    els.boostBar.style.width = ((pl.charge == null ? 1 : pl.charge) * 100).toFixed(0) + '%';
+    els.boost.classList.toggle('spent', !!pl.spent);
     if (!w) {
       els.ammo.textContent = 'Unarmed';
       els.ready.textContent = '';
@@ -1863,7 +2335,7 @@
       const m = Math.round(a.dist * F().TILE);
       const e = a.entity;
       const state = (D.Combat.isImmobile(e) ? ' · disabled' : '') + (e.critHits ? ' · one hit from destruction' : '');
-      els.target.textContent = entityName(e) + ' · ' + m + ' m' + state + (w && !inRange ? ' · out of range' : inRange && PART_LABEL[a.part] ? ' · ' + PART_LABEL[a.part] : '');
+      els.target.textContent = entityName(e) + ' · ' + m + ' m' + state + (w && !inRange ? ' · out of range' : inRange && PART_LABEL[a.part] ? ' · ' + PART_LABEL[a.part] + odds(u, a.dist) : '');
     } else els.target.textContent = '';
     els.squad.innerHTML = st.squad.length
       ? '<b>' + st.squad.length + '</b> friendly units in command range'
@@ -1914,8 +2386,8 @@
       g.stroke();
     }
     const half = ((camera.fov * Math.PI) / 180) * 0.5 * camera.aspect;
-    const def = D.config.units[u.type] || {};
-    const tiles = st.flight ? D.FPFlight.RECON_RADIUS : def.weapon ? def.weapon.range : 3;
+    const gun = D.Pilot.weaponOf(u);
+    const tiles = st.flight ? D.FPFlight.RECON_RADIUS : gun ? gun.range : 3;
     g.fillStyle = 'rgba(255,240,180,0.18)';
     g.beginPath();
     g.moveTo(s.x, s.y);
@@ -1935,6 +2407,14 @@
     g.beginPath();
     g.arc(s.x, s.y, T * 0.65, 0, Math.PI * 2);
     g.stroke();
+    if (st.mark) {
+      const p = D.Renderer.worldToScreen(game, st.mark.x, st.mark.y);
+      g.strokeStyle = '#7dffb0';
+      g.beginPath();
+      g.moveTo(p.x - 7, p.y - 7); g.lineTo(p.x + 7, p.y + 7);
+      g.moveTo(p.x + 7, p.y - 7); g.lineTo(p.x - 7, p.y + 7);
+      g.stroke();
+    }
     if (st.aim && st.aim.entity) {
       const p = live ? spot(st.aim.entity) : D.Renderer.worldToScreen(game, st.aim.x, st.aim.y);
       g.strokeStyle = '#ff5040';
@@ -2051,6 +2531,9 @@
     st.prevSpeed = game.speedMult || 1;
     st.recoil = st.shake = st.hurt = 0;
     st.lostLock = false;
+    st.steady = st.rayFrom = 0;
+    st.zoomShown = false;
+    resetControls();
     syncResume();
     els.hit.classList.remove('show');
     // A focused menu button must not take keys meant for driving.
@@ -2111,12 +2594,22 @@
         turn: (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0),
         lift: (keys.Space ? 1 : 0) - (keys.KeyC ? 1 : 0),
         boost: !!(keys.ShiftLeft || keys.ShiftRight),
+        strafe: (keys.KeyE ? 1 : 0) - (keys.KeyQ ? 1 : 0),
       },
       dt,
       terrain.heightAt,
       { w: game.map.width * T, h: game.map.height * T }
     );
-    st.look = f.heading;
+    // Let go, the view swings back behind the craft.
+    if (!st.free) {
+      const back = Math.exp(-dt * 6);
+      st.freeYaw = F().angleDiff(0, st.freeYaw) * back;
+      st.freePitch *= back;
+      if (Math.abs(st.freeYaw) + Math.abs(st.freePitch) < 0.002) st.freeYaw = st.freePitch = 0;
+    }
+    st.look = f.heading + st.freeYaw;
+    st.rayFrom = 0;
+    stepZoom(dt);
     craft.position.set(f.x, f.y, f.z);
     craft.rotation.set(f.pitch, F().yaw(f.heading), f.roll);
     // Carry the wing phase forward so that a change of pace never jumps it.
@@ -2128,19 +2621,28 @@
       w.rotation.x = Math.cos(a) * k * 0.65;
       if (w.userData.tip) w.userData.tip.rotation.z = side * -Math.cos(a) * k * 0.6;
     }
-    craft.visible = !st.cockpit;
+    // The sight looks out from the nose, clear of the craft.
+    const nose = st.cockpit || zooming();
+    craft.visible = !nose;
     craft.updateMatrixWorld(true);
 
-    if (st.cockpit) {
+    if (nose) {
       const e = craft.userData.eye;
       camera.position.copy(craft.localToWorld(new THREE.Vector3(e[0], e[1], e[2])));
-      camera.rotation.set(f.pitch - 0.18, F().yaw(f.heading), f.roll * 0.6);
+      const down = f.hover ? 0.3 : 0.18;
+      st.dip = (st.dip == null ? down : st.dip) + (down - (st.dip == null ? down : st.dip)) * (1 - Math.exp(-dt * 3));
+      camera.rotation.set(Math.max(-1.45, f.pitch - st.dip + st.freePitch), F().yaw(f.heading + st.freeYaw), (f.roll * 0.6) / st.zoom);
     } else {
       // The chase camera trails behind the craft. It is held in the craft's own frame and only
       // its swing is eased, so uneven frames cannot shake the craft on screen.
-      const slope = Math.sin(f.pitch) * 0.5 / Math.hypot(Math.cos(f.pitch), Math.sin(f.pitch) * 0.5);
-      const lead = f.speed / 10; // travel while easing in
-      const back = 15 + (f.speed / D.FPFlight.BOOST) * 3;
+      st.dip = 0.18;
+      st.hoverK = (st.hoverK || 0) + ((f.hover ? 1 : 0) - (st.hoverK || 0)) * (1 - Math.exp(-dt * 3));
+      if (!f.hover && st.hoverK < 0.002) st.hoverK = 0;
+      const tilt = f.pitch + (-0.5 - f.pitch) * st.hoverK;
+      const slope = Math.sin(tilt) * 0.5 / Math.hypot(Math.cos(tilt), Math.sin(tilt) * 0.5);
+      const lead = (f.speed / 10) * (1 - st.hoverK); // travel while easing in
+      st.flyNow += (st.flyK - st.flyNow) * (1 - Math.exp(-dt * 8));
+      const back = (15 + (f.speed / D.FPFlight.BOOST) * 3) * st.flyNow;
       const fresh = !st.camPos;
       if (fresh) {
         st.camPos = new THREE.Vector3();
@@ -2150,23 +2652,33 @@
       c.heading += F().angleDiff(c.heading, f.heading) * ease;
       c.slope += (slope - c.slope) * ease;
       c.lead += (lead - c.lead) * ease;
-      const d = F().dir(c.heading), run = Math.sqrt(1 - c.slope * c.slope), dist = back + c.lead;
-      const x = f.x - d.x * run * dist, z = f.z - d.z * run * dist;
-      const y = f.y - c.slope * back - Math.sin(f.pitch) * c.lead + 6.5;
+      const d = F().dir(c.heading + st.freeYaw), run = Math.sqrt(1 - c.slope * c.slope), dist = back + c.lead;
+      let out = run * dist, up = -c.slope * back - Math.sin(tilt) * c.lead + 6.5 * st.flyNow;
+      const arm = Math.hypot(out, up);
+      if (st.freePitch) {
+        // Looking down lifts the camera over the craft.
+        const rise = Math.max(-0.6, Math.min(1.35, Math.atan2(up, out) - st.freePitch));
+        out = Math.cos(rise) * arm;
+        up = Math.sin(rise) * arm;
+      }
+      const x = f.x - d.x * out, z = f.z - d.z * out, y = f.y + up;
       const lift = Math.max(0, terrain.heightAt(x, z) + 2.5 - y);
       c.lift = fresh ? lift : c.lift + (lift - c.lift) * (1 - Math.exp(-dt * 8));
       st.camPos.set(x, y + c.lift, z);
       camera.position.copy(st.camPos);
-      const ahead = F().dir(f.heading), along = 12 * Math.sqrt(1 - slope * slope);
+      const ahead = F().dir(f.heading + st.freeYaw);
+      const keep = Math.max(0, 1 - Math.abs(st.freeYaw) - Math.abs(st.freePitch) * 1.5);
+      const along = 12 * Math.sqrt(1 - slope * slope) * keep;
       camera.up.set(0, 1, 0);
-      camera.lookAt(f.x + ahead.x * along, f.y + slope * 12 - 4, f.z + ahead.z * along);
-      camera.rotateZ(f.roll * 0.25);
+      // In a hover the crosshair rides clear above the craft.
+      camera.lookAt(f.x + ahead.x * along, f.y + (slope * 12 - 4 + 5.5 * st.hoverK) * keep, f.z + ahead.z * along);
+      camera.rotateZ(f.roll * 0.25 * keep);
+      st.rayFrom = arm;
     }
     const fov = 70 + Math.max(0, f.speed - D.FPFlight.CRUISE) * 0.22;
-    if (Math.abs(camera.fov - fov) > 0.05) {
-      camera.fov += (fov - camera.fov) * (1 - Math.exp(-dt * 3));
-      camera.updateProjectionMatrix();
-    }
+    st.flyFov = (st.flyFov || 70) + (fov - (st.flyFov || 70)) * (1 - Math.exp(-dt * 3));
+    const shown = D.FPControls.fov(st.flyFov, st.zoom);
+    if (Math.abs(camera.fov - shown) > 0.05 || (st.zoom !== 1 && camera.fov !== shown)) setFov(shown);
     camera.updateMatrixWorld();
 
     const fv = flightView();
@@ -2213,10 +2725,12 @@
     els.hp.textContent = 'ALT ' + Math.round(f.alt || 0) + ' m';
     els.speed.textContent = Math.round(f.speed * 3.6) + ' km/h';
     els.ammo.textContent = 'Recon';
-    els.ready.textContent = f.speed > 70 ? 'BOOST' : f.pace < D.FPFlight.CRUISE ? 'SLOW' : 'CRUISE';
+    els.ready.textContent = f.hover ? 'HOVER' : f.speed > 70 ? 'BOOST' : f.pace < D.FPFlight.CRUISE ? 'SLOW' : 'CRUISE';
     els.ready.classList.add('ok');
     els.reload.style.width = ((f.speed / D.FPFlight.BOOST) * 100).toFixed(1) + '%';
-    els.target.textContent = '';
+    const a = airAim();
+    els.cross.classList.toggle('lock', !!(a && a.entity));
+    els.target.textContent = a && a.entity ? entityName(a.entity) + ' · click to attack' : '';
     const now = (st.recon || []).length;
     els.squad.innerHTML = '<b>' + now + '</b> hostiles in view · <b>' + f.spotted.size + '</b> spotted';
   }
@@ -2249,7 +2763,8 @@
     grade.uniforms.time.value = st.time % 10;
     grade.uniforms.hurt.value = st.hurt;
     // From inside, the tank's own hull and barrel stay out of sight.
-    const own = inCabin() && units.get(st.unitId);
+    // Through the sight from the chase view the gun would fill the picture.
+    const own = (inCabin() || (st.chasing && !st.flight && zooming())) && units.get(st.unitId);
     const seen = own && own.obj.visible;
     if (own) own.obj.visible = false;
     backdrop.airPass(true);
@@ -2260,6 +2775,8 @@
 
     if (st.time >= st.hudAt) {
       hud();
+      // The hints step aside once learned and return whenever the mouse is freed.
+      els.hud.classList.toggle('quiet', st.time - st.enteredAt > 25 && !st.panel && (st.locked || st.noLock));
       syncRecord();
       st.hudAt = st.time + 0.1;
     }
@@ -2328,12 +2845,9 @@
       const wait = prepare(id, () => D.FP.enter(id));
       if (wait) return wait;
       if (!D.Pilot.enter(game, u)) return Promise.resolve(false);
-      st.unitId = u.id;
-      st.look = u.facing;
-      st.pitch = -0.05;
       st.cockpit = false;
-      st.peekSide = 0;
-      st.lastHp = u.hp;
+      st.chasing = D.FPControls.prefs.chase;
+      seat(u);
       openView(u.type);
       const v = unitView(u);
       v.hull = u.facing;
@@ -2368,6 +2882,11 @@
       if (wait) return wait;
       st.flight = D.FPFlight.launch(game, terrain.heightAt);
       st.cockpit = false;
+      st.chasing = false;
+      st.flyFov = 70;
+      st.hoverK = 0;
+      st.dip = 0.18;
+      els.cross.classList.remove('lock', 'crew', 'track', 'far');
       st.look = st.flight.heading;
       st.unitId = null;
       st.aim = null;
@@ -2390,7 +2909,15 @@
     exit(reason) {
       st.pendingEnter = null;
       if (!st.active) return;
-      if (!st.flight) leaveCabin();
+      if (!st.flight) {
+        leaveCabin();
+        game.recon = null;
+      }
+      resetControls();
+      st.chasing = false;
+      st.rayFrom = 0;
+      setFov(70);
+      if (els.markRing) els.markRing.visible = false;
       st.active = false;
       st.tac3d = false;
       if (D.Command && D.Command.endInset) D.Command.endInset();
@@ -2482,11 +3009,14 @@
       if (e.ctrlKey || e.metaKey) return false;
       keys[e.code] = true;
       if (st.flight) {
-        if (e.code === 'KeyV' && !e.repeat) {
-          st.cockpit = !st.cockpit;
-          st.camPos = null;
+        if (!e.repeat) {
+          if (e.code === 'KeyV') {
+            st.cockpit = !st.cockpit;
+            st.camPos = null;
+          } else if (e.code === 'KeyH') toast(D.FPFlight.hover(st.flight) ? 'Hovering · W/S/Q/E drift · H to fly on' : 'Flying on');
+          else if (e.code === 'KeyF') directTroops();
         }
-        if (!['Escape', 'Tab', 'KeyM', 'KeyL', 'KeyK', 'KeyR', 'Slash'].includes(e.code)) {
+        if (!['Escape', 'Tab', 'KeyM', 'KeyL', 'KeyK', 'KeyR', 'Slash', 'KeyT', 'KeyZ', 'Equal', 'Minus', 'NumpadAdd', 'NumpadSubtract'].includes(e.code)) {
           e.preventDefault();
           return true;
         }
@@ -2494,7 +3024,41 @@
       switch (e.code) {
         case 'Escape':
           // Some browsers also deliver the Esc that freed the mouse.
-          if (!e.repeat && performance.now() - (st.lostAt || -1e3) > 400) D.FP.exit();
+          if (!e.repeat && st.panel) showOptions(false);
+          else if (!e.repeat && performance.now() - (st.lostAt || -1e3) > 400) D.FP.exit();
+          break;
+        case 'KeyC':
+          if (!e.repeat) {
+            st.zoomOn = false;
+            setChase(!st.chasing || st.cockpit);
+          }
+          break;
+        case 'KeyZ':
+          if (!e.repeat) toggleZoom();
+          break;
+        case 'KeyT':
+          if (!e.repeat) switchVehicle();
+          break;
+        case 'KeyE':
+          if (!e.repeat) toast((st.cruise = !st.cruise) ? 'Cruise on · S or E to stop' : 'Cruise off');
+          break;
+        case 'KeyQ':
+          st.align = true;
+          break;
+        case 'KeyS':
+        case 'ArrowDown':
+          st.cruise = false;
+          break;
+        case 'KeyB':
+          if (!e.repeat) command('advance');
+          break;
+        case 'Equal':
+        case 'NumpadAdd':
+          stepGameSpeed(1);
+          break;
+        case 'Minus':
+        case 'NumpadSubtract':
+          stepGameSpeed(-1);
           break;
         case 'Tab':
           if (!e.repeat) st.locked ? releasePointer() : lockPointer();
@@ -2546,9 +3110,14 @@
       if (!st.active && !cmd) return;
       const u = st.flight || cmd ? null : pilot();
       if (u) {
-        const fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
+        const boost = !!(keys.ShiftLeft || keys.ShiftRight);
+        let fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
+        if (!fwd && (st.cruise || boost)) fwd = 1;
         const turn = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
-        D.Pilot.setInput(u, fwd, turn, st.look);
+        if (st.align && (turn || (!keys.KeyQ && Math.abs(F().angleDiff(u.facing, st.look)) < 0.02))) st.align = false;
+        const align = !turn && (st.align || (D.FPControls.prefs.follow && fwd >= 0));
+        st.steadying = align || (!turn && !!u.pilot.align);
+        D.Pilot.setInput(u, fwd, turn, st.look, { boost, align });
       }
       prev.clear();
       for (const o of game.units) prev.set(o.id, { x: o.x, y: o.y, f: o.facing, s: o.pilot ? o.pilot.speed : null });
@@ -2591,6 +3160,7 @@
         st.shake = Math.max(0, st.shake - dt * 1.8);
         els.hurt.style.opacity = 0;
         els.targetRing.visible = false;
+        drawMark();
         consumeFx();
         syncShells(alpha);
         updateWeather(dt);
@@ -2615,7 +3185,12 @@
       const v = unitView(u);
       const before = v.hull;
       const p = interp(u, alpha);
-      st.look += F().angleDiff(before, p.f);
+      // A hull coming round to the aim leaves the view where it is.
+      const swung = F().angleDiff(before, p.f);
+      if (st.steadying) st.steady += swung;
+      else st.look += swung;
+      // The driver sees as far as the gun reaches, and a little beyond.
+      game.recon = { owner: u.owner, x: u.x, y: u.y, r: D.Pilot.sightOf(u), linger: 2 };
 
       if (st.time >= st.squadAt) {
         st.squad = D.Pilot.squad(game, u).map((o) => o.id);
@@ -2650,6 +3225,8 @@
       if (st.fireHeld || keys.Space) tryFire(false);
 
       st.aim = computeAim(u);
+      drawMark();
+      els.hull.style.transform = `rotate(${F().angleDiff(st.look, v.hull).toFixed(3)}rad)`;
       const tv = st.aim.entity && sourceView(st.aim.entity.id);
       els.targetRing.visible = !!tv;
       if (tv) {

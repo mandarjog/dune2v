@@ -126,7 +126,7 @@ describe('Pilot', () => {
     D.Pilot.enter(game, tank);
     const r = D.Pilot.fire(game, tank, { x: 80, y: 48.5 });
     assert.equal(r.ok, true);
-    assert.ok(Math.abs(r.x - (48.5 + D.config.units.combatTank.weapon.range)) < 1e-6);
+    assert.ok(Math.abs(r.x - (48.5 + D.config.units.combatTank.weapon.range * D.config.pilot.rangeScale)) < 1e-6);
   });
 
   it('commands nearby units', () => {
@@ -151,7 +151,7 @@ describe('Pilot', () => {
   });
 
   it('collides with other units instead of passing through', () => {
-    const other = D.Entities.createUnit(game, 'harvester', 'player', 50, 48.5);
+    const other = D.Entities.createUnit(game, 'harvester', 'enemy', 50, 48.5);
     D.Pilot.enter(game, tank);
     D.Pilot.setInput(tank, 1, 0);
     const min = D.Pilot.bodyRadius(tank) + D.Pilot.bodyRadius(other);

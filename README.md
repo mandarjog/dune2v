@@ -129,22 +129,38 @@ In single player, click **Enter vehicle** and then one of your vehicles, or sele
 |-------|--------|
 | W / S | Drive forward / reverse |
 | A / D | Steer |
+| Shift | Overdrive, 60% faster for up to six seconds |
+| E | Cruise control (S or E stops) |
+| Q | Turn the hull toward your aim |
 | Mouse | Aim |
 | LMB / Space | Fire |
+| Hold RMB / Z | Zoom through the gun sight |
+| Wheel | Change zoom or camera distance |
+| C | Switch between the hatch and a chase camera behind the vehicle |
 | F | Nearby units fire at your target |
+| B | Nearby units advance to that spot, fighting on the way |
 | G | Nearby units follow you |
 | X | Nearby units hold position |
+| T | Take over the vehicle under your crosshair, or the nearest one |
+| Click / right-click a map | Send your squad there / fire there |
+| + / - | Game speed |
 | V | Switch between the view from the hatch and the cockpit inside the tank |
 | Tab | Free the mouse |
 | M | Switch voice callouts between English, Multilingual and Off |
 | R | Start or stop recording a video |
 | Esc | Free the mouse, then press again to exit |
 
+The **Controls** button sets mouse sensitivity, inverts the mouse, makes the hull follow your aim, picks the chase view and hides the key hints. The game remembers these choices. The hints fade after 25 seconds and come back when you free the mouse.
+
+From the driver's seat your gun reaches twice as far as usual (80 m for a combat tank) and you see a little beyond that. Friendly vehicles step out of your way, and the hull slides along walls and around corners it clips. Units within 100 m take your orders, and those you have commanded keep answering up to 240 m away.
+
 The **Voice** button, or **M**, switches the callouts. **English**, the default, speaks English in British, French and German accents in turn. **Multilingual** cycles through English, Chinese, Marathi and Hindi, and only subtitles a line the browser has no voice for. The game remembers whichever of the two you last chose.
 
 The **Record** button, or **R**, records the 3D view with its sound effects in a vehicle or the ornithopter. Stopping or leaving the view downloads the clip. Clips leave out the HUD and the spoken voice callouts.
 
 While you drive, each tank has weak spots, and the target label names the one under your crosshair. Two hits on the **tracks** immobilize the tank, though it can still shoot. A hit in the **crew** compartment is critical: the first sets it belching smoke and the second destroys it. Hits elsewhere do normal damage.
+
+An aimed shot always finds the weak spot within the vehicle's normal range (40 m for a combat tank). Beyond that the chance falls steadily to 20% at full reach, and the target label shows it. A shot that misses the weak spot still does normal damage.
 
 **V** takes you inside the tank, into a crew compartment of that army's pattern. Its vision port swings round after your aim. Press **V** again to come back up.
 
@@ -172,6 +188,8 @@ Wind gusts blow dust across the map from time to time, alternating between south
 ### Ornithopter reconnaissance (single player)
 
 Click **Ornithopter** or press **O** to take off from your base. Steer with the mouse, **S** slows the craft down to about 11 km/h and it keeps that pace, **W** speeds it up again, **Shift** boosts, **A/D** bank, **Space/C** climb and descend, **V** switches to the cockpit, and pressing **Esc** twice lands.
+
+**H** hovers in place. While hovering, **W/S** and **Q/E** drift forward, back and sideways. Hold the right mouse button to look around, **Z** zooms and the wheel moves the camera. Click or press **F** to send your twelve nearest troops against the enemy or to the ground under the crosshair, or click a map to send them there. **T** drops you into the vehicle under the crosshair, or the nearest one below.
 
 ### Save / refresh
 

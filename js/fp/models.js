@@ -260,7 +260,11 @@
     m.userData.wrap = !!o.wrap;
     const f = (v) => v.toFixed(3);
     const kind = o.kind; // 0 concrete, 1 painted sheet, 2 bare steel
+    const W = D.FPScars;
+    m.userData.kind = kind;
+    m.userData.worn = !!W;
     m.onBeforeCompile = (sh) => {
+      if (W) W.uniforms(sh);
       sh.uniforms.tPlan = { value: planAtlas() };
       sh.uniforms.tGrit = { value: D.FPAssets.tex.ww1detail.nor };
       sh.uniforms.tGritS = { value: D.FPAssets.tex.sand.diff };
@@ -281,7 +285,7 @@
           float bn(vec2 x){ vec2 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
             return mix(mix(bh(i), bh(i + vec2(1,0)), f.x), mix(bh(i + vec2(0,1)), bh(i + vec2(1,1)), f.x), f.y); }
           float bf(vec2 x){ return bn(x) * 0.55 + bn(x * 2.13 + 7.1) * 0.3 + bn(x * 4.37 + 3.3) * 0.15; }
-          float bSand; float bAO; float bWear; float bRust;`
+          float bSand; float bAO; float bWear; float bRust;${W ? W.PARS : ''}`
         )
         .replace('#include <map_fragment>', `
           vec3 bN = normalize(vObjN);
@@ -341,6 +345,7 @@
            // Faded paint.
            col = mix(col, vec3(bl) * vec3(1.08, 1.0, 0.9) * 1.15, smoothstep(0.42, 0.72, meso * 0.6 + macro * 0.4) * 0.4);`}
 
+           ${W && kind < 2 ? W.PAINT : ''}
            // Run-off hanging from the top of each mass.
            float s1 = bn(vec2(sq.x * 1.7, y * 0.12 + vPart.z * 9.0));
            float s2 = bn(vec2(sq.x * 6.0, y * 0.35 + 3.0));
@@ -353,6 +358,7 @@
 
            // Rust bleeds down sheet metal.
            bRust = smoothstep(0.62, 1.0, s1 * 0.45 + s2 * 0.2 + meso * 0.5 + run * 0.25 + grit.g * 0.8 - 0.08) * ${f(o.rust)} * (0.4 + 0.6 * bSide);
+           ${W ? 'bRust *= 1.0 - wPaint * 0.6;' : ''}
            col = mix(col, vec3(0.15, 0.09, 0.06) * (0.7 + lum * 0.4), bRust);
 
            // Chipped arrises.
@@ -382,6 +388,7 @@
            bSand = clamp(max(max(heap, lie * mix(0.6, 0.85, onSlab)), film) * ${f(o.dust)}, 0.0, 0.9);
            vec3 sandC = vec3(0.46, 0.335, 0.21) * (0.92 + (meso - 0.5) * 0.35 + fine * 0.5) * clamp(1.0 + (gl - 0.23) * 2.0, 0.75, 1.25);
            col = mix(col, sandC, bSand);
+           ${W ? W.DAMAGE(kind) : ''}
 
            // Contact shade where masses meet the slab and the slab meets the ground.
            bAO = 1.0 - smoothstep(0.0, 0.45, plan.r) * 0.65 * onSlab * bTop - plan.g * 0.3 * onSlab * bTop;
@@ -394,24 +401,29 @@
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
            roughnessFactor = clamp(roughnessFactor + (meso - 0.5) * 0.25, ${f(o.minRough)}, 1.0);
-           roughnessFactor = mix(roughnessFactor, 1.0, max(bSand, bRust));`
+           roughnessFactor = mix(roughnessFactor, 1.0, max(bSand, bRust));
+           ${W ? 'roughnessFactor = mix(roughnessFactor, 0.95, max(wFlat, wPaint));' : ''}`
         )
         .replace(
           '#include <metalnessmap_fragment>',
           `#include <metalnessmap_fragment>
-           metalnessFactor *= 1.0 - max(bSand, bRust);`
+           metalnessFactor *= 1.0 - max(bSand, bRust);
+           ${W ? 'metalnessFactor *= 1.0 - max(wFlat, wPaint);' : ''}`
         )
         .replace(
           '#include <normal_fragment_maps>',
           `#include <normal_fragment_maps>
-           normal = normalize(mix(normal, nonPerturbedNormal, bSand * 0.7));`
+           normal = normalize(mix(normal, nonPerturbedNormal, bSand * 0.7));
+           ${W ? 'normal = normalize(mix(normal, nonPerturbedNormal, max(wFlat * 0.5, wPaint * 0.25)) + mat3(viewMatrix) * wTilt);' : ''}`
         )
         .replace(
           '#include <aomap_fragment>',
           `#include <aomap_fragment>
            reflectedLight.indirectDiffuse *= bAO; reflectedLight.indirectSpecular *= bAO * ${f(o.spec)};
-           reflectedLight.directSpecular *= ${f(o.spec)} * (1.0 - bSand * 0.6);`
+           reflectedLight.directSpecular *= ${f(o.spec)} * (1.0 - bSand * 0.6);
+           ${W ? 'reflectedLight.indirectDiffuse *= wShade; reflectedLight.indirectSpecular *= wShade * (1.0 - wFlat * 0.7); reflectedLight.directSpecular *= 1.0 - wFlat * 0.7;' : ''}`
         );
+      if (W) sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += wGlow;');
     };
     m.customProgramCacheKey = () => 'surf-' + name;
     mats[name] = m;
@@ -433,6 +445,12 @@
     mats.glass.userData.uvScale = 1;
     mats.glow = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
     mats.glow.userData.uvScale = 1;
+    if (D.FPScars) {
+      D.FPScars.init(THREE);
+      mats.barmor = D.FPScars.worn(mats.armor);
+      mats.bglass = D.FPScars.worn(mats.glass, true);
+      mats.barmor.userData.worn = mats.bglass.userData.worn = true;
+    }
   }
 
   function palette(owner) {
@@ -1025,7 +1043,12 @@
         block(w * 0.8, 5, d * 0.8, 0, 0);
     }
     b.plan2 = bakePlan(b, w, d);
-    root.add(b.build('body'));
+    const body = b.build('body');
+    if (mats.barmor) for (const o of body.children) {
+      if (o.material === mats.armor) o.material = mats.barmor;
+      else if (o.material === mats.glass) o.material = mats.bglass;
+    }
+    root.add(body);
     root.userData = { height, smoke };
     return root;
   }
@@ -1128,8 +1151,10 @@
           if (!o.isMesh || o.parent.name === 'barrel') return;
           let still = true;
           for (let p = o; p; p = p.parent) if (p.name === 'mover' || p.name === 'turret') still = false;
-          // Metal fittings may show through a stroke; glass, machinery and bright trim may not.
-          const grade = !still || o.material === mats.glass || o.material === mats.glow || o.material === mats.armor ? 0 : o.material === mats.clad ? 1 : solid.has(o.material) ? 0.9 : 0.2;
+          // Concrete takes the stencil best, then cladding; metal fittings may cross a stroke.
+          // Glass, machinery and bright trim may not.
+          const bare = [mats.glass, mats.glow, mats.armor, mats.bglass, mats.barmor].includes(o.material);
+          const grade = !still || bare ? 0 : o.material === mats.clad ? 0.92 : solid.has(o.material) ? 1 : 0.2;
           parts.push({ geo: o.geometry, m: o.matrixWorld.clone(), grade: () => grade });
         });
         // 0.3 is where the ground meets the model (view.js buildingView), 0.8 the top of its slab.
