@@ -111,10 +111,10 @@
   }
 
   const CLOUD_VERT = `
-    attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iA; attribute vec4 iB;
+    attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iA; attribute vec4 iB; attribute vec4 iC;
     uniform vec3 sunDir; uniform float fogDen; uniform float pull; uniform float lift;
     varying vec4 vCol; varying vec2 vUv; varying vec3 vSun; varying float vUp; varying float vH;
-    varying vec4 vK; varying float vAhead; varying vec2 vQ;
+    varying vec4 vK; varying float vAhead; varying vec2 vQ; varying vec4 vC; varying vec4 vT;
     void main() {
       vCol = iCol;
       float size = iA.x, c = cos(iA.y), s = sin(iA.y);
@@ -130,6 +130,15 @@
       vQ = position.xy * 2.0;
       vec3 sv = mat3(viewMatrix) * sunDir;
       vSun = vec3(c * sv.x + s * sv.y, -s * sv.x + c * sv.y, sv.z);
+      // Blast puffs know where they sit in the whole cloud.
+      vC = vec4(0.0); vT = vec4(0.0);
+      if (iC.w > 0.0) {
+        vec3 ov = mat3(viewMatrix) * iC.xyz;
+        float expo = clamp(0.5 + dot(iC.xyz, sunDir) * 0.6 + iC.y * 0.35, 0.0, 1.0);
+        vC = vec4(ov.xy, expo, iC.w);
+        float o2 = mod(iA.z + 1.0, 4.0);
+        vT = vec4(position.x * 0.8 + 0.5 + 0.07 * sin(iC.w * 0.9), position.y * 0.8 + 0.5 + 0.07 * cos(iC.w * 0.7), mod(o2, 2.0), floor(o2 / 2.0));
+      }
       vec3 camRight = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
       float lift = dot(off, camRight.xy);
       vUp = lift / max(size, 0.01);
@@ -144,12 +153,45 @@
   const CLOUD_FRAG = `
     uniform sampler2D map; uniform vec3 fogCol; uniform vec3 sunCol; uniform vec3 ambCol;
     varying vec4 vCol; varying vec2 vUv; varying vec3 vSun; varying float vUp; varying float vH;
-    varying vec4 vK; varying float vAhead; varying vec2 vQ;
+    varying vec4 vK; varying float vAhead; varying vec2 vQ; varying vec4 vC; varying vec4 vT;
     void main() {
       float rim = 1.0 - smoothstep(0.8, 1.0, length(vQ));
       if (rim <= 0.0) discard;
       vec4 t = texture2D(map, vUv);
       t.a *= rim;
+      if (vC.w > 0.5) {
+        // Blast smoke and fire: denser billows, deeper shading, a held-back fire ramp.
+        float d2 = texture2D(map, (clamp(vT.xy, 0.02, 0.98) + floor(vT.zw + 0.5)) * 0.5).b;
+        float det = clamp((mix(t.b, d2, 0.4) - 0.5) * 1.45 + 0.5, 0.0, 1.0);
+        float wear = vK.x * (0.75 - det * 0.45);
+        float a = clamp((t.a - wear) / max(0.45, 1.0 - wear), 0.0, 1.0);
+        a = a * (0.8 + det * 0.3) * vCol.a * smoothstep(0.0, 1.0, vH);
+        if (a < 0.006) discard;
+        // Softer normals keep the billows from looking embossed.
+        vec4 soft = texture2D(map, vUv, 2.0);
+        vec2 n2 = mix(soft.rg, t.rg, 0.3) * 2.0 - 1.0;
+        vec3 n = normalize(vec3(n2 * 1.3, sqrt(max(0.05, 1.0 - dot(n2, n2)))));
+        float diff = smoothstep(-0.45, 1.0, dot(n, vSun));
+        float expo = vC.z;
+        vec3 light = ambCol * (0.45 + vUp * 0.45) * (0.4 + expo * 0.75) + sunCol * diff * (0.05 + expo * expo * 2.8);
+        light += sunCol * vAhead * (1.2 - t.a * 0.8) * vK.z * 0.8;
+        vec3 col = vCol.rgb * light * (0.8 + clamp((soft.b - 0.5) * 1.6 + 0.5, 0.0, 1.0) * 0.4);
+        if (vK.y > 0.0) {
+          // Hottest toward the heart of the blast, sooty toward its skin.
+          vec2 q = vQ + vC.xy * 0.55;
+          float core = 1.0 - smoothstep(0.1, 1.15, length(q));
+          float h = vK.y * (0.45 + core * 0.75) + (det - 0.5) * 0.7 * min(1.0, vK.y * 2.0) - (1.0 - t.a) * 0.35;
+          vec3 fire = vec3(0.55, 0.07, 0.01) * smoothstep(0.15, 0.45, h);
+          fire = mix(fire, vec3(1.7, 0.5, 0.06), smoothstep(0.4, 0.8, h));
+          fire = mix(fire, vec3(2.7, 1.35, 0.32), smoothstep(0.8, 1.15, h));
+          fire = mix(fire, vec3(3.4, 2.3, 1.0), smoothstep(1.2, 1.6, h));
+          col = col * (1.0 - smoothstep(0.1, 0.5, h) * 0.85) + fire;
+        }
+        gl_FragColor = vec4(mix(col, fogCol, vK.w), min(a, 1.0));
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        return;
+      }
       // Thin away from the wispy edges inward as the puff ages.
       float wear = vK.x * (0.75 - t.b * 0.5);
       float a = clamp((t.a - wear) / max(0.35, 1.0 - wear), 0.0, 1.0);
@@ -235,7 +277,7 @@
   }
 
   function cloudPool(THREE, group, max) {
-    const { geo, arr, send } = quadGeo(THREE, { iPos: 3, iCol: 4, iA: 4, iB: 4 }, max);
+    const { geo, arr, send } = quadGeo(THREE, { iPos: 3, iCol: 4, iA: 4, iB: 4, iC: 4 }, max);
     const U = {
       map: { value: cloudTexture(THREE) },
       fogCol: { value: new THREE.Color() },
@@ -283,7 +325,7 @@
         }
         list.length = n;
         list.sort((a, b) => b.key - a.key);
-        const { iPos, iCol, iA, iB } = arr;
+        const { iPos, iCol, iA, iB, iC } = arr;
         let m = 0;
         for (let i = 0; i < n; i++) {
           const p = list[i];
@@ -298,12 +340,24 @@
           iCol[m * 4 + 2] = c0[2] + (c1[2] - c0[2]) * t;
           const fin = Math.min(1, p.age / (p.fin || Math.min(0.4, p.life * 0.12)));
           iCol[m * 4 + 3] = p.a * fin * (1 - t * t * 0.6) * Math.min(1, (1 - t) * 2.5) * (K.on ? (K.thin) : 1);
-          iA[m * 4] = (p.s0 + (p.s1 - p.s0) * Math.pow(t, 0.6)) * 1.15 * (K.air ? 1 + Math.min(0.6, Math.max(0, Math.sqrt(p.key) - 40) / 300) : K.smoke);
+          const grow = p.grow ? 0.55 * (1 - Math.exp(-p.age * p.grow)) + 0.45 * Math.pow(t, 0.7) : Math.pow(t, 0.6);
+          iA[m * 4] = (p.s0 + (p.s1 - p.s0) * grow) * 1.15 * (K.air ? 1 + Math.min(0.6, Math.max(0, Math.sqrt(p.key) - 40) / 300) : K.smoke);
           iA[m * 4 + 1] = p.rot;
           iA[m * 4 + 2] = p.tex;
           iA[m * 4 + 3] = t * 0.6;
           iB[m * 4] = p.g;
-          iB[m * 4 + 1] = p.heat ? p.heat * Math.max(0, 1 - p.age / p.burn) ** 1.5 : 0;
+          if (p.o) {
+            // Blast puffs hold their heat, then cool from the outside in.
+            const k = p.heat ? Math.max(0, 1 - p.age / p.burn) : 0;
+            iB[m * 4 + 1] = k > 0 ? p.heat * Math.pow(k, 0.8) : 0;
+            iC[m * 4] = p.o[0];
+            iC[m * 4 + 1] = p.o[1];
+            iC[m * 4 + 2] = p.o[2];
+            iC[m * 4 + 3] = 1 + p.age + p.tex * 1.7;
+          } else {
+            iB[m * 4 + 1] = p.heat ? p.heat * Math.max(0, 1 - p.age / p.burn) ** 1.5 : 0;
+            iC[m * 4 + 3] = 0;
+          }
           iB[m * 4 + 2] = p.solid ? 0.3 : 1;
           iB[m * 4 + 3] = p.tall || 1;
           m++;
@@ -669,6 +723,8 @@
   const EMBER = [1.2, 0.2, 0.03];
   const SOOT = [0.035, 0.031, 0.028];
   const SOOT2 = [0.17, 0.165, 0.16];
+  const CHAR = [0.07, 0.062, 0.056];
+  const ASH = [0.24, 0.225, 0.21];
   const GREY = [0.3, 0.29, 0.28];
   const GREY2 = [0.42, 0.4, 0.38];
   const CORDITE = [0.5, 0.47, 0.44];
@@ -794,46 +850,63 @@ const DUST = [0.75, 0.52, 0.32];
         s *= 0.95;
         const up0 = onHull ? 1.3 : 0.2;
         const y = g + up0;
-        // A very short, dim flash: high explosive buried in sand barely glows.
-        const fl = count(onHull ? 8 : 4);
+        const lift = 0.6 + s * 0.5;
+        // A short, contained flash: high explosive buried in sand glows only briefly.
+        const fl = count(onHull ? 9 : 6);
         for (let i = 0; i < fl; i++) {
-          cloud(x + rnd(0.6 * s), y + 0.4 + Math.random() * s, z + rnd(0.6 * s), {
-            vx: rnd(3), vy: rr(2, 6) * s, vz: rnd(3), drag: 3, life: 1.6 + Math.random(), s0: 1.2 * s, s1: 4 * s, a: 0.75,
-            c0: SOOT.map((v, k) => v * 2 + C.earth[k] * 0.3), c1: C.burnt, heat: onHull ? 1.6 : 1.25, burn: rr(0.25, 0.45) * (onHull ? 1.3 : 0.8), fin: 0.02, g,
+          const a = (i / fl) * TAU + rnd(0.4), r = i < 2 ? 0.2 : rr(0.6, 1);
+          const ox = Math.cos(a) * r, oz = Math.sin(a) * r, oy = i < 2 ? 0 : rr(-0.2, 0.9);
+          cloud(x + ox * 0.5 * s, y + 0.9 * s + oy * 0.4, z + oz * 0.5 * s, {
+            vx: ox * 6 * s, vy: (rr(4, 8) + oy * 5) * lift, vz: oz * 6 * s, drag: 4, rise: 1.5, life: rr(1.8, 3), s0: 1.0 * s, s1: rr(3, 4.2) * s, grow: 9, a: 0.9,
+            c0: CHAR, c1: C.burnt, o: [ox, oy, oz], heat: (onHull ? 1.4 : 1.25) * (1.15 - r * 0.4), burn: rr(0.35, 0.55) * (onHull ? 1.4 : 1), fin: 0.015, spin: 1.5, g,
           });
         }
-        spark(x, y + 1.2, z, { life: 0.08, s0: 3 * s, s1: 4 * s, a: 0.4, st: 0 });
-        // Fountain of earth with streaks fanning outward.
-        const jets = onHull ? count(3) : count(6 * s);
+        spark(x, y + 1.2, z, { life: 0.09, s0: (2.2 * s) / (K.on ? 2.5 : 1), s1: (3 * s) / (K.on ? 2.5 : 1), a: 0.3, st: 0 });
+        // Fountain of earth: fans of dark clods and the dirt they trail.
+        const jets = onHull ? count(3) : count(5 * s);
         for (let i = 0; i < jets; i++) {
-          const a = Math.random() * TAU;
-          const out = rr(1, 6) * s, up = rr(8, 17) * (0.6 + s * 0.5);
-          const vx = Math.cos(a) * out, vz = Math.sin(a) * out;
-          if (trails.length < 40 * budget()) trails.push({ x: x + vx * 0.03, y: y + 0.3, z: z + vz * 0.03, vx, vy: up, vz, g, life: rr(0.6, 1.0), acc: 0, s: s * rr(0.5, 0.9), fire: false });
-          cloud(x + rnd(0.5), y + 0.6, z + rnd(0.5), {
-            vx: vx * 0.6, vy: up * 1.1, vz: vz * 0.6, drag: 2.8, rise: 1.0, life: rr(2.5, 4.5), s0: 1.2 * s, s1: rr(4.5, 7) * s, a: 0.55,
-            c0: C.earth, c1: C.burnt, solid: true, fin: 0.04, wait: i * 0.01, g,
+          const a = (i / jets) * TAU + rnd(0.5);
+          const out = rr(1.5, 7.5) * lift, up = rr(10, 20) * lift;
+          const ox = Math.cos(a), oz = Math.sin(a);
+          const vx = ox * out, vz = oz * out;
+          if (trails.length < 40 * budget()) trails.push({ x: x + vx * 0.02, y: y + 0.3, z: z + vz * 0.02, vx, vy: up, vz, g, life: rr(0.7, 1.1), acc: 0, s: s * rr(0.55, 0.95), fire: false });
+          // A plume of earth that shoots up and hangs, then settles.
+          const k = out / (8 * lift);
+          cloud(x + ox * 0.4, y + 0.8, z + oz * 0.4, {
+            vx: vx * 1.1, vy: up * 1.15, vz: vz * 1.1, drag: 3.2, rise: 1.2, life: rr(2.8, 4.5), s0: 0.9 * s, s1: rr(3.8, 5.8) * s, grow: 5, a: 0.62,
+            c0: K.on ? C.dark : C.earth, c1: C.burnt, o: [ox * k, rr(0, 0.8), oz * k], solid: true, fin: 0.05, wait: 0.03 + i * 0.012, spin: 0.8, g,
           });
+          if (!onHull) {
+            for (let j = 0, m = count(3); j < m; j++) {
+              const f = rr(0.6, 1.1);
+              cloud(x, y + 0.4, z, {
+                vx: vx * f + rnd(1.5), vy: up * f, vz: vz * f + rnd(1.5), grav: 13, drag: 0.2, life: rr(1.0, 1.5), s0: rr(0.16, 0.26) * s, s1: rr(0.2, 0.3) * s, a: 1,
+                c0: C.earth, c1: C.earth, solid: true, fin: 0.02, g,
+              });
+            }
+          }
         }
         // Column of dirty smoke.
-        for (let i = 0, n = count(onHull ? 8 : 5 * s); i < n; i++) {
-          cloud(x + rnd(1), y + 1 + i * 0.8 * s, z + rnd(1), {
-            vx: rnd(1.5), vy: rr(1.5, 4), vz: rnd(1.5), drag: 0.8, rise: 0.7, life: rr(4, 6.5), s0: 2.2 * s, s1: rr(7, 10) * s, a: 0.38,
-            c0: onHull ? [0.08, 0.075, 0.07] : [0.14, 0.12, 0.1], c1: C.burnt, wait: 0.1 + i * 0.05, g,
+        for (let i = 0, n = count(onHull ? 9 : 6 * s); i < n; i++) {
+          const a = Math.random() * TAU, h = i / n, r = rr(0.4, 1);
+          const ox = Math.cos(a) * r, oz = Math.sin(a) * r;
+          cloud(x + ox * 0.8, y + 1 + h * 2.5 * s, z + oz * 0.8, {
+            vx: ox * (onHull ? 4.5 : 2.5) * s, vy: (3 + h * (onHull ? 6 : 9)) * lift, vz: oz * (onHull ? 4.5 : 2.5) * s, drag: 2, rise: 1.6, life: rr(4, 6.5), s0: 1.6 * s, s1: rr(5, 7.5) * s, grow: 3, a: 0.5,
+            c0: onHull ? CHAR : C.dark.map((v) => v * (K.on ? 0.9 : 0.6)), c1: C.burnt, o: [ox, h * 1.6 - 0.7, oz], wait: 0.08 + i * 0.03, fin: 0.2, spin: 0.6, g,
           });
         }
         // Dust surge rolling out along the ground.
         for (let i = 0, n = count(8 * s); i < n; i++) {
           const a = (i / n) * TAU + rnd(0.3), sp = rr(6, 11) * s;
-          cloud(x + Math.cos(a), g + 0.8, z + Math.sin(a), {
-            vx: Math.cos(a) * sp, vy: rr(0.5, 1.8), vz: Math.sin(a) * sp, drag: 2.2, life: rr(2.5, 4.5), s0: 1.5 * s, s1: rr(4.5, 7) * s, a: 0.38,
-            c0: C.dust2, c1: DUST, fin: 0.06, g,
+          cloud(x + Math.cos(a), g + 0.6, z + Math.sin(a), {
+            vx: Math.cos(a) * sp, vy: rr(0.3, 1.2), vz: Math.sin(a) * sp, drag: 2.2, life: rr(2.5, 4.5), s0: 1.5 * s, s1: rr(4, 6) * s, a: 0.36,
+            c0: C.dust2, c1: DUST, fin: 0.06, g: g - 0.6,
           });
         }
         if (distTo(x, z) < 140) {
-          for (let i = 0; i < (onHull ? 6 : 22) * s; i++) {
-            const a = Math.random() * TAU, sp = rr(2, 9) * s, k = rr(0.6, 1.3);
-            bit({ x, y: y + 0.4, z, vx: Math.cos(a) * sp, vy: rr(7, 17), vz: Math.sin(a) * sp, s: rr(0.025, 0.08) * s, life: 2.4, ground: g }, 0.2 * k, 0.14 * k, 0.09 * k);
+          for (let i = 0; i < (onHull ? 6 : 26) * s; i++) {
+            const a = Math.random() * TAU, sp = rr(2, 7) * s, k = rr(0.6, 1.3);
+            bit({ x, y: y + 0.4, z, vx: Math.cos(a) * sp, vy: rr(7, 18), vz: Math.sin(a) * sp, s: rr(0.04, 0.09) * s, life: 2.8, ground: g }, 0.16 * k, 0.11 * k, 0.07 * k);
           }
         }
         flash(x, y + 2, z, 110 * s, 0.25);
@@ -843,20 +916,53 @@ const DUST = [0.75, 0.52, 0.32];
 
       /** Fuel and ammunition going up inside a hull. */
       function fireball(x, g, z, s) {
-        const y = g + 1.5;
-        spark(x, y + 1, z, { life: 0.12, s0: 5 * s, s1: 7 * s, a: 0.35, c0: FIRE, c1: EMBER, st: 0 });
-        for (let i = 0, n = count(16 * s); i < n; i++) {
-          const a = Math.random() * TAU, r = Math.random();
-          cloud(x + Math.cos(a) * r * s, y + Math.random() * 1.5 * s, z + Math.sin(a) * r * s, {
-            vx: Math.cos(a) * rr(2, 6) * s, vy: rr(3, 10) * s, vz: Math.sin(a) * rr(2, 6) * s, drag: 2.2, rise: 2.4,
-            life: rr(3.5, 6.5), s0: rr(2.2, 3.4) * s, s1: rr(6, 9) * s, a: 0.85, c0: SOOT, c1: SOOT2,
-            heat: rr(0.9, 1.8) * (1.1 - r * 0.4), burn: rr(0.7, 1.6), fin: 0.03, spin: 0.8, wait: Math.random() * 0.25 * s, g,
+        const y = g + 1.2 + 0.8 * s;
+        const fk = K.on ? 0.4 : K.air ? 0.7 : 1;
+        spark(x, y + 0.5, z, { life: 0.1, s0: 3 * s * fk, s1: 4 * s * fk, a: 0.3, c0: FIRE, c1: EMBER, st: 0 });
+        const sp = 0.5 + s * 0.5;
+        // Hot heart of the fireball, the last part to cool.
+        for (let i = 0, n = count(5 * s); i < n; i++) {
+          const ox = rnd(0.45), oy = rnd(0.4), oz = rnd(0.45);
+          cloud(x + ox * s, y + oy * s, z + oz * s, {
+            vx: ox * 6 * sp, vy: (rr(4.5, 7) + oy * 4) * sp, vz: oz * 6 * sp, drag: 2.6, rise: 2.6,
+            life: rr(4, 6), s0: 1.8 * s, s1: rr(4.8, 6) * s, grow: 7, a: 0.95, c0: CHAR, c1: ASH,
+            o: [ox, oy, oz], heat: rr(1.25, 1.45), burn: rr(1.3, 1.8), fin: 0.02, spin: 1.2, g,
+          });
+        }
+        // Rolling lobes around it that blacken into billowing smoke.
+        for (let i = 0, n = count(14 * s); i < n; i++) {
+          const a = i * 2.4 + rnd(0.4), oy = -0.5 + (1.5 * (i + Math.random())) / n;
+          const w = Math.sqrt(Math.max(0, 1 - oy * oy)) * rr(0.75, 1.15);
+          const ox = Math.cos(a) * w, oz = Math.sin(a) * w, v = rr(7, 12.5) * sp;
+          const p = cloud(x + ox * 0.8 * s, y + oy * 0.6 * s, z + oz * 0.8 * s, {
+            vx: ox * v, vy: (5.5 + oy * 6) * sp + rnd(2), vz: oz * v, drag: 3, rise: rr(2.4, 3.8),
+            life: rr(4, 7), s0: rr(1.3, 2) * s, s1: rr(3.8, 5.8) * s, grow: 6, a: 0.9, c0: CHAR, c1: ASH,
+            o: [ox, oy, oz], heat: rr(0.8, 1.2), burn: rr(0.7, 1.4), fin: 0.03, wait: Math.random() * 0.12 * s, g,
+          });
+          p.spin = (i % 2 ? 1 : -1) * rr(0.4, 0.9);
+        }
+        // One or two tongues of burning fuel thrown clear of the ball.
+        for (let i = 0, n = count(3); i < n; i++) {
+          const a = Math.random() * TAU, ox = Math.cos(a) * 0.8, oz = Math.sin(a) * 0.8, oy = rr(0.4, 1);
+          cloud(x + ox * s, y + oy * s, z + oz * s, {
+            vx: ox * 14 * sp, vy: (7 + oy * 10) * sp, vz: oz * 14 * sp, drag: 3.4, rise: 3,
+            life: rr(3.5, 5.5), s0: 1.2 * s, s1: rr(3, 4.2) * s, grow: 6, a: 0.9, c0: CHAR, c1: ASH,
+            o: [ox, oy, oz], heat: 1.1, burn: rr(0.8, 1.2), fin: 0.03, spin: 1, wait: 0.05 + i * 0.06, g,
+          });
+        }
+        // A stem of smoke drawn up after the rising ball.
+        for (let i = 0, n = count(7 * s); i < n; i++) {
+          const a = Math.random() * TAU, ox = Math.cos(a) * 0.7, oz = Math.sin(a) * 0.7;
+          cloud(x + ox * 1.3 * s, g + 0.8 + 0.4 * s, z + oz * 1.3 * s, {
+            vx: ox * 2, vy: rr(1, 4) * sp, vz: oz * 2, drag: 1.2, rise: 1.1,
+            life: rr(3.5, 5.5), s0: 1.6 * s, s1: rr(3.6, 5) * s, grow: 3, a: 0.8, c0: CHAR, c1: ASH,
+            o: [ox, -0.5, oz], heat: 0.95, burn: rr(0.8, 1.3), fin: 0.15, wait: 0.05 + (i / n) * 1.1, g: g - 0.8,
           });
         }
         for (let i = 0, n = count(10); i < n; i++) {
-          const a = (i / n) * TAU, sp = rr(7, 12) * s;
-          cloud(x + Math.cos(a) * 1.5, g + 0.8, z + Math.sin(a) * 1.5, {
-            vx: Math.cos(a) * sp, vy: 1.2, vz: Math.sin(a) * sp, drag: 2.4, life: rr(2.5, 4), s0: 1.5 * s, s1: 6 * s, a: 0.35, c1: DUST, c0: C.dust2, g,
+          const a = (i / n) * TAU, v = rr(7, 12) * s;
+          cloud(x + Math.cos(a) * 1.5, g + 0.5, z + Math.sin(a) * 1.5, {
+            vx: Math.cos(a) * v, vy: 0.6, vz: Math.sin(a) * v, drag: 2.4, life: rr(2.5, 4), s0: 1.8 * s, s1: 6.5 * s, a: 0.26, c1: DUST, c0: C.dust2, g: g - 0.8,
           });
         }
         for (let i = 0; i < 2; i++) if (trails.length < 60) trails.push({ x, y, z, vx: rnd(9), vy: rr(8, 13), vz: rnd(9), g, life: 1.3, acc: 0, s: 0.6, fire: true });
@@ -866,7 +972,7 @@ const DUST = [0.75, 0.52, 0.32];
             bit({ x, y: y + 0.6, z, vx: rnd(9), vy: rr(6, 14), vz: rnd(9), s: rr(0.06, 0.2), flat: 0.25, life: rr(5, 9), ground: g }, 0.04, 0.035, 0.03);
           }
         }
-        flash(x, y + 2.5, z, 320 * s, 0.9);
+        flash(x, y + 2.5, z, 220 * s, 0.7);
         scorch(x, z, 5 * s, 60);
         smog = Math.min(1, smog + 0.12 * s);
       }
@@ -1407,9 +1513,9 @@ const DUST = [0.75, 0.52, 0.32];
             const every = 0.025 / Math.max(0.4, budget());
             while (t.acc > every) {
               t.acc -= every;
-              if (t.fire) cloud(t.x, t.y, t.z, { life: 1.1, s0: 0.3, s1: 1.3, a: 0.25, c0: SOOT2, c1: SOOT2, heat: 1.2, burn: 0.15, g: t.g, fin: 0.02 });
+              if (t.fire) cloud(t.x, t.y, t.z, { life: 1.1, s0: 0.3, s1: 1.3, a: 0.25, c0: SOOT2, c1: SOOT2, heat: 0.9, burn: 0.2, o: [0, 0.3, 0], g: t.g, fin: 0.02 });
               else cloud(t.x - t.vx * t.acc + rnd(0.25), t.y - t.vy * t.acc, t.z - t.vz * t.acc + rnd(0.25), {
-                vx: t.vx * 0.25, vy: t.vy * 0.25, vz: t.vz * 0.25, drag: 2.5, grav: 2, life: rr(0.7, 1.3), s0: rr(0.7, 1.1) * t.s, s1: rr(1.6, 2.6) * t.s, a: 0.5 * Math.min(1, t.life * 3), tall: 1.6, c0: C.earth, c1: C.burnt, solid: true, fin: 0.03, g: t.g,
+                vx: t.vx * 0.25, vy: t.vy * 0.25, vz: t.vz * 0.25, drag: 2.5, grav: 2, life: rr(0.7, 1.3), s0: rr(0.7, 1.1) * t.s, s1: rr(1.6, 2.6) * t.s, a: 0.5 * Math.min(1, t.life * 3), tall: 1.6, c0: K.on ? C.dark : C.earth, c1: C.burnt, o: [t.vx * 0.08, 0.2, t.vz * 0.08], solid: true, fin: 0.03, g: t.g,
               });
             }
             if (t.fire) glow.put(t.x, t.y, t.z, 5, 2, 0.5, 1, 0.25, t.vx, t.vy, t.vz, 0.04);
