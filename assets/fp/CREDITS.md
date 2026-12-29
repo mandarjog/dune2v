@@ -13,5 +13,10 @@ Other textures from [Poly Haven](https://polyhaven.com), released under CC0.
 - concrete: concrete_wall_008
 - panel: concrete_panels
 - cladding: worn_corrugated_iron
+- worm: blended from rock_boulder_cracked and tiger_rock
+- ww1, ww1detail: riveted plate and surface detail baked from rusty_metal_04, blue_metal_plate, rusty_painted_metal, weathered_planks and hessian_230
 
-Soldier model: Quaternius Ultimate Modular Men "Swat", CC0 (via cinevva.com).
+Soldier model (soldier_ww1): ["World War I Soldier" by Mint](https://mint.gg/free-3d-models/world-war-i-soldier), CC0, re-rigged.
+Soldier animations: [Mesh2Motion](https://github.com/Mesh2Motion/mesh2motion-app), CC0, retargeted.
+
+The tanks are modelled in code (js/fp/ww1.js).

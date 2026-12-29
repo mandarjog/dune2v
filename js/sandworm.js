@@ -390,9 +390,10 @@
         const dx = prey.x - worm.x;
         const dy = prey.y - worm.y;
         const len = Math.hypot(dx, dy) || 1;
-        // Stay on danger terrain when possible
-        const nx = worm.x + (dx / len) * speed * dt;
-        const ny = worm.y + (dy / len) * speed * dt;
+        // Stay on danger terrain when possible, without overshooting the prey.
+        const step = Math.min(len, speed * dt);
+        const nx = worm.x + (dx / len) * step;
+        const ny = worm.y + (dy / len) * step;
         const ntx = Math.floor(nx);
         const nty = Math.floor(ny);
         if (isDangerTerrain(game, ntx, nty) || isDangerTerrain(game, Math.floor(worm.x), Math.floor(worm.y))) {

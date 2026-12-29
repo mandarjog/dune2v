@@ -246,13 +246,16 @@
       return l && l.hp > 0 && l.pilot ? l : null;
     },
 
+    /** Where an escort tries to be, in map tiles. */
+    slotOf(game, o, leader) {
+      const slot = escortSlot(leader, Math.max(0, leader.pilot.escort.indexOf(o.id)));
+      if (walkable(game.map, slot.x, slot.y)) return slot;
+      return { x: leader.x - Math.cos(leader.facing) * 1.2, y: leader.y - Math.sin(leader.facing) * 1.2 };
+    },
+
     /** Drive an escort toward its formation slot behind the pilot. */
     tickEscort(game, o, leader, dt, allowRepath) {
-      const i = Math.max(0, leader.pilot.escort.indexOf(o.id));
-      let slot = escortSlot(leader, i);
-      if (!walkable(game.map, slot.x, slot.y)) {
-        slot = { x: leader.x - Math.cos(leader.facing) * 1.2, y: leader.y - Math.sin(leader.facing) * 1.2 };
-      }
+      const slot = D.Pilot.slotOf(game, o, leader);
       const dx = slot.x - o.x;
       const dy = slot.y - o.y;
       const d = Math.hypot(dx, dy);

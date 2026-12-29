@@ -1,0 +1,1140 @@
+/* global Dune2 */
+/**
+ * First World War armor for every vehicle. Each house fields one nation's tanks:
+ * Atreides the United States, Harkonnen Germany and Ordos the United Kingdom.
+ * Models face local -z and sit on y = 0, in meters.
+ */
+(function (global) {
+  'use strict';
+  const D = (global.Dune2 = global.Dune2 || {});
+  let THREE = null;
+  const HALF = Math.PI / 2;
+  const TAU = Math.PI * 2;
+  const nations = {};
+
+  const NATION_OF = { atreides: 'usa', harkonnen: 'ger', ordos: 'uk' };
+
+  // ---------- liveries ----------
+  const LIVERY = {
+    // Olive drab with a two-tone soft camouflage, as on the Tank Corps' 1918 machines.
+    usa: {
+      country: 'United States', base: '#5c5634', trim: '#4a452c', accent: '#8a2a20',
+      scheme: { camo: ['#6c6040', '#46472e', 0.85, false] }, camo: 1,
+    },
+    // Field grey under hand-painted 1918 camouflage patches.
+    ger: {
+      country: 'Germany', base: '#5d5f55', trim: '#484a43', accent: '#151515',
+      scheme: { camo: ['#6a5440', '#4c5444', 0.8, false] }, camo: 1,
+    },
+    // Khaki brown with the white-red-white recognition stripes.
+    uk: {
+      country: 'United Kingdom', base: '#6b5a3e', trim: '#54462f', accent: '#8c2a1e',
+      scheme: { camo: ['#5a4c34', '#7a6a4a', 0.6, false] }, camo: 1,
+    },
+  };
+
+  function livery(id) {
+    if (nations[id]) return nations[id];
+    const A = D.FPArmor;
+    const L = LIVERY[id];
+    const p = A.paint;
+    const N = Object.assign({ id }, L, {
+      mat: A.material(L.scheme),
+      plate: p('plate', L.base, { camo: L.camo }),
+      plain: p('paint', L.base, { camo: L.camo }),
+      trim: p('paint', L.trim),
+      trimPlate: p('plate', L.trim, { scale: 2.4 }),
+      strap: p('paint', L.trim, { wear: 0.8 }),
+      steel: p('steel', '#5a5752'),
+      gun: p('steel', '#3a3836'),
+      track: p('track', '#4c4640'),
+      trackIn: p('track', '#2a2622'),
+      rust: p('track', '#5a3a26'),
+      wood: p('wood', '#5e4c3a'),
+      wood2: p('wood', '#4e3a28'),
+      cloth: p('cloth', '#665c45'),
+      rope: p('cloth', '#8a7a5a'),
+      hole: p('void', '#050505'),
+      white: p('mark', '#aaa28e'),
+      black: p('mark', '#161514'),
+      red: p('mark', '#8e261c'),
+      yellow: p('mark', '#b48a2a'),
+      blue: p('mark', '#2c4a7a'),
+      brass: p('brass', '#a08048'),
+      lamp: p('mark', '#8d8a80'),
+    });
+    nations[id] = N;
+    return N;
+  }
+
+  // ---------- common fittings ----------
+
+  /** A running track around circles [[z, y, r]], centered at x. */
+  function track(k, N, x, w, circles, o) {
+    o = o || {};
+    const A = D.FPArmor;
+    k.side(N.trackIn, A.wrap(circles, -0.03), w - 0.04, x, 0.01);
+    if (k.low) {
+      k.side(N.track, A.wrap(circles, 0.03), w, x, 0);
+      return;
+    }
+    const path = A.walk(A.wrap(circles, 0), o.pitch || 0.2);
+    for (const s of path) {
+      // Outward normal of a counter-clockwise walk in (z, y) is (db, -da).
+      const rx = Math.atan2(-s.db, s.da);
+      const nz = s.db, ny = -s.da;
+      k.bit(N.track, w, 0.05, s.len * 0.86, x, s.b + ny * 0.01, s.a + nz * 0.01, rx);
+      k.bit(N.track, w * 0.96, 0.05, 0.035, x, s.b + ny * 0.055 + s.db * 0.03, s.a + nz * 0.055 + s.da * 0.03, rx);
+      k.bit(N.track, 0.03, 0.04, s.len * 0.5, x + w / 2, s.b - ny * 0.01, s.a - nz * 0.01, rx);
+      k.bit(N.track, 0.03, 0.04, s.len * 0.5, x - w / 2, s.b - ny * 0.01, s.a - nz * 0.01, rx);
+    }
+  }
+
+  /** Open running gear: track, sprocket, idler and road wheels. */
+  function runningGear(k, N, gap, w, circles, o) {
+    o = o || {};
+    for (const s of [-1, 1]) {
+      const x = s * gap;
+      track(k, N, x, w, circles, o);
+      const fx = x + (s * w) / 2;
+      for (const [z, y, r] of circles) {
+        if (r < 0.2) continue;
+        k.axle(o.wheel || N.trim, r * 0.8, 0.04, fx, y, z, 18);
+        k.axle(N.hole, r * 0.55, 0.05, fx, y, z, 12);
+        k.axle(N.steel, r * 0.22, 0.1, fx, y, z, 10);
+        if (!k.low) for (let i = 0; i < 6; i++) k.bit(N.trim, 0.07, r * 0.16, r * 1.3, fx, y, z, (i / 6) * Math.PI);
+      }
+      if (o.road) {
+        const [z0, z1, n, r] = o.road;
+        for (let i = 0; i < n; i++) {
+          const z = z0 + ((z1 - z0) * i) / Math.max(1, n - 1);
+          k.axle(o.wheel || N.trim, r, 0.05, fx, r + 0.06, z, 10);
+          if (!k.low) k.axle(N.steel, r * 0.35, 0.09, fx, r + 0.06, z, 6);
+        }
+      }
+    }
+  }
+
+  /** Armored frame plates covering the sides of an all-round track. */
+  function frames(k, N, gap, w, circles, inset) {
+    for (const s of [-1, 1]) {
+      track(k, N, s * gap, w, circles);
+      k.side(N.plate, D.FPArmor.wrap(circles, inset != null ? inset : -0.1), w + 0.07, s * gap, 0.015);
+    }
+  }
+
+  /** Short cannon pointing -z from the origin. Returns its length. */
+  function cannon(k, N, len, r, o) {
+    o = o || {};
+    k.tube(N.gun, r * 1.35, len * 0.4, 0, 0, -len * 0.2, 14, r * 1.45);
+    k.tube(N.gun, r * 0.85, len, 0, 0, -len / 2, 14, r * 1.15);
+    k.tube(N.steel, r * 1.6, 0.06, 0, 0, -len * 0.4, 14);
+    k.tube(N.gun, r * 1.15, r * 2.2, 0, 0, -len + r, 14);
+    if (!k.low) k.tube(N.hole, r * 0.65, 0.02, 0, 0, -len - r * 0.12, 10);
+    if (o.recoil !== false) k.tube(N.gun, r * 0.6, len * 0.45, 0, -r * 1.9, -len * 0.24, 10);
+    return len;
+  }
+
+  /** Water-cooled machine gun pointing -z. */
+  function mg(k, N, len) {
+    len = len || 0.75;
+    k.tube(N.gun, 0.045, len * 0.7, 0, 0, -len * 0.4, 10);
+    if (!k.low) {
+      for (let i = 0; i < 5; i++) k.tube(N.steel, 0.052, 0.018, 0, 0, -len * (0.1 + i * 0.15), 10);
+      k.tube(N.steel, 0.022, len * 0.3, 0, 0, -len * 0.86, 6);
+      k.ball(N.gun, 0.09, 0, 0, 0);
+    }
+    return len;
+  }
+
+  // ---------- surface fittings ----------
+  // A fitting is built facing -z in its own frame and then turned onto a face.
+  // face: 'f' front (-z), 'b' back, 'l' left (-x), 'r' right.
+  const FACE = { f: 0, b: Math.PI, l: HALF, r: -HALF };
+
+  function fit(V, k, face, x, y, z, make) {
+    const sub = D.FPArmor.kit(V.N.mat, 0, k.low);
+    make(sub);
+    k.place(sub, x, y, z, typeof face === 'number' ? face : FACE[face]);
+  }
+
+  function fixedMg(V, k, face, x, y, z, len) {
+    fit(V, k, face, x, y, z, (s) => mg(s, V.N, len));
+  }
+  function fixedGun(V, k, face, x, y, z, len, r) {
+    fit(V, k, face, x, y, z, (s) => {
+      s.cyl(V.N.plain, r * 3.2, r * 3.2, r * 6, 0, 0, 0.05, 0, 0, 0, 14);
+      cannon(s, V.N, len, r);
+    });
+  }
+  function slit(V, k, face, x, y, z, w) {
+    if (k.low) return;
+    w = w || 0.3;
+    fit(V, k, face, x, y, z, (s) => {
+      s.box(V.N.trim, w + 0.12, 0.2, 0.05, 0, 0, -0.01, 0, 0, 0, 0.01);
+      s.bit(V.N.hole, w, 0.035, 0.02, 0, 0.01, -0.035);
+      s.bit(V.N.strap, w + 0.14, 0.03, 0.08, 0, 0.08, -0.04);
+    });
+  }
+  function hatch(V, k, face, x, y, z, w, h) {
+    fit(V, k, face, x, y, z, (s) => {
+      s.box(V.N.plain, w, h, 0.05, 0, 0, -0.015, 0, 0, 0, 0.012);
+      if (k.low) return;
+      s.bit(V.N.hole, w + 0.03, h + 0.03, 0.012, 0, 0, -0.002);
+      for (const t of [-0.3, 0.3]) s.cyl(V.N.steel, 0.022, 0.022, 0.13, -w / 2, h * t, -0.04, 0, 0, 0, 6);
+      s.bit(V.N.steel, 0.03, 0.14, 0.05, w * 0.36, 0, -0.05);
+      const e = 0.05;
+      s.rivets(V.N.trim, [-w / 2 + e, h / 2 - e, -0.04], [w / 2 - e, h / 2 - e, -0.04], 0.12, 0.014);
+      s.rivets(V.N.trim, [-w / 2 + e, -h / 2 + e, -0.04], [w / 2 - e, -h / 2 + e, -0.04], 0.12, 0.014);
+    });
+  }
+  function louvre(V, k, face, x, y, z, w, h) {
+    fit(V, k, face, x, y, z, (s) => {
+      s.box(V.N.hole, w, h, 0.03, 0, 0, -0.005, 0, 0, 0, 0);
+      if (k.low) return;
+      const n = Math.max(3, Math.round(h / 0.08));
+      for (let i = 0; i < n; i++) s.bit(V.N.trim, w, 0.05, 0.02, 0, -h / 2 + ((i + 0.5) * h) / n, -0.03, -0.6);
+      s.bit(V.N.strap, w + 0.08, 0.05, 0.05, 0, h / 2, -0.02);
+      s.bit(V.N.strap, w + 0.08, 0.05, 0.05, 0, -h / 2, -0.02);
+    });
+  }
+
+  /** National marking centered on a face. */
+  function insignia(V, k, face, x, y, z, size) {
+    const N = V.N;
+    fit(V, k, face, x, y, z, (s) => {
+      if (N.id === 'ger') {
+        // Iron cross: flared arms with a pale border.
+        const cross = (mat, e, d) => {
+          for (let i = 0; i < 4; i++) {
+            const a = i * HALF;
+            const c = Math.cos(a), n = Math.sin(a);
+            const L = size / 2 + e;
+            const arm = [[size * 0.09 + e, 0], [size * 0.11 + e, L * 0.5], [size * 0.27 + e, L], [-size * 0.27 - e, L], [-size * 0.11 - e, L * 0.5], [-size * 0.09 - e, 0]];
+            s.front(mat, arm.map(([px, py]) => [px * c - py * n, px * n + py * c]), 0.008, d, 0);
+          }
+          s.box(mat, size * 0.2 + e * 2, size * 0.2 + e * 2, 0.008, 0, 0, d, 0, 0, 0, 0);
+        };
+        cross(N.white, size * 0.045, -0.006);
+        cross(N.black, 0, -0.014);
+      } else if (N.id === 'usa') {
+        // Tank Corps triangle, point down: red, blue and yellow.
+        const R = size * 0.62;
+        const tri = (i, q) => [Math.cos(HALF / 3 + (i * TAU) / 3) * q, Math.sin(HALF / 3 + (i * TAU) / 3) * q];
+        s.front(N.black, [tri(0, R * 1.1), tri(1, R * 1.1), tri(2, R * 1.1)], 0.01, -0.005, 0);
+        [N.red, N.yellow, N.blue].forEach((m, i) => s.front(m, [[0, 0], tri(i, R), tri(i + 1, R)], 0.01, -0.012, 0));
+      } else {
+        // White-red-white recognition band.
+        const h = size * 1.6;
+        [N.white, N.red, N.white].forEach((m, i) => s.box(m, size * 0.32, h, 0.012, (i - 1) * size * 0.32, 0, -0.006, 0, 0, 0, 0));
+      }
+    });
+  }
+
+  /** Seat-colored pennant on a short staff, so sides stay readable. */
+  function pennant(V, k, x, y, z) {
+    // The cloth itself is drawn for every tank at once by flags(), so it can stream in the wind.
+    k.rod(V.N.gun, 0.012, [x, y, z], [x, y + 0.6, z], 5);
+    V.staff = [x, y + 0.5, z];
+  }
+
+  function bedroll(V, k, x, y, z, len, along) {
+    const N = V.N;
+    if (along) {
+      k.tube(N.cloth, 0.15, len, x, y + 0.14, z, 12);
+      for (const t of [-0.3, 0.3]) if (!k.low) k.tube(N.wood2, 0.158, 0.04, x, y + 0.14, z + len * t, 12);
+    } else {
+      k.axle(N.cloth, 0.15, len, x, y + 0.14, z, 12);
+      for (const t of [-0.3, 0.3]) if (!k.low) k.axle(N.wood2, 0.158, 0.04, x + len * t, y + 0.14, z, 12);
+    }
+  }
+  function crate(V, k, x, y, z, w, h, d) {
+    k.box(V.N.wood, w, h, d, x, y + h / 2, z, 0, (x * 7 + z) % 0.08, 0, 0.01);
+    if (!k.low) for (const t of [-0.35, 0.35]) k.bit(V.N.wood2, 0.06, h + 0.015, d + 0.015, x + w * t, y + h / 2, z);
+  }
+  function exhaust(V, k, x, y, z, len, up) {
+    const N = V.N;
+    k.tube(N.rust, 0.11, len * 0.6, x, y, z, 12);
+    k.tube(N.rust, 0.055, len, x, y, z, 8);
+    k.rod(N.rust, 0.055, [x, y, z - len / 2], [x, y - 0.2, z - len / 2 - 0.1], 8);
+    if (up) k.rod(N.rust, 0.055, [x, y, z + len / 2], [x, y + up, z + len / 2 + 0.1], 8);
+    V.exhaust = [x, y + (up || 0), z + len / 2 + 0.1];
+  }
+  function towHook(V, k, x, y, z) {
+    if (k.low) return;
+    k.bit(V.N.steel, 0.05, 0.14, 0.16, x - 0.05, y, z);
+    k.bit(V.N.steel, 0.05, 0.14, 0.16, x + 0.05, y, z);
+  }
+  function shovel(V, k, x, y, z) {
+    if (k.low) return;
+    k.tube(V.N.wood, 0.022, 1.0, x, y + 0.03, z, 6);
+    k.bit(V.N.steel, 0.2, 0.02, 0.28, x, y + 0.03, z - 0.6);
+  }
+
+  /** Riveted cupola. */
+  function cupola(V, k, x, y, z, w, h, d) {
+    const N = V.N;
+    k.top(N.plain, round8(x, z, w / 2, d / 2, 0.12), h, y, 0.02);
+    k.box(N.trim, w + 0.06, 0.05, d + 0.02, x, y + h + 0.02, z, 0, 0, 0, 0.015);
+    slit(V, k, 'f', x, y + h * 0.6, z - d / 2, w * 0.5);
+    slit(V, k, 'l', x - w / 2, y + h * 0.6, z, d * 0.4);
+    slit(V, k, 'r', x + w / 2, y + h * 0.6, z, d * 0.4);
+  }
+  function round8(x, z, w, d, c) {
+    return [[x - w + c, z - d], [x + w - c, z - d], [x + w, z - d + c], [x + w, z + d - c], [x + w - c, z + d], [x - w + c, z + d], [x - w, z + d - c], [x - w, z - d + c]];
+  }
+  function strapRing(V, k, r, y, n) {
+    if (k.low) return;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * TAU;
+      k.add(V.N.strap, new THREE.OctahedronGeometry(0.018), Math.cos(a) * r, y, Math.sin(a) * r);
+    }
+  }
+  const both = (f) => {
+    f(-1, 'l');
+    f(1, 'r');
+  };
+
+  // ---------- assembly ----------
+
+  function Vehicle(N, low) {
+    this.N = N;
+    this.low = low;
+    this.k = D.FPArmor.kit(N.mat, 0, low);
+    this.root = new THREE.Group();
+    this.mounts = [];
+  }
+  const sub = (V, lift) => D.FPArmor.kit(V.N.mat, lift, V.low);
+
+  /**
+   * A traversing weapon mount. body(kit) draws its turret; arm(kit) draws the barrel
+   * along -z and returns its length. arc = [center, half width] limits yaw (left is positive).
+   */
+  Vehicle.prototype.mount = function (pos, body, gunAt, arm, arc) {
+    const t = new THREE.Group();
+    t.name = 'mount';
+    t.position.set(...pos);
+    if (body) {
+      const tk = sub(this, pos[1]);
+      body(tk);
+      t.add(tk.build('turretBody'));
+    }
+    const g = new THREE.Group();
+    g.name = 'gun';
+    g.position.set(gunAt[0], gunAt[1], gunAt[2]);
+    const gk = sub(this, pos[1] + gunAt[1]);
+    const len = arm(gk);
+    g.add(gk.build('barrel'));
+    const m = new THREE.Object3D();
+    m.name = 'muzzle';
+    m.position.set(0, 0, -len - 0.1);
+    g.add(m);
+    t.add(g);
+    if (arc) t.userData.arc = arc;
+    this.root.add(t);
+    this.mounts.push(t);
+    return t;
+  };
+  /** Gun in a drum mantlet set into the hull. */
+  Vehicle.prototype.casemate = function (x, y, z, len, r, arc, center) {
+    const N = this.N;
+    const R = 0.16 + r * 1.8;
+    return this.mount([x, y, z], (t) => {
+      t.cyl(N.plain, R, R, R * 1.8, 0, 0, R * 0.4, 0, 0, 0, 18);
+      t.box(N.trim, R * 1.2, R * 1.4, R * 0.6, 0, 0, -R * 0.55, 0, 0, 0, 0.02);
+    }, [0, 0, -R * 0.8], (g) => cannon(g, N, len, r), [center || 0, arc || 0.55]);
+  };
+  Vehicle.prototype.mgMount = function (x, y, z, arc, center, twin) {
+    const N = this.N;
+    return this.mount([x, y, z], (t) => t.ball(N.plain, twin ? 0.24 : 0.16, 0, 0, 0.05, twin ? 1.4 : 1), [0, 0, -0.08], (g) => {
+      twinMg(g, N, 0.8, twin);
+      return 0.8;
+    }, [center || 0, arc || 0.6]);
+  };
+  function twinMg(g, N, len, twin) {
+    if (!twin) return mg(g, N, len);
+    for (const x of [-0.14, 0.14]) {
+      const s = D.FPArmor.kit(N.mat, 0, g.low);
+      mg(s, N, len);
+      g.place(s, x, 0, 0);
+    }
+  }
+  /** Pair of side sponsons, each carrying a traversing cannon. */
+  Vehicle.prototype.sponsons = function (half, y, z, o) {
+    const { k, N } = this;
+    const out = o.out || 0.75;
+    const len = o.len || 2.4;
+    const h = o.h || 1.3;
+    both((s, f) => {
+      const pts = [[s * (half - 0.05), z - len / 2], [s * (half + out), z - len / 2 + 0.65], [s * (half + out), z + len / 2 - 0.5], [s * (half - 0.05), z + len / 2]];
+      k.top(N.plate, pts, h, y - h / 2, 0.025);
+      k.top(N.trim, pts, 0.05, y + h / 2, 0.01);
+      hatch(this, k, f, s * (half + out), y - 0.05, z + 0.2, 0.6, h * 0.75);
+      slit(this, k, f, s * (half + out + 0.04), y + 0.22, z + 0.2, 0.22);
+      // Each sponson covers from dead ahead to the beam.
+      this.casemate(s * (half + out * 0.5), y + 0.08, z - len / 2 + 0.3, o.gun || 1.4, o.r || 0.065, 0.9, -s * 0.9);
+    });
+  };
+  /** Round or faceted gun turret. */
+  Vehicle.prototype.turret = function (y, z, body, gunAt, arm) {
+    return this.mount([0, y, z], body, gunAt, (g) => {
+      g.box(this.N.trim, 0.4, 0.36, 0.22, 0, 0, 0.02, 0, 0, 0, 0.03);
+      return arm(g);
+    });
+  };
+
+  // ---------- United Kingdom ----------
+
+  function rhomboid(V, o) {
+    const { k, N } = V;
+    const { L, H, gap, w } = o;
+    const f = -L / 2, b = L / 2;
+    const c = [[f + 0.45, H * 0.68, 0.45], [f + 1.4, H - 0.25, 0.25], [b - 1.5, H - 0.25, 0.25], [b - 0.42, H * 0.42, 0.42], [b - 2.0, 0.36, 0.3], [f + 2.4, 0.36, 0.3]];
+    frames(k, N, gap, w, c, -0.09);
+    const outer = gap + w / 2 + 0.035;
+    both((s, face) => {
+      const x = s * outer;
+      // Stiffening straps, mud chutes and axle ends.
+      for (let i = 0; i < 6; i++) {
+        const z = f + 2.4 + (i * (L - 4.4)) / 5;
+        k.bit(N.strap, 0.03, H - 1.0, 0.08, x, H / 2, z);
+        k.rivets(N.trim, [x + s * 0.02, 0.6, z], [x + s * 0.02, H - 0.6, z], 0.25, 0.016);
+      }
+      for (let i = 0; i < 4; i++) k.bit(N.hole, 0.03, 0.12, 0.34, x, 0.48, f + 2.8 + i * 0.75);
+      for (const [z, y] of [c[0], c[3]]) {
+        k.axle(N.trim, 0.17, 0.08, x, y, z, 14);
+        k.axle(N.steel, 0.06, 0.16, x, y, z, 8);
+      }
+      if (!o.noMark) insignia(V, k, face, x + s * 0.01, H * 0.68, f + 1.3, 0.5);
+    });
+    const inner = (gap - w / 2) * 2;
+    k.side(N.plate, [[f + 0.8, 1.3], [f + 2.0, 0.45], [b - 1.6, 0.45], [b - 0.7, 1.0], [b - 1.3, H - 0.3], [f + 1.4, H - 0.3]], inner + 0.02, 0, 0.02);
+    return { f, b, L, H, deck: H - 0.3, outer, inner, gap };
+  }
+  function cab(V, R, w, h) {
+    const { k, N } = V;
+    const z = R.f + 1.25;
+    h = h || 0.35;
+    k.side(N.plate, [[z, 1.5], [z, R.H + h - 0.15], [z + 0.18, R.H + h], [z + 1.2, R.H + h], [z + 1.2, R.deck - 0.1]], w, 0, 0.02);
+    slit(V, k, 'f', w * 0.24, R.H - 0.05, z, 0.3);
+    slit(V, k, 'f', -w * 0.24, R.H - 0.05, z, 0.3);
+    both((s, face) => slit(V, k, face, (s * w) / 2, R.H + 0.12, z + 0.7, 0.26));
+    return z;
+  }
+  function unditching(V, R, z0, z1) {
+    const { k, N } = V;
+    const y = R.H + 0.4;
+    const x = R.inner / 2 - 0.12;
+    for (const s of [-1, 1]) {
+      k.box(N.steel, 0.05, 0.06, z1 - z0, s * x, y, (z0 + z1) / 2, 0, 0, 0, 0);
+      for (const z of [z0 + 0.15, z1 - 0.15]) k.box(N.steel, 0.05, y - R.deck, 0.06, s * x, (y + R.deck) / 2, z, 0, 0, 0, 0);
+    }
+    const zb = z1 - 0.5;
+    const W = R.outer * 2 + 0.3;
+    k.box(N.wood, W, 0.24, 0.28, 0, y + 0.15, zb, 0, 0, 0, 0.03);
+    for (const s of [-1, 1]) {
+      k.bit(N.steel, 0.12, 0.28, 0.32, s * R.gap, y + 0.15, zb);
+      if (!k.low) k.rod(N.track, 0.025, [s * R.gap, y + 0.1, zb], [s * R.gap, R.H + 0.08, zb - 1.0], 5);
+    }
+  }
+
+  const BUILD = { uk: {}, usa: {}, ger: {} };
+
+  BUILD.uk.combatTank = ['Mark V', (V) => {
+    const { k } = V;
+    const R = rhomboid(V, { L: 7.8, H: 2.35, gap: 1.15, w: 0.66 });
+    const z = cab(V, R, 1.4);
+    V.sponsons(R.outer, 1.3, -0.3, { out: 0.7 });
+    cupola(V, k, 0, R.deck, 1.7, 1.0, 0.85, 0.9);
+    fixedMg(V, k, 'f', 0, 1.85, z, 0.6);
+    exhaust(V, k, 0.5, R.deck + 0.12, 0.1, 1.8);
+    unditching(V, R, -0.9, 0.9);
+    bedroll(V, k, -0.45, R.deck, -0.2, 1.2, true);
+    pennant(V, k, -0.4, R.deck + 0.85, 2.0);
+    return { eye: [0, 4.0, -1.0], roof: [0, 2.7, z + 0.6], radius: 2.45, height: 3.0, len: 7.4 };
+  }];
+
+  BUILD.uk.siegeTank = ['Mark I', (V) => {
+    const { k, N } = V;
+    const R = rhomboid(V, { L: 8.0, H: 2.45, gap: 1.2, w: 0.6 });
+    const z = cab(V, R, 1.5, 0.4);
+    V.sponsons(R.outer, 1.35, -0.4, { out: 0.8, len: 2.7, gun: 2.1, r: 0.08 });
+    // Wooden frame that carried the anti-grenade netting.
+    for (const s of [-1, 1]) for (const zz of [-1.0, 0.8, 2.4]) k.rod(N.wood, 0.04, [s * R.inner / 2, R.deck, zz], [0, R.H + 0.75, zz], 6);
+    k.rod(N.wood, 0.05, [0, R.H + 0.75, -1.2], [0, R.H + 0.75, 2.6], 6);
+    if (!k.low) for (const s of [-1, 1]) for (let i = 1; i < 4; i++) k.rod(N.steel, 0.01, [s * (i / 4) * 0.9, R.H + 0.75 - i * 0.26, -1], [s * (i / 4) * 0.9, R.H + 0.75 - i * 0.26, 2.4], 4);
+    exhaust(V, k, 0.5, R.deck + 0.14, 0.0, 1.4, 0.5);
+    // Tail steering wheels.
+    for (const s of [-1, 1]) {
+      k.rod(N.steel, 0.06, [s * 0.4, 1.3, R.b - 1.0], [s * 0.45, 0.6, R.b + 0.9], 8);
+      k.axle(N.trim, 0.6, 0.08, s * 0.55, 0.6, R.b + 0.9, 20);
+      k.axle(N.track, 0.62, 0.06, s * 0.55, 0.6, R.b + 0.9, 20);
+      k.axle(N.steel, 0.12, 1.3, 0, 0.6, R.b + 0.9, 8);
+    }
+    pennant(V, k, 0.55, R.H + 0.4, z + 1.0);
+    return { eye: [0, 4.4, -1.2], roof: [0, 2.85, z + 0.6], radius: 2.75, height: 3.2, len: 8.6 };
+  }];
+
+  BUILD.uk.harvester = ['Mark IX', (V) => {
+    const { k, N } = V;
+    const R = rhomboid(V, { L: 9.0, H: 2.5, gap: 1.25, w: 0.62 });
+    cab(V, R, 1.4, 0.4);
+    both((s) => {
+      // The oval side doors.
+      for (const z of [-1.2, 1.0]) {
+        k.ball(N.hole, 0.5, s * (R.outer + 0.01), 1.25, z, 0.08, 1.4, 1.02);
+        k.ball(N.trim, 0.5, s * (R.outer + 0.02), 1.25, z, 0.12, 1.3, 0.92);
+        k.bit(N.steel, 0.1, 0.16, 0.04, s * (R.outer + 0.06), 1.25, z + 0.3);
+      }
+    });
+    for (let i = 0; i < 3; i++) crate(V, k, -0.4 + (i % 2) * 0.8, R.deck, -1.4 + i * 0.8, 0.7, 0.5, 0.65);
+    k.box(N.cloth, 1.6, 0.6, 1.6, 0, R.deck + 0.3, 1.8, 0, 0, 0, 0.14);
+    for (const z of [1.3, 2.3]) k.bit(N.rope, 1.64, 0.62, 0.04, 0, R.deck + 0.31, z);
+    exhaust(V, k, 0.7, R.deck + 0.7, 1.8, 1.2);
+    pennant(V, k, 0, R.H + 0.4, R.f + 2.3);
+    return { eye: [0, 4.2, -2.6], radius: 3.0, height: 3.2, len: 9 };
+  }];
+
+  BUILD.uk.mcv = ['Gun Carrier Mark I', (V) => {
+    const { k, N } = V;
+    const f = -4.2, b = 4.2;
+    frames(k, N, 1.3, 0.6, [[f + 0.4, 0.8, 0.38], [f + 1.2, 0.32, 0.26], [b - 1.0, 0.32, 0.26], [b - 0.4, 0.7, 0.38], [b - 1.0, 1.0, 0.25], [f + 1.0, 1.05, 0.25]], -0.08);
+    // Two tall cabs over the front of the tracks and an engine box at the rear.
+    both((s, face) => {
+      k.box(N.plate, 0.85, 1.5, 1.2, s * 1.3, 2.05, f + 2.2, 0, 0, 0, 0.03);
+      slit(V, k, 'f', s * 1.3, 2.4, f + 1.6, 0.4);
+      slit(V, k, face, s * 1.725, 2.4, f + 2.2);
+      insignia(V, k, face, s * 1.73, 1.8, f + 2.2, 0.4);
+    });
+    k.box(N.wood, 1.9, 0.1, 4.6, 0, 1.0, f + 3.1, 0, 0, 0, 0.01);
+    k.box(N.plate, 1.9, 0.5, 5, 0, 0.7, f + 3.2);
+    k.side(N.plate, [[1.2, 0.6], [1.2, 2.7], [3.6, 2.7], [3.9, 1.3], [3.6, 0.6]], 3.0, 0, 0.03);
+    both((s, face) => louvre(V, k, face, s * 1.5, 2.0, 2.4, 1.4, 0.6));
+    hatch(V, k, 'f', 0, 1.8, 1.2, 0.7, 1.2);
+    for (let i = 0; i < 6; i++) k.box(N.wood2, 0.25, 0.25, 3.6, -0.6 + (i % 3) * 0.6, 1.2 + Math.floor(i / 3) * 0.26, -1.2 + (i % 2) * 0.1);
+    // Derrick.
+    both((s) => k.rod(N.wood, 0.08, [s * 0.8, 2.7, 1.4], [0, 3.9, -1.4], 8));
+    k.rod(N.steel, 0.015, [0, 3.9, -1.4], [0, 1.9, -1.4], 4);
+    k.box(N.steel, 0.14, 0.2, 0.14, 0, 1.9, -1.4);
+    exhaust(V, k, 0.9, 2.8, 2.6, 1.4, 0.4);
+    pennant(V, k, 1.3, 2.8, f + 2.6);
+    return { eye: [0, 4.3, -2.4], radius: 3.0, height: 3.8, len: 8.4 };
+  }];
+
+  BUILD.uk.quad = ['Medium Mark A Whippet', (V) => {
+    const { k, N } = V;
+    const f = -2.9, b = 2.9, gap = 1.02;
+    frames(k, N, gap, 0.52, [[f + 0.4, 0.98, 0.38], [f + 1.0, 1.15, 0.22], [b - 1.0, 1.05, 0.22], [b - 0.38, 0.65, 0.36], [b - 1.1, 0.32, 0.26], [f + 1.2, 0.32, 0.26]], -0.08);
+    const x = gap + 0.295;
+    both((s, face) => {
+      for (let i = 0; i < 4; i++) k.box(N.hole, 0.03, 0.2, 0.55, s * x, 0.72, f + 1.5 + i * 0.95, 0, 0, 0, 0);
+      insignia(V, k, face, s * (x + 0.005), 0.92, f + 0.62, 0.34);
+      k.rod(N.rust, 0.06, [s * 0.6, 1.2, f + 1.3], [s * 1.02, 1.55, f + 1.6], 8);
+      k.tube(N.rust, 0.12, 1.3, s * 1.02, 1.56, f + 2.2, 12);
+    });
+    V.exhaust = [1.02, 1.56, f + 2.9];
+    k.loft(N.plate, [[f + 0.6, 1.5], [0.6, 1.65]].map(([z, t]) => ({ z, pts: [[0.74, 0.45], [0.74, t - 0.25], [0.5, t], [-0.5, t], [-0.74, t - 0.25], [-0.74, 0.45]] })));
+    k.axle(N.trim, 0.3, 1.45, 0, 0.95, f + 0.4, 16);
+    louvre(V, k, 'f', 0, 1.1, f + 0.6, 0.8, 0.2);
+    // Fixed fighting cab with a machine gun on each side.
+    k.box(N.plate, 1.5, 0.9, 2.2, 0, 0.9, 1.5);
+    k.top(N.plate, [[-0.95, 0.25], [0.0, 0.25], [1.0, 0.85], [1.05, 2.2], [0.6, 2.7], [-0.6, 2.7], [-1.05, 2.2]], 1.3, 1.4, 0.025);
+    slit(V, k, 'f', 0.5, 2.4, 0.55, 0.25);
+    hatch(V, k, 'b', 0, 2.0, 2.7, 0.6, 1.0);
+    k.cyl(N.trim, 0.3, 0.3, 0.08, 0, 2.73, 1.6);
+    V.mgMount(-0.45, 2.2, 0.25, 0.7);
+    V.mgMount(1.04, 2.15, 1.6, 1.0, -HALF);
+    V.mgMount(-1.02, 2.15, 1.4, 1.0, HALF);
+    V.mgMount(0.82, 2.15, 2.45, 0.8, -2.4);
+    pennant(V, k, -0.5, 2.7, 2.4);
+    return { eye: [0, 3.9, 1.6], roof: [0, 2.75, 1.2], radius: 2.0, height: 2.8, len: 5.2 };
+  }];
+
+  BUILD.uk.trike = ['Medium Mark D', (V) => {
+    const { k, N } = V;
+    const f = -2.3, b = 2.3;
+    frames(k, N, 0.85, 0.42, [[f + 0.3, 1.15, 0.3], [f + 0.9, 1.4, 0.2], [b - 0.4, 0.95, 0.3], [b - 0.9, 0.3, 0.25], [f + 1.2, 0.3, 0.25]], -0.07);
+    both((s, face) => {
+      insignia(V, k, face, s * 1.1, 0.95, f + 1.0, 0.38);
+      hatch(V, k, face, s * 1.095, 0.8, 0.3, 0.55, 0.6);
+    });
+    k.side(N.plate, [[f + 0.5, 0.9], [f + 1.0, 0.4], [b - 0.5, 0.4], [b - 0.3, 1.05], [0.6, 1.35], [f + 1.0, 1.4]], 1.3, 0, 0.02);
+    // Circular fixed cupola at the front.
+    k.cyl(N.plain, 0.62, 0.68, 0.75, 0, 1.72, f + 1.65, 0, 0, 0, 24);
+    k.cyl(N.trim, 0.66, 0.66, 0.06, 0, 2.1, f + 1.65, 0, 0, 0, 24);
+    strapRingAt(V, k, 0.66, 1.55, f + 1.65);
+    strapRingAt(V, k, 0.63, 2.0, f + 1.65);
+    V.mgMount(0, 1.8, f + 1.02, 0.8);
+    V.mgMount(0.6, 1.8, f + 1.5, 0.9, -1.3);
+    V.mgMount(-0.6, 1.8, f + 1.5, 0.9, 1.3);
+    exhaust(V, k, 0.3, 1.42, 1.1, 1.0);
+    bedroll(V, k, -0.3, 1.3, 1.1, 0.9, true);
+    pennant(V, k, -0.5, 1.35, 0.5);
+    return { eye: [0, 3.2, -0.4], roof: [0, 2.12, f + 1.5], radius: 1.6, height: 2.2, len: 4.2 };
+  }];
+  function strapRingAt(V, k, r, y, z) {
+    if (k.low) return;
+    const s = sub(V, 0);
+    strapRing(V, s, r, y, 20);
+    k.place(s, 0, 0, z);
+  }
+
+  // ---------- United States ----------
+
+  BUILD.usa.trike = ['Ford 3-Ton M1918', (V) => {
+    const { k, N } = V;
+    runningGear(k, N, 0.85, 0.36, [[-1.75, 0.72, 0.4], [-1.2, 0.3, 0.25], [1.6, 0.36, 0.3]], { road: [-0.9, 1.1, 8, 0.1], pitch: 0.16 });
+    both((s, face) => {
+      k.side(N.trimPlate, [[-1.7, 0.75], [-1.2, 0.45], [1.5, 0.45], [1.5, 0.6]], 0.05, s * 1.06, 0.01);
+      k.tube(N.rust, 0.07, 1.2, s * 0.5, 1.3, 1.3, 10);
+      k.rod(N.trim, 0.04, [s * 0.4, 0.7, 1.7], [s * 0.25, 0.08, 2.6], 6, 0.03);
+    });
+    V.exhaust = [0.5, 1.3, 1.95];
+    k.side(N.plate, [[-2.0, 0.7], [-1.5, 0.35], [1.8, 0.4], [1.9, 0.95], [0.7, 1.25], [0.5, 1.6], [-0.9, 1.85], [-1.3, 1.6]], 1.3, 0, 0.03);
+    // Raised gunner's and driver's hoods.
+    k.side(N.plain, [[-1.25, 1.6], [-1.2, 2.05], [-0.2, 1.95], [0.1, 1.7]], 0.62, -0.32, 0.03);
+    slit(V, k, 'f', -0.32, 1.9, -1.23, 0.3);
+    k.cyl(N.plain, 0.26, 0.32, 0.2, 0.35, 1.85, -0.5, 0, 0, 0, 14);
+    both((s, face) => insignia(V, k, face, s * 0.65, 1.25, -0.3, 0.42));
+    V.mgMount(0.33, 1.55, -1.36, 0.6);
+    pennant(V, k, -0.5, 1.7, 0.2);
+    return { eye: [0, 3.1, -0.2], roof: [0.0, 2.05, -0.7], radius: 1.6, height: 2.1, len: 4.2 };
+  }];
+
+  BUILD.usa.quad = ['M1917', (V) => {
+    const { k, N } = V;
+    both((s) => {
+      const x = s * 0.85;
+      track(k, N, x, 0.36, [[-2.05, 0.95, 0.5], [-1.4, 0.2, 0.15], [1.2, 0.2, 0.15], [1.55, 0.5, 0.4]], { pitch: 0.2 });
+      // Spoked front idler and the beam above the road wheels.
+      k.axle(N.trim, 0.44, 0.4, x, 0.95, -2.05, 20);
+      k.axle(N.steel, 0.12, 0.5, x, 0.95, -2.05, 10);
+      if (!k.low) for (let i = 0; i < 8; i++) k.bit(N.strap, 0.43, 0.07, 0.8, x, 0.95, -2.05, (i * Math.PI) / 8);
+      k.axle(N.trim, 0.33, 0.4, x, 0.5, 1.55, 16);
+      k.box(N.trimPlate, 0.42, 0.3, 2.9, x, 0.52, -0.1, -0.05, 0, 0, 0.02);
+      k.rod(N.steel, 0.07, [x, 0.7, 1.3], [x, 1.1, -0.8], 8);
+      if (!k.low) for (let i = 0; i < 9; i++) k.axle(N.steel, 0.11, 0.4, x, 0.22, -1.3 + i * 0.3, 8);
+    });
+    k.loft(N.plate, [
+      [-2.1, 0.75, 0.95, 0.3], [-1.5, 0.45, 1.35, 0.62], [-0.7, 0.45, 1.6, 0.62], [0.4, 0.45, 1.6, 0.62], [1.6, 0.5, 1.15, 0.6],
+    ].map(([z, y0, y1, w]) => ({ z, pts: [[w, y0], [w, y1], [-w, y1], [-w, y0]] })));
+    k.side(N.plain, [[-1.4, 1.35], [-1.0, 1.72], [-0.6, 1.72], [-0.6, 1.5]], 0.7, 0, 0.02);
+    slit(V, k, 'f', 0, 1.5, -1.28, 0.26);
+    // Trench-crossing tail.
+    k.side(N.trim, [[1.4, 0.8], [2.6, 0.15], [2.75, 0.15], [1.5, 1.05]], 0.8, 0, 0.02);
+    exhaust(V, k, -0.72, 1.42, 1.0, 1.0);
+    shovel(V, k, 0.3, 1.42, 1.0);
+    V.turret(1.6, -0.1, (t) => {
+      t.cyl(N.plain, 0.56, 0.62, 0.62, 0, 0.31, 0, 0, 0, 0, 24);
+      strapRing(V, t, 0.615, 0.08, 24);
+      strapRing(V, t, 0.565, 0.55, 24);
+      t.lathe(N.trim, [[0.32, 0.6], [0.28, 0.76], [0.18, 0.86], [0.01, 0.9]], 0, 0, 0.12);
+      both((s, face) => insignia(V, t, face, s * 0.6, 0.33, 0, 0.36));
+      hatch(V, t, 'b', 0, 0.3, 0.58, 0.45, 0.45);
+    }, [0, 0.33, -0.6], (g) => cannon(g, N, 1.1, 0.05));
+    pennant(V, k, 0.55, 1.55, 0.6);
+    return { eye: [0, 3.3, 0.2], seat: [0, 2.85, -0.2], radius: 2.0, height: 2.5, len: 5.2 };
+  }];
+
+  BUILD.usa.combatTank = ['Steam Tank', (V) => {
+    const { k, N } = V;
+    const L = 8.2, H = 2.6, gap = 1.2, w = 0.6;
+    const f = -L / 2, b = L / 2;
+    frames(k, N, gap, w, [[f + 0.35, 1.75, 0.35], [f + 1.1, H - 0.2, 0.2], [b - 1.0, H - 0.2, 0.2], [b - 0.4, 1.1, 0.4], [b - 1.6, 0.36, 0.3], [f + 2.3, 0.36, 0.3]], -0.08);
+    const outer = gap + w / 2 + 0.035;
+    both((s, face) => {
+      // Spikes on the horns.
+      for (let i = 0; i < 5; i++) {
+        const t = i / 4;
+        const z = f + 1.75 - t * 1.3, y = 0.5 + t * 0.9;
+        k.rod(N.steel, 0.07, [s * gap, y, z - 0.1], [s * gap, y - 0.05, z - 0.75], 5, 0.005);
+      }
+      insignia(V, k, face, s * outer, 1.8, f + 1.9, 0.7);
+      for (const z of [b - 2.6, b - 2.0]) k.bit(N.strap, 0.03, 1.6, 0.1, s * outer, 1.35, z);
+      fixedMg(V, k, face, s * (outer + 0.55), 1.5, 0.9, 0.6);
+    });
+    V.sponsons(outer, 1.4, 0.2, { out: 0.55, len: 2.2, gun: 1.3, r: 0.06 });
+    k.side(N.plate, [[f + 0.9, 1.4], [f + 2.0, 0.5], [b - 1.4, 0.5], [b - 0.6, 1.2], [b - 1.0, H + 0.1], [f + 1.5, H + 0.1], [f + 0.9, 1.9]], (gap - w / 2) * 2, 0, 0.02);
+    cupola(V, k, 0, H + 0.1, f + 2.3, 1.2, 0.45, 1.0);
+    // Boiler stacks.
+    both((s) => {
+      k.cyl(N.rust, 0.13, 0.15, 0.8, s * 0.5, H + 0.5, 1.8, 0, 0, 0, 12);
+      k.cyl(N.gun, 0.18, 0.16, 0.1, s * 0.5, H + 0.9, 1.8, 0, 0, 0, 12);
+    });
+    V.exhaust = [0.5, H + 1.0, 1.8];
+    fixedGun(V, k, 'f', 0, 1.75, f + 0.9, 0.9, 0.07);
+    pennant(V, k, -0.7, H + 0.1, 0.5);
+    return { eye: [0, 4.3, -1.0], roof: [0, H + 0.55, f + 2.3], radius: 2.45, height: 3.2, len: 7.4 };
+  }];
+
+  BUILD.usa.siegeTank = ['Mark VIII Liberty', (V) => {
+    const { k, N } = V;
+    const R = rhomboid(V, { noMark: true, L: 9.2, H: 2.6, gap: 1.25, w: 0.66 });
+    k.hull(N.plate, [[R.f + 2.2, R.deck - 0.1, R.deck + 0.1, 0.9], [R.f + 2.8, R.deck - 0.1, 3.15, 1.05, 0.95], [0.2, R.deck - 0.1, 3.15, 1.05, 0.95], [0.8, R.deck - 0.1, R.deck + 0.1, 0.9]]);
+    k.cyl(N.trim, 0.4, 0.45, 0.35, 0, 3.3, -0.8, 0, 0, 0, 16);
+    slit(V, k, 'f', 0, 2.85, R.f + 2.6, 0.4);
+    V.sponsons(R.outer, 1.4, -0.9, { out: 0.7, len: 2.6, gun: 1.9, r: 0.08 });
+    both((s, face) => {
+      insignia(V, k, face, s * R.outer, 1.4, 2.0, 0.8);
+      fixedMg(V, k, face, s * 0.98, 2.8, -1.0, 0.7);
+      exhaust(V, k, s * 0.5, R.deck + 0.15, 2.0, 1.6);
+    });
+    pennant(V, k, 0.8, 3.15, 0.1);
+    return { eye: [0, 4.6, -1.4], roof: [0, 3.15, -1.5], radius: 2.75, height: 3.4, len: 8.6 };
+  }];
+
+  BUILD.usa.harvester = ['Holt Gas-Electric', (V) => {
+    const { k, N } = V;
+    runningGear(k, N, 1.25, 0.6, [[-2.6, 0.42, 0.36], [2.6, 0.42, 0.36]], { road: [-2.1, 2.1, 10, 0.14], pitch: 0.25 });
+    k.top(N.plate, [[-0.3, -3.4], [0.3, -3.4], [1.6, -2.2], [1.6, 3.0], [-1.6, 3.0], [-1.6, -2.2]], 2.0, 0.95, 0.03);
+    both((s, face) => {
+      louvre(V, k, face, s * 1.6, 2.3, 1.8, 1.4, 0.6);
+      hatch(V, k, face, s * 1.6, 1.8, 0.2, 0.8, 1.3);
+      insignia(V, k, face, s * 1.6, 2.0, -1.2, 0.8);
+    });
+    fixedGun(V, k, 'f', 0, 1.8, -3.4, 1.0, 0.08);
+    cupola(V, k, 0, 2.95, -1.8, 1.1, 0.5, 0.9);
+    // Supplies lashed to the roof.
+    k.box(N.cloth, 2.4, 0.6, 2.4, 0, 3.25, 0.6, 0, 0, 0, 0.15);
+    for (const z of [-0.2, 0.6, 1.4]) k.bit(N.rope, 2.44, 0.62, 0.05, 0, 3.26, z);
+    bedroll(V, k, 0, 2.95, 2.4, 2.2);
+    crate(V, k, 1.0, 2.95, -1.5, 0.6, 0.45, 0.8);
+    exhaust(V, k, -1.75, 2.6, 2.2, 1.4, 0.5);
+    pennant(V, k, -1.2, 2.95, -1.8);
+    return { eye: [0, 4.5, -2.0], radius: 3.0, height: 3.6, len: 8 };
+  }];
+
+  BUILD.usa.mcv = ['Christie M1919', (V) => {
+    const { k, N } = V;
+    both((s, face) => {
+      const x = s * 1.35;
+      track(k, N, x, 0.5, [[-2.9, 0.68, 0.62], [2.9, 0.68, 0.62], [-1.6, 0.3, 0.25], [1.6, 0.3, 0.25]], { pitch: 0.24 });
+      for (const z of [-2.9, 2.9]) {
+        k.axle(N.trim, 0.56, 0.56, x, 0.68, z, 24);
+        k.axle(N.plain, 0.4, 0.62, x, 0.68, z, 20);
+        k.axle(N.steel, 0.13, 0.74, x, 0.68, z, 10);
+        if (!k.low) for (let i = 0; i < 10; i++) k.bit(N.strap, 0.66, 0.05, 0.05, x, 0.68 + Math.sin(i * 0.628) * 0.27, z + Math.cos(i * 0.628) * 0.27);
+      }
+      k.box(N.trimPlate, 0.5, 0.25, 3.6, x, 0.75, 0);
+      for (const z of [-1.5, -0.6, 0.6, 1.5]) {
+        k.axle(N.trim, 0.3, 0.56, x, 0.38, z, 16);
+        k.axle(N.steel, 0.08, 0.64, x, 0.38, z, 8);
+      }
+      for (const z of [-0.9, 0.9]) k.cyl(N.steel, 0.11, 0.11, 0.5, x + s * 0.2, 0.95, z, 0, 0, 0, 10);
+    });
+    k.side(N.plate, [[-3.7, 0.95], [-3.2, 0.5], [3.3, 0.5], [3.6, 1.0], [3.5, 1.8], [-1.8, 1.8], [-2.6, 1.6]], 2.15, 0, 0.03);
+    k.box(N.plate, 3.0, 0.4, 4.2, 0, 1.62, 0.9, 0, 0, 0, 0.03);
+    k.cyl(N.plain, 0.95, 1.0, 0.9, 0, 2.25, -0.9, 0, 0, 0, 24);
+    strapRingAt(V, k, 1.0, 1.9, -0.9);
+    strapRingAt(V, k, 0.955, 2.6, -0.9);
+    k.cyl(N.trim, 0.45, 0.48, 0.45, 0, 2.92, -0.7, 0, 0, 0, 16);
+    both((s, face) => {
+      insignia(V, k, face, s * 0.985, 2.25, -0.9, 0.55);
+      louvre(V, k, face, s * 1.5, 1.62, 2.0, 1.5, 0.25);
+      k.box(N.wood, 0.25, 0.5, 2.2, s * 0.9 + s * 0.2, 2.07, 2.0, 0, 0, 0, 0.02);
+    });
+    fixedGun(V, k, 'f', 0, 2.25, -1.85, 1.3, 0.07);
+    crate(V, k, 0, 1.82, 2.2, 1.4, 0.6, 1.4);
+    bedroll(V, k, 0, 1.82, 0.9, 2.0);
+    exhaust(V, k, 0, 2.0, 3.2, 0.6, 0.6);
+    pennant(V, k, 1.3, 1.82, 0.4);
+    return { eye: [0, 4.2, -1.2], radius: 3.0, height: 3.2, len: 8 };
+  }];
+
+  // ---------- Germany ----------
+
+  function lkwagen(V, L, withTurret) {
+    const { k, N } = V;
+    const f = -L / 2, b = L / 2, gap = L > 4.6 ? 0.95 : 0.82, w = 0.38;
+    frames(k, N, gap, w, [[f + 0.35, 0.75, 0.34], [f + 0.9, 0.86, 0.2], [b - 0.7, 0.86, 0.2], [b - 0.35, 0.6, 0.34], [b - 0.8, 0.28, 0.22], [f + 1.0, 0.28, 0.22]], -0.07);
+    both((s) => {
+      for (let i = 0; i < 4; i++) k.box(N.hole, 0.03, 0.18, 0.5, s * (gap + w / 2 + 0.035), 0.62, f + 1.2 + (i * (L - 2.3)) / 3, 0, 0, 0, 0);
+    });
+    const hw = gap - w / 2;
+    const mid = f + L * 0.52;
+    // Engine bonnet in front, cab behind.
+    k.loft(N.plate, [[f + 0.25, 1.35], [mid, 1.6]].map(([z, t]) => ({ z, pts: [[hw, 0.4], [hw, t - 0.15], [hw - 0.15, t], [-hw + 0.15, t], [-hw, t - 0.15], [-hw, 0.4]] })));
+    louvre(V, k, 'f', 0, 0.95, f + 0.25, hw * 1.4, 0.45);
+    both((s, face) => louvre(V, k, face, s * hw, 1.25, f + 1.5, 0.8, 0.22));
+    const cw = gap + 0.12;
+    const top = withTurret ? 1.95 : 2.35;
+    k.loft(N.plate, [
+      [mid, 1.1, top, cw - 0.1, cw - 0.2], [mid + 0.35, 1.15, top, cw, cw - 0.1], [b - 0.4, 1.15, top, cw, cw - 0.1], [b - 0.1, 1.2, top - 0.2, cw - 0.3, cw - 0.4],
+    ].map(([z, y0, y1, w0, w1]) => ({ z, pts: [[w0, y0], [w1, y1], [-w1, y1], [-w0, y0]] })));
+    k.box(N.plate, hw * 2, 0.9, b - 0.4 - mid, 0, 0.8, (mid + b - 0.4) / 2);
+    both((s, face) => {
+      insignia(V, k, face, s * (cw - 0.05), (1.15 + top) / 2, mid + (b - mid) * 0.5, withTurret ? 0.5 : 0.6);
+      k.rod(N.rust, 0.05, [s * (hw - 0.15), 1.45, f + 1.0], [s * (hw + 0.15), 1.25, f + 1.1], 8);
+      k.tube(N.rust, 0.09, 1.3, s * (hw + 0.18), 1.22, f + 1.75, 10);
+    });
+    V.exhaust = [hw + 0.18, 1.22, f + 2.45];
+    return { f, b, mid, top, cw };
+  }
+
+  BUILD.ger.trike = ['LK I', (V) => {
+    const R = lkwagen(V, 4.4, true);
+    V.turret(R.top, R.mid + 1.0, (t) => {
+      t.cyl(V.N.plain, 0.55, 0.58, 0.55, 0, 0.27, 0, 0, 0, 0, 24);
+      t.cyl(V.N.trim, 0.5, 0.57, 0.08, 0, 0.58, 0);
+      strapRing(V, t, 0.58, 0.08, 22);
+      strapRing(V, t, 0.555, 0.48, 22);
+      slit(V, t, 'r', 0.56, 0.3, 0, 0.2);
+      slit(V, t, 'l', -0.56, 0.3, 0, 0.2);
+    }, [0, 0.3, -0.56], (g) => mg(g, V.N, 1.1));
+    pennant(V, V.k, 0.6, R.top, R.b - 0.5);
+    return { eye: [0, 3.3, R.mid + 1.0], seat: [0, 3.05, R.mid + 0.9], radius: 1.6, height: 2.6, len: 4.2 };
+  }];
+
+  BUILD.ger.quad = ['LK II', (V) => {
+    const { k, N } = V;
+    const R = lkwagen(V, 5.2, false);
+    k.side(N.plain, [[R.mid - 0.5, 1.5], [R.mid - 0.3, 2.25], [R.mid + 0.2, R.top], [R.mid + 0.2, 1.5]], 0.9, 0, 0.03);
+    V.casemate(0, 1.95, R.mid - 0.42, 1.5, 0.06, 0.6);
+    k.box(N.trim, 0.8, 0.2, 0.7, 0, R.top + 0.1, R.mid + 1.1, 0, 0, 0, 0.03);
+    both((s, face) => slit(V, k, face, s * (R.cw - 0.09), 2.2, R.mid + 0.6, 0.25));
+    hatch(V, k, 'b', 0, 1.7, R.b - 0.1, 0.6, 0.8);
+    pennant(V, k, -0.6, R.top, R.b - 0.5);
+    return { eye: [0, 3.5, R.mid + 0.8], roof: [0, R.top, R.mid + 0.5], radius: 2.0, height: 2.6, len: 5.2 };
+  }];
+
+  /** The A7V's boat-shaped armored box. */
+  function a7vHull(k, N, L, W, y0, y1) {
+    const f = -L / 2, b = L / 2;
+    const sec = (z, w0, w1, t) => ({ z, pts: [[w0, y0], [w0, y1 - 0.7], [w1, t], [-w1, t], [-w0, y1 - 0.7], [-w0, y0]] });
+    k.loft(N.plate, [sec(f, W * 0.55, W * 0.4, y1 - 0.55), sec(f + 0.9, W, W - 0.3, y1), sec(b - 0.9, W, W - 0.3, y1), sec(b, W * 0.55, W * 0.4, y1 - 0.55)]);
+    for (const s of [-1, 1]) {
+      k.bit(N.strap, 0.04, 0.08, L - 1.8, s * W, y1 - 0.7, 0);
+      k.rivets(N.trim, [s * (W + 0.02), y1 - 0.7, f + 1], [s * (W + 0.02), y1 - 0.7, b - 1], 0.25, 0.018);
+      for (let i = 0; i < 5; i++) k.bit(N.strap, 0.04, y1 - 0.7 - y0, 0.07, s * W, (y0 + y1 - 0.7) / 2, f + 1 + (i * (L - 2)) / 4);
+    }
+  }
+
+  BUILD.ger.combatTank = ['A7V', (V) => {
+    const { k, N } = V;
+    const L = 7.3, W = 1.55, top = 2.75;
+    runningGear(k, N, 1.05, 0.5, [[-2.6, 0.45, 0.4], [2.6, 0.45, 0.4]], { road: [-2.0, 2.0, 12, 0.11], pitch: 0.24 });
+    a7vHull(k, N, L, W, 0.75, top);
+    cupola(V, k, 0, top, 0, 1.6, 0.6, 1.5);
+    V.casemate(0, 1.55, -L / 2, 1.5, 0.075, 0.6);
+    fixedMg(V, k, 'b', 0.4, 1.6, L / 2, 0.6);
+    fixedMg(V, k, 'b', -0.4, 1.6, L / 2, 0.6);
+    both((s, face) => {
+      fixedMg(V, k, s * -0.9, s * 1.2, 1.6, -L / 2 + 0.45, 0.6);
+      fixedMg(V, k, face, s * W, 1.65, -0.7 * s, 0.6);
+      fixedMg(V, k, face, s * W, 1.65, -2.2 * s, 0.6);
+      insignia(V, k, face, s * (W + 0.01), 1.5, 1.6 * s, 0.75);
+      hatch(V, k, face, s * W, 1.4, 0.5 * s, 0.6, 1.1);
+      k.box(N.hole, 0.9, 0.04, 1.0, s * 0.6, top + 0.01, 1.7, 0, 0, 0, 0);
+      for (let i = 0; i < 8; i++) k.bit(N.trim, 0.9, 0.05, 0.05, s * 0.6, top + 0.04, 1.25 + i * 0.13);
+    });
+    slit(V, k, 'f', 0, 2.08, -L / 2, 0.5);
+    V.exhaust = [0, top + 0.1, 1.7];
+    towHook(V, k, 0.5, 0.9, L / 2 + 0.05);
+    pennant(V, k, 1.0, top, 2.5);
+    return { eye: [0, 4.4, 0.4], roof: [0, top + 0.65, -0.2], radius: 2.45, height: 3.4, len: 7.4 };
+  }];
+
+  BUILD.ger.siegeTank = ['K-Wagen', (V) => {
+    const { k, N } = V;
+    const R = rhomboid(V, { L: 9.6, H: 2.9, gap: 1.4, w: 0.75, noMark: true });
+    k.box(N.plate, 2.0, 0.5, 6.0, 0, 2.8, 0.1, 0, 0, 0, 0.03);
+    k.cyl(N.plain, 0.6, 0.68, 0.6, 0, 3.35, -1.8, 0, 0, 0, 18);
+    slit(V, k, 'f', 0, 3.4, -2.42, 0.3);
+    // Long battery sponsons with two guns a side.
+    V.sponsons(R.outer, 1.55, -0.6, { out: 0.8, len: 3.6, h: 1.5, gun: 2.1, r: 0.085 });
+    both((s, face) => {
+      insignia(V, k, face, s * (R.outer + 0.005), 1.9, R.f + 1.7, 0.7);
+      insignia(V, k, face, s * (R.outer + 0.005), 1.6, 2.6, 0.8);
+      k.cyl(N.rust, 0.12, 0.14, 0.6, s * 0.5, 3.35, 2.2, 0, 0, 0, 12);
+      k.box(N.hole, 0.7, 0.04, 1.4, s * 0.5, 3.06, 0.8, 0, 0, 0, 0);
+      for (let i = 0; i < 9; i++) k.bit(N.trim, 0.7, 0.05, 0.06, s * 0.5, 3.09, 0.2 + i * 0.15);
+    });
+    V.exhaust = [0.5, 3.7, 2.2];
+    pennant(V, k, 0.8, 3.05, 2.9);
+    return { eye: [0, 4.8, -0.6], roof: [0, 3.05, -0.7], radius: 2.75, height: 3.6, len: 8.6 };
+  }];
+
+  BUILD.ger.harvester = ['A7V Überlandwagen', (V) => {
+    const { k, N } = V;
+    runningGear(k, N, 1.3, 0.6, [[-3.4, 0.55, 0.48], [3.4, 0.55, 0.48], [-2.8, 0.36, 0.3], [2.8, 0.36, 0.3]], { road: [-2.6, 2.6, 12, 0.14], pitch: 0.28 });
+    k.box(N.trimPlate, 2.0, 0.7, 7.4, 0, 0.85, 0);
+    k.box(N.wood2, 3.4, 0.14, 7.8, 0, 1.27, 0);
+    // Central engine house between two cargo beds.
+    k.hull(N.plate, [[-1.1, 1.3, 2.7, 1.0, 0.9], [1.1, 1.3, 2.7, 1.0, 0.9]]);
+    both((s, face) => {
+      insignia(V, k, face, s * 0.96, 2.0, 0, 0.8);
+      for (let i = 0; i < 3; i++) k.box(N.wood, 0.06, 0.2, 7.6, s * 1.67, 1.5 + i * 0.24, 0, 0, 0, 0, 0);
+      for (let i = 0; i < 7; i++) k.bit(N.steel, 0.1, 0.95, 0.08, s * 1.68, 1.75, -3.7 + i * 1.233);
+      for (const z of [-0.9, 0.9]) k.rod(N.steel, 0.04, [s * 1.2, 2.0, z * 1.2], [s * 1.2, 3.5, z * 1.2], 6);
+      for (const z of [-1.08, 1.08]) k.bit(N.steel, 0.5, 0.05, 0.06, s * 1.05, 2.0, z);
+    });
+    for (const z of [-3.85, 3.85]) for (let i = 0; i < 3; i++) k.box(N.wood, 3.3, 0.2, 0.06, 0, 1.5 + i * 0.24, z, 0, 0, 0, 0);
+    k.side(N.cloth, [[-1.4, 3.45], [-0.4, 3.7], [0.4, 3.7], [1.4, 3.45], [1.4, 3.4], [0.4, 3.64], [-0.4, 3.64], [-1.4, 3.4]], 2.7, 0, 0.01);
+    k.box(N.wood2, 1.6, 0.1, 0.45, 0, 2.75, -0.5);
+    for (let i = 0; i < 8; i++) crate(V, k, (i % 2 ? 0.75 : -0.75), 1.34 + (i > 5 ? 0.7 : 0), (i < 4 ? -3.2 + (i >> 1) * 1.2 : 2.2), 1.2, 0.7, 1.0);
+    for (let i = 0; i < 4; i++) crate(V, k, -1.1 + i * 0.73, 1.34, 3.3, 0.65, 0.5 + (i % 2) * 0.2, 0.8);
+    for (const x of [-0.8, 0.1, 0.9]) bedroll(V, k, x, 2.04, -3.2, 1.0, true);
+    k.rod(N.rust, 0.08, [0.8, 2.7, 0.8], [1.0, 4.0, 1.5], 8);
+    V.exhaust = [1.0, 4.0, 1.5];
+    pennant(V, k, -1.2, 3.5, 1.1);
+    return { eye: [0, 4.7, -1.6], radius: 3.1, height: 3.8, len: 8.4 };
+  }];
+
+  BUILD.ger.mcv = ['A7V/U', (V) => {
+    const { k, N } = V;
+    const R = rhomboid(V, { L: 8.4, H: 2.6, gap: 1.3, w: 0.64, noMark: true });
+    both((s, face) => {
+      k.top(N.plate, [[s * (R.outer - 0.05), -1.6], [s * (R.outer + 0.7), -1.0], [s * (R.outer + 0.7), 1.0], [s * (R.outer - 0.05), 1.6]], 1.4, 0.75, 0.025);
+      insignia(V, k, face, s * (R.outer + 0.7), 1.45, 0, 0.75);
+      hatch(V, k, face, s * R.outer, 1.4, 2.3, 0.6, 0.9);
+    });
+    k.box(N.plate, 1.9, 0.4, 4.6, 0, R.deck + 0.2, 0);
+    cupola(V, k, 0, R.deck + 0.4, -1.4, 1.3, 0.6, 1.1);
+    for (let i = 0; i < 5; i++) k.tube(N.wood, 0.16, 2.4, -0.65 + i * 0.33, R.deck + 0.56, 1.1, 10);
+    k.axle(N.wood2, 0.16, 1.4, 0, R.deck + 0.86, 1.2, 10);
+    exhaust(V, k, 0.85, R.deck + 0.5, -0.6, 0.8, 0.4);
+    pennant(V, k, 0.5, R.deck + 1.0, -1.0);
+    return { eye: [0, 4.5, -1.6], radius: 3.0, height: 3.4, len: 8.4 };
+  }];
+
+  // ---------- public ----------
+
+  const LOD_DIST = 75;
+
+  function assemble(id, type, low, piloted) {
+    const N = livery(id);
+    const V = new Vehicle(N, low);
+    const info = BUILD[id][type][1](V);
+    const root = V.root;
+    if (piloted && info.roof) {
+      // Hull guns only cover fixed arcs, so the commander's tank carries a shielded gun
+      // that traverses freely on the roof.
+      for (const m of V.mounts) {
+        if (Math.hypot(m.position.x - info.roof[0], m.position.z - info.roof[2]) < 0.8 && m.position.y < info.roof[1]) root.remove(m);
+        else m.name = 'stowed';
+      }
+      V.mounts = [];
+      const heavy = D.config.units[type].weapon.kind === 'shell';
+      const len = heavy ? (type === 'siegeTank' ? 2.6 : 2.3) : 1.5;
+      V.mount(info.roof, (t) => {
+        t.cyl(N.trim, 0.42, 0.48, 0.12, 0, 0.06, 0, 0, 0, 0, 18);
+        t.box(N.gun, 0.3, 0.25, 0.5, 0, 0.22, 0);
+        both((s) => t.box(N.plain, 0.5, 0.42, 0.04, s * 0.38, 0.36, -0.35, -0.2, -s * 0.35, 0, 0.01));
+      }, [0, 0.38, -0.3], (g) => {
+        if (heavy) {
+          cannon(g, N, len, 0.085);
+          g.box(N.gun, 0.28, 0.28, 0.5, 0, 0, 0.2);
+        } else {
+          twinMg(g, N, len, true);
+          g.box(N.gun, 0.44, 0.18, 0.35, 0, 0, 0.15);
+        }
+        return len;
+      });
+      info.eye = [0, info.roof[1] + 1.55, info.roof[2] + 0.6];
+    }
+    if (piloted && info.seat) info.eye = info.seat;
+    const hull = V.k.build('hull');
+    root.add(hull);
+    if (V.mounts[0]) V.mounts[0].name = 'turret';
+    return { root, info, staff: V.staff || null, exhaust: V.exhaust || [0, info.height * 0.7, info.len / 2] };
+  }
+
+  function contactShadow(w, l) {
+    if (!D.FPWW1.blob) {
+      const c = document.createElement('canvas');
+      c.width = c.height = 64;
+      const g = c.getContext('2d');
+      const img = g.createImageData(64, 64);
+      for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
+        const d = Math.max(Math.abs(x - 31.5), Math.abs(y - 31.5)) / 32 * 0.6 + Math.hypot(x - 31.5, y - 31.5) / 32 * 0.4;
+        img.data[(y * 64 + x) * 4 + 3] = 150 * Math.max(0, Math.min(1, (1 - d) * 2.2));
+      }
+      g.putImageData(img, 0, 0);
+      D.FPWW1.blob = {
+        mat: new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+        geo: new THREE.PlaneGeometry(1, 1).rotateX(-HALF),
+      };
+    }
+    const m = new THREE.Mesh(D.FPWW1.blob.geo, D.FPWW1.blob.mat);
+    m.name = 'contact';
+    m.scale.set(w, 1, l);
+    m.position.y = 0.12;
+    m.renderOrder = 1;
+    return m;
+  }
+
+  /** All pennants in view, as one instanced strip of cloth streaming along local -z. */
+  function flags(scene) {
+    const MAX = 80;
+    const geo = new THREE.PlaneGeometry(1, 1, 8, 1);
+    const p = geo.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const t = p.getX(i) + 0.5;
+      p.setXYZ(i, 0, p.getY(i) * 0.2 * (1 - t * 0.95), -t * 0.45);
+      geo.attributes.normal.setXYZ(i, 1, 0, 0);
+    }
+    const phase = new THREE.InstancedBufferAttribute(new Float32Array(MAX), 1).setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('ph0', phase);
+    const U = { uTime: { value: 0 }, uWind: { value: 0.3 } };
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, side: THREE.DoubleSide });
+    mat.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, U);
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nuniform float uTime; uniform float uWind; attribute float ph0;')
+        .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+          float ft = -position.z / 0.45;
+          float ph = uTime - ft * 6.0 + ph0;
+          objectNormal = normalize(vec3(1.0, 0.0, cos(ph) * 0.7));`)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+          transformed.x += sin(ph) * 0.07 * ft;
+          // Hang limp when the air is still.
+          float limp = 1.0 - uWind;
+          transformed.y -= limp * ft * 0.28;
+          transformed.z *= 1.0 - limp * 0.45;`);
+    };
+    mat.customProgramCacheKey = () => 'ww1-flag';
+    const mesh = new THREE.InstancedMesh(geo, mat, MAX);
+    mesh.name = 'pennants';
+    mesh.frustumCulled = false;
+    mesh.castShadow = true;
+    mesh.count = 0;
+    const col = new THREE.Color(), m = new THREE.Matrix4(), at = new THREE.Vector3();
+    mesh.setColorAt(0, col.set(1, 1, 1));
+    scene.add(mesh);
+    let n = 0;
+    return {
+      begin(dt, wind) {
+        n = 0;
+        U.uTime.value = (U.uTime.value + dt * (4 + wind * 10)) % 6283.1853;
+        U.uWind.value = wind;
+      },
+      add(obj, facing, seed) {
+        const s = obj.userData.staff;
+        if (!s || n >= MAX) return;
+        obj.updateMatrixWorld();
+        at.set(s[0], s[1], s[2]).applyMatrix4(obj.matrixWorld);
+        m.makeRotationY(D.FPFrame.yaw(facing)).setPosition(at);
+        mesh.setMatrixAt(n, m);
+        mesh.setColorAt(n, col.fromArray(obj.userData.flag));
+        phase.array[n] = seed;
+        n++;
+      },
+      end() {
+        mesh.count = n;
+        mesh.visible = n > 0;
+        if (n) phase.needsUpdate = mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = true;
+      },
+    };
+  }
+
+  let charred = null;
+  /** Turn a model into a burnt-out hulk. */
+  function wreck(obj) {
+    charred = charred || D.FPArmor.material({ burnt: true });
+    obj.traverse((o) => {
+      if (o.isMesh && o.name !== 'contact') o.material = charred;
+    });
+    for (const m of D.FPWW1.mounts(obj)) {
+      m.gun.rotation.x = -0.12 - Math.random() * 0.1;
+      if (!m.arc) {
+        // Turret knocked askew.
+        m.t.rotation.z = (Math.random() - 0.5) * 0.4;
+        m.t.rotation.x = (Math.random() - 0.5) * 0.3;
+        m.t.position.x += (Math.random() - 0.5) * 0.4;
+      }
+    }
+  }
+
+  function nationOf(owner) {
+    const house = D.Seats && D.Seats.houseId ? D.Seats.houseId(owner) : owner === 'enemy' ? 'harkonnen' : 'atreides';
+    return NATION_OF[house] || 'usa';
+  }
+
+  D.FPWW1 = {
+    nationOf,
+    flags,
+    wreck,
+    livery,
+    init(three) {
+      THREE = three;
+      D.FPArmor.init(three);
+    },
+    has(type) {
+      return !!BUILD.uk[type];
+    },
+    name(type, owner) {
+      const e = BUILD[nationOf(owner)][type];
+      return e ? e[0] : null;
+    },
+
+    build(type, owner, piloted) {
+      const id = nationOf(owner);
+      const hex = D.Seats && D.Seats.color ? D.Seats.color(owner) : '#4a90d9';
+      const flag = new THREE.Color(hex).lerp(new THREE.Color('#6a5e4c'), 0.35).multiplyScalar(0.8);
+      const hi = assemble(id, type, false, piloted);
+      D.FPArmor.bakeOcclusion(hi.root);
+      const root = new THREE.Group();
+      const box = new THREE.Box3().setFromObject(hi.root.getObjectByName('hull'));
+      const lods = [];
+      // Re-parent so each moving mount holds its own near and far versions.
+      const pair = (a, b) => {
+        const lod = new THREE.LOD();
+        lod.name = 'lod';
+        lod.addLevel(a, 0);
+        lod.addLevel(b, LOD_DIST, 0.1);
+        lods.push(lod);
+        return lod;
+      };
+      const hullHi = hi.root.getObjectByName('hull');
+      const lo = assemble(id, type, true, piloted);
+      const hullLo = lo.root.getObjectByName('hull');
+      root.add(pair(hullHi, hullLo));
+      hi.root.children.slice().forEach((m, i) => {
+        const m2 = lo.root.children[i];
+        for (const host of [[m, m2], [m.getObjectByName('gun'), m2.getObjectByName('gun')]]) {
+          const [a, b] = host;
+          const ma = a.children.find((c) => c.isMesh);
+          const mb = b.children.find((c) => c.isMesh);
+          if (ma && mb) a.add(pair(ma, mb));
+        }
+        root.add(m);
+      });
+      root.add(contactShadow(box.max.x - box.min.x + 1.6, box.max.z - box.min.z + 1.6));
+      root.userData = Object.assign({ model: BUILD[id][type][0], nation: id, exhaust: hi.exhaust, staff: hi.staff, flag: flag.toArray(), half: (box.max.x - box.min.x) / 2 }, hi.info);
+      return root;
+    },
+
+    /** Weapon mounts of a built model. */
+    mounts(obj) {
+      return obj.children.filter((c) => c.name === 'turret' || c.name === 'mount').map((t) => {
+        const gun = t.getObjectByName('gun');
+        return { t, gun, muzzle: gun.getObjectByName('muzzle'), arc: t.userData.arc || null, z: gun.position.z, reach: Math.abs(gun.children[1].position.z) };
+      });
+    },
+
+    /**
+     * Point a vehicle's mounts at `yaw` relative to its hull. Returns the mount
+     * best placed to fire, or null when none can bear.
+     */
+    aim(mounts, yaw, recoil, pitch) {
+      let best = null;
+      let bestOff = Infinity;
+      for (const m of mounts) {
+        let rel = yaw;
+        let off = 0;
+        if (m.arc) {
+          const d = Math.atan2(Math.sin(yaw - m.arc[0]), Math.cos(yaw - m.arc[0]));
+          const c = Math.max(-m.arc[1], Math.min(m.arc[1], d));
+          off = Math.abs(d - c);
+          rel = m.arc[0] + (off > 1.2 ? 0 : c);
+        }
+        m.t.rotation.y = rel;
+        m.gun.position.z = m.z;
+        m.gun.rotation.set(pitch != null ? pitch : 0.02, 0, 0, 'YXZ');
+        if (off < bestOff) (best = m), (bestOff = off);
+      }
+      if (best) best.gun.position.z = best.z + recoil * Math.min(0.4, best.reach * 0.18);
+      return bestOff < 0.15 ? best : null;
+    },
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

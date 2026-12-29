@@ -11,6 +11,7 @@
   let tctx = null;
   /** 1px/tile fog mask (shroud + dim) — much cheaper than per-tile fillRect */
   let fogCanvas = null;
+  const wormViews = new Map();
   let fctx = null;
   let fogCacheOwner = null;
   let viewW = 800;
@@ -216,18 +217,14 @@
       // Sandworms under units — opaque body used to fully hide survivors so it
       // looked like a swallow, then they "came back" when the worm dived.
       const local = me(game);
-      if (game.worms && game.worms.length) {
-        for (const w of game.worms) {
-          if (
-            D.Map.fogVisible(game) &&
-            !D.Map.isVisible(game, local, Math.floor(w.x), Math.floor(w.y)) &&
-            !D.Map.isExplored(game, local, Math.floor(w.x), Math.floor(w.y))
-          ) {
-            continue;
-          }
-          D.Renderer.drawWorm(game, w);
-        }
-      }
+      const shownWorms = (game.worms || []).filter(
+        (w) =>
+          !D.Map.fogVisible(game) ||
+          D.Map.isVisible(game, local, Math.floor(w.x), Math.floor(w.y)) ||
+          D.Map.isExplored(game, local, Math.floor(w.x), Math.floor(w.y))
+      );
+      for (const id of wormViews.keys()) if (!(game.worms || []).some((w) => w.id === id)) wormViews.delete(id);
+      for (const w of shownWorms) D.Renderer.drawWorm(game, w);
 
       // units (player always; enemy only if currently visible)
       const sortedUnits = game.units.slice().sort((a, b) => a.id - b.id);
@@ -334,6 +331,8 @@
           }
         }
       }
+
+      if (D.Weather) D.Weather.drawMap(ctx, game, viewW, viewH);
 
       // placement ghost
       if (game.placement && game.phase === 'playing') {
@@ -560,7 +559,15 @@
     },
 
     drawWorm(game, w) {
-      const s = D.Renderer.worldToScreen(game, w.x, w.y);
+      // Glide between simulation ticks.
+      const now = performance.now() / 1000;
+      let v = wormViews.get(w.id);
+      if (!v) wormViews.set(w.id, (v = { x: w.x, y: w.y, at: now }));
+      const k = 1 - Math.exp(-Math.min(0.1, Math.max(0, now - v.at)) * 12);
+      v.at = now;
+      v.x += (w.x - v.x) * k;
+      v.y += (w.y - v.y) * k;
+      const s = D.Renderer.worldToScreen(game, v.x, v.y);
       const t = ts();
       if (w.phase === 'rumble') {
         const pulse = 0.5 + 0.5 * Math.sin((game.tick || 0) * 0.4);
@@ -636,6 +643,7 @@
         ownerColor: col,
         facing: u.facing || 0,
         cargoRatio: u.cargoMax ? u.cargo / u.cargoMax : 0,
+        step: def && def.kind === 'infantry' && u.path && u.path.length ? (u.x + u.y) * 3 + (u.id % 7) * 0.25 : null,
       });
 
       if (game.selection.ids.includes(u.id) || u.selected) {
@@ -840,10 +848,10 @@
           ) {
             continue;
           }
-          mctx.strokeStyle = w.phase === 'rumble' ? '#c9a227' : '#5c3a14';
-          mctx.lineWidth = 1.5;
+          mctx.strokeStyle = w.phase === 'rumble' ? '#ffd060' : '#ff7a2a';
+          mctx.lineWidth = 2.5;
           mctx.beginPath();
-          mctx.arc(w.x * sx, w.y * sy, w.phase === 'surface' ? 4 : 3, 0, Math.PI * 2);
+          mctx.arc(w.x * sx, w.y * sy, w.phase === 'surface' ? 6 : 4, 0, Math.PI * 2);
           mctx.stroke();
         }
       }

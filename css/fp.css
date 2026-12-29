@@ -171,9 +171,50 @@
   pointer-events: auto;
 }
 
-.fp-mood-in {
+.fp-record {
   position: absolute;
   top: 84px;
+  right: 10px;
+  pointer-events: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.fp-record::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #e5483a;
+  vertical-align: 0;
+}
+
+.fp-record.on {
+  color: #fff;
+  background: #a3261c;
+  border-color: #ff6a5a;
+}
+
+.fp-record.on::before {
+  background: #fff;
+  animation: fp-rec-blink 1.2s steps(2, jump-none) infinite;
+}
+
+@keyframes fp-rec-blink {
+  to { opacity: 0.2; }
+}
+
+.fp-mood-in {
+  position: absolute;
+  top: 120px;
+  right: 10px;
+  pointer-events: auto;
+}
+
+.fp-weather-in {
+  position: absolute;
+  top: 156px;
   right: 10px;
   pointer-events: auto;
 }

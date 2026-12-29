@@ -129,10 +129,28 @@ In single player, click **Enter vehicle** and then one of your vehicles, or sele
 | G | Nearby units follow you |
 | X | Nearby units hold position |
 | Tab | Free the mouse |
-| M | Toggle voice callouts |
+| M | Toggle voice callouts (they cycle through English, Chinese, Marathi and Hindi) |
+| R | Start or stop recording a video |
 | Esc | Exit vehicle |
 
-Each game picks a **Sunset** or **Overcast** sky at random. In **Mass armies (test)**, or with `?debug=1`, the **Sky** button and the **L** key switch between them. `?mood=sunset` or `?mood=overcast` starts with that sky and also enables the switch.
+The **Record** button, or **R**, records the 3D view with its sound effects in a vehicle or the ornithopter. Stopping or leaving the view downloads the clip. Clips leave out the HUD and the spoken voice callouts.
+
+In the 3D view every army fields First World War tanks and infantry: Atreides are American, Harkonnen German and Ordos British. This changes only how they look.
+
+| Unit | Atreides (USA) | Harkonnen (Germany) | Ordos (UK) |
+|------|----------------|---------------------|------------|
+| Trike | Ford 3-Ton M1918 | LK I | Medium Mark D |
+| Quad | M1917 | LK II | Whippet |
+| Combat tank | Steam Tank | A7V | Mark V |
+| Siege tank | Mark VIII Liberty | K-Wagen | Mark I |
+| Harvester | Holt Gas-Electric | A7V Überlandwagen | Mark IX |
+| MCV | Christie M1919 | A7V/U | Gun Carrier Mark I |
+
+Destroyed tanks stay on the field as burning wrecks, and fallen soldiers lie where they dropped. Tanks throw up dust, puff exhaust and leave track marks in the sand, and long fights thicken the haze.
+
+The sky drifts between **Sunset** and **Overcast**. Each change takes three minutes, and the sky holds at each extreme for one minute. Each game starts at one of them at random. In **Mass armies (test)**, or with `?debug=1`, the **Sky** button and the **L** key jump to the other one. `?mood=sunset` or `?mood=overcast` starts with that sky and also enables the switch.
+
+Wind gusts blow dust across the map from time to time, alternating between south to north and west to east, and every few minutes a sandstorm rolls in. In testing, the **Weather** button and the **K** key trigger them, and `?weather=wind` or `?weather=storm` holds that weather.
 
 ### Ornithopter reconnaissance (single player)
 

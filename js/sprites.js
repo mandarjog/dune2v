@@ -805,40 +805,149 @@
     ctx.fillRect((x1 - 0.06) * s, (y - wd * 0.7) * s, 0.06 * s, wd * 1.4 * s);
   }
   const SHADOWS = { trike: [0.4, 0.28], quad: [0.42, 0.34], combatTank: [0.46, 0.36], siegeTank: [0.5, 0.42], harvester: [0.5, 0.38], mcv: [0.5, 0.4] };
-  function soldier(ctx, x, y, s, c, P, kind) {
-    ctx.fillStyle = 'rgba(20,12,4,0.35)';
-    circle(ctx, x + s * 0.05, y + s * 0.05, s * 0.16);
-    ctx.fill();
-    ctx.fillStyle = css(c);
+  // Soldiers stand upright in a three-quarter view so they read as people at map scale.
+  const SQUADS = {
+    infantry: { kind: 'rifle', size: 0.7, at: [[0.24, -0.14], [-0.24, 0.0], [0.04, 0.34]] },
+    trooper: { kind: 'rocket', size: 0.8, at: [[0.2, -0.08], [-0.2, 0.26]] },
+    saboteur: { kind: 'blade', size: 1.0, at: [[-0.1, 0.3]] },
+  };
+
+  function limb(ctx, x0, y0, x1, y1, w, c) {
+    ctx.strokeStyle = 'rgba(16,12,8,0.85)';
+    ctx.lineWidth = w * 1.35 + 0.15;
     ctx.beginPath();
-    ctx.ellipse(x, y, s * 0.1, s * 0.17, 0, 0, TAU);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(10,8,6,0.8)';
-    ctx.lineWidth = 0.8;
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
     ctx.stroke();
-    ctx.fillStyle = css(shade(c, 0.25));
-    circle(ctx, x + s * 0.01, y, s * 0.08);
-    ctx.fill();
-    ctx.strokeStyle = kind === 'blade' ? '#d0d0d0' : '#1e1b18';
-    ctx.lineWidth = kind === 'rocket' ? s * 0.08 : Math.max(1, s * 0.04);
-    ctx.beginPath();
-    ctx.moveTo(x - (kind === 'rocket' ? s * 0.15 : 0), y + s * 0.1);
-    ctx.lineTo(x + s * 0.28, y + s * 0.1);
+    ctx.strokeStyle = css(c);
+    ctx.lineWidth = w;
     ctx.stroke();
   }
 
+  function part(ctx, x, y, w, h, r, c) {
+    const g = ctx.createLinearGradient(x, y, x + w, y + h);
+    g.addColorStop(0, css(shade(c, 0.2)));
+    g.addColorStop(1, css(shade(c, -0.25)));
+    ctx.fillStyle = g;
+    roundRect(ctx, x, y, w, h, r);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(16,12,8,0.85)';
+    ctx.lineWidth = Math.max(0.3, Math.min(w, h) * 0.1);
+    ctx.stroke();
+  }
+
+  /** One soldier facing +x with feet at the origin; h is the standing height. */
+  function soldier(ctx, h, P, kind, stride) {
+    const heavy = kind === 'rocket';
+    const sneak = kind === 'blade';
+    const suit = sneak ? mix(P.house, [40, 38, 34], 0.7) : mix([150, 128, 96], P.house, 0.18);
+    const vest = sneak ? mix(P.house, [30, 28, 26], 0.45) : mix(P.house, [110, 98, 80], 0.25);
+    const helm = sneak ? shade(suit, -0.1) : mix(P.house, [120, 108, 90], 0.3);
+    const skin = [176, 128, 92];
+    const boot = [38, 32, 26];
+    const u = h / 10;
+    const bob = Math.abs(stride) * 0.25 * u;
+    const hip = -4.3 * u - bob;
+    const wide = heavy ? 1.18 : sneak ? 0.9 : 1;
+    ctx.lineCap = 'round';
+
+    // Legs and boots.
+    for (const k of [-1, 1]) {
+      const fx = k * stride * 1.5 * u + k * 0.45 * u;
+      const lift = Math.max(0, -k * stride) * 0.6 * u;
+      limb(ctx, k * 0.5 * u, hip, fx, -0.5 * u - lift, 1.15 * u * wide, k < 0 ? shade(suit, -0.25) : shade(suit, -0.1));
+      ctx.fillStyle = css(boot);
+      roundRect(ctx, fx - 0.6 * u, -1.0 * u - lift, 1.6 * u, 1.0 * u, 0.35 * u);
+      ctx.fill();
+    }
+
+    ctx.save();
+    ctx.translate(0, -bob);
+    // Backpack.
+    part(ctx, -2.4 * u * wide, -7.6 * u, 1.5 * u, 3.0 * u, 0.5 * u, sneak ? [52, 46, 38] : [104, 90, 66]);
+    // Torso and vest.
+    part(ctx, -1.5 * u * wide, -7.9 * u, 3.0 * u * wide, 3.9 * u, 0.9 * u, suit);
+    part(ctx, -1.25 * u * wide, -7.5 * u, 2.6 * u * wide, 2.5 * u, 0.6 * u, vest);
+    ctx.fillStyle = css(shade(vest, -0.45));
+    ctx.fillRect(-1.4 * u * wide, -4.8 * u, 2.8 * u * wide, 0.45 * u);
+    if (heavy) part(ctx, -1.9 * u, -8.0 * u, 3.8 * u, 1.2 * u, 0.5 * u, shade(vest, 0.1));
+
+    // Head and helmet.
+    ctx.fillStyle = css(skin);
+    circle(ctx, 0.35 * u, -8.7 * u, 1.05 * u);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(16,12,8,0.8)';
+    ctx.lineWidth = Math.max(0.3, 0.2 * u);
+    ctx.stroke();
+    if (sneak) {
+      ctx.fillStyle = css(helm);
+      circle(ctx, 0.1 * u, -8.9 * u, 1.35 * u);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = css(skin);
+      ctx.fillRect(0.6 * u, -9.1 * u, 0.8 * u, 0.45 * u);
+    } else {
+      const g = ctx.createLinearGradient(-1 * u, -10.4 * u, 1.4 * u, -8.6 * u);
+      g.addColorStop(0, css(shade(helm, 0.3)));
+      g.addColorStop(1, css(shade(helm, -0.2)));
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(0.25 * u, -8.85 * u, 1.4 * u, 1.35 * u, 0, Math.PI, 0);
+      ctx.quadraticCurveTo(2.1 * u, -8.6 * u, 1.6 * u, -8.55 * u);
+      ctx.lineTo(-1.2 * u, -8.55 * u);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Weapon and the arm holding it.
+    if (sneak) {
+      limb(ctx, 0.4 * u, -7.0 * u, 2.0 * u, -5.6 * u, 0.9 * u, suit);
+      limb(ctx, 2.1 * u, -5.6 * u, 3.8 * u, -6.8 * u, 0.45 * u, [210, 212, 214]);
+    } else if (heavy) {
+      // Launcher tube resting on the shoulder.
+      part(ctx, -2.6 * u, -7.6 * u, 6.8 * u, 1.2 * u, 0.4 * u, [78, 82, 64]);
+      ctx.fillStyle = '#1e1c18';
+      ctx.fillRect(3.8 * u, -7.65 * u, 0.6 * u, 1.3 * u);
+      ctx.fillRect(-2.8 * u, -7.65 * u, 0.5 * u, 1.3 * u);
+      limb(ctx, 0.6 * u, -6.2 * u, 2.0 * u, -6.7 * u, 1.0 * u, shade(suit, 0.05));
+    } else {
+      limb(ctx, -0.4 * u, -5.8 * u, 4.2 * u, -6.6 * u, 0.7 * u, [40, 36, 32]);
+      limb(ctx, 0.2 * u, -7.1 * u, 1.8 * u, -6.1 * u, 0.95 * u, shade(suit, 0.08));
+    }
+    ctx.restore();
+    ctx.lineCap = 'butt';
+  }
+
+  function drawSquad(ctx, type, col, s, P, opts) {
+    const q = SQUADS[type];
+    const facing = opts.facing || 0;
+    const dir = Math.cos(facing) < -0.01 ? -1 : 1;
+    const frame = opts.step == null ? -1 : Math.abs(Math.floor(opts.step * 4)) % 4;
+    const m = Math.ceil(s * 0.5);
+    const c = cached(`s:${type}:${col}:${s.toFixed(1)}:${dir}:${frame}`, s, s, m, (g) => {
+      g.translate(s / 2, s / 2);
+      const h = q.size * s;
+      const spots = q.at.map((p, i) => ({ x: p[0] * s * dir, y: p[1] * s + h * 0.3, i })).sort((a, b) => a.y - b.y);
+      for (const p of spots) {
+        g.fillStyle = 'rgba(20,12,4,0.38)';
+        g.beginPath();
+        g.ellipse(p.x + h * 0.12, p.y + h * 0.02, h * 0.3, h * 0.11, 0, 0, TAU);
+        g.fill();
+      }
+      for (const p of spots) {
+        g.save();
+        g.translate(p.x, p.y);
+        g.scale(dir, 1);
+        const stride = frame < 0 ? 0.25 : Math.sin(((frame + p.i * 2) / 4) * TAU + 0.6);
+        soldier(g, h, P, q.kind, stride);
+        g.restore();
+      }
+    }, 2);
+    ctx.drawImage(c, -s / 2 - m, -s / 2 - m, s + m * 2, s + m * 2);
+  }
+
   const U = {
-    infantry(ctx, s, P) {
-      soldier(ctx, s * 0.12, -s * 0.2, s * 1.3, P.hull, P);
-      soldier(ctx, -s * 0.14, s * 0.2, s * 1.3, P.hull, P);
-    },
-    trooper(ctx, s, P) {
-      soldier(ctx, s * 0.1, -s * 0.2, s * 1.4, P.hull2, P, 'rocket');
-      soldier(ctx, -s * 0.14, s * 0.2, s * 1.4, P.hull2, P, 'rocket');
-    },
-    saboteur(ctx, s, P) {
-      soldier(ctx, 0, 0, s * 1.7, shade(P.hull, -0.35), P, 'blade');
-    },
     trike(ctx, s, P) {
       wheel(ctx, 0.28, 0, s, 0.18, 0.1);
       wheel(ctx, -0.24, -0.26, s, 0.2, 0.12);
@@ -905,10 +1014,10 @@
     return Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
   }
 
-  function cached(key, w, h, margin, paint) {
+  function cached(key, w, h, margin, paint, minScale) {
     let c = spriteCache.get(key);
     if (c) return c;
-    const k = scale();
+    const k = Math.max(scale(), minScale || 1);
     c = document.createElement('canvas');
     c.width = Math.ceil((w + margin * 2) * k);
     c.height = Math.ceil((h + margin * 2) * k);
@@ -953,6 +1062,21 @@
       const s = Math.min(w, h);
       const fn = U[type];
       const P = palette(col);
+      if (SQUADS[type]) {
+        ctx.save();
+        if (opts.alpha != null) ctx.globalAlpha = opts.alpha;
+        ctx.translate(x + w / 2, y + h / 2);
+        drawSquad(ctx, type, col, s, P, opts);
+        ctx.restore();
+        if (type === 'saboteur') {
+          ctx.save();
+          if (opts.alpha != null) ctx.globalAlpha = opts.alpha;
+          ctx.translate(x + s * 0.12, y - s * 0.05);
+          specialFlag(ctx, w, h, P.house, 0);
+          ctx.restore();
+        }
+        return;
+      }
       const m = Math.ceil(s * 0.2);
       const c = cached(`u:${type}:${col}:${s.toFixed(1)}`, s, s, m, (g) => {
         g.translate(s / 2, s / 2);
@@ -976,7 +1100,7 @@
         ctx.fillRect(-s * 0.38, -s * 0.18, s * 0.44 * Math.min(1, opts.cargoRatio), s * 0.36);
       }
       ctx.restore();
-      if (type === 'saboteur' || type === 'siegeTank') {
+      if (type === 'siegeTank') {
         ctx.save();
         if (opts.alpha != null) ctx.globalAlpha = opts.alpha;
         ctx.translate(x, y);

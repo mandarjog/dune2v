@@ -270,4 +270,19 @@ describe('FPMood', () => {
     assert.notEqual(a, b);
     assert.equal(D.FPMood.forGame(game), b);
   });
+
+  it('drifts between moods over three minutes and holds each extreme for a minute', () => {
+    const game = D.Game.create();
+    D.Game.startSkirmish(game, D.MAPS.skirmish_large);
+    D.FPMood.set(game, 'sunset');
+    const at = (sec) => (D.FPMood.update(game, sec), D.FPMood.blend(game));
+    assert.equal(at(60), 0);
+    assert.ok(Math.abs(at(90) - 0.5) < 1e-9);
+    assert.equal(at(90), 1);
+    assert.equal(at(60), 1);
+    assert.ok(Math.abs(at(90) - 0.5) < 1e-9);
+    assert.equal(at(90), 0);
+    const m = D.FPMood.mix(0.5);
+    assert.ok(m.sunIntensity < D.FPMood.get('sunset').sunIntensity && m.sunIntensity > D.FPMood.get('overcast').sunIntensity);
+  });
 });

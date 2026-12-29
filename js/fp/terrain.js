@@ -26,6 +26,26 @@
     return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
   }
 
+  /** Value noise shared bit for bit with the terrain shader, so patches can be looked up here. */
+  function patchHash(x, y) {
+    let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263)) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  }
+  function patchNoise(x, y) {
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const fx = x - ix;
+    const fy = y - iy;
+    const ux = fx * fx * (3 - 2 * fx);
+    const uy = fy * fy * (3 - 2 * fy);
+    const a = patchHash(ix, iy);
+    const b = patchHash(ix + 1, iy);
+    const c = patchHash(ix, iy + 1);
+    const d = patchHash(ix + 1, iy + 1);
+    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+  }
+
   function fbm(x, y) {
     return noise(x, y) * 0.6 + noise(x * 2.1 + 7, y * 2.1 + 3) * 0.28 + noise(x * 4.3 + 1, y * 4.3 + 9) * 0.12;
   }
@@ -111,6 +131,10 @@
           float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
           float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
             return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }
+          float ph(vec2 p){ uvec2 q = uvec2(ivec2(p)); uint h = q.x * 374761393u + q.y * 668265263u;
+            h = (h ^ (h >> 13u)) * 1274126177u; return float(h ^ (h >> 16u)) / 4294967296.0; }
+          float pn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+            return mix(mix(ph(i),ph(i+vec2(1,0)),f.x), mix(ph(i+vec2(0,1)),ph(i+vec2(1,1)),f.x), f.y); }
           vec3 tn(sampler2D s, vec2 uv){ return texture2D(s, uv).xyz * 2.0 - 1.0; }
           vec3 gNrm; float gRough;`
         )
@@ -136,9 +160,9 @@
            nS.xy += tn(nGrain, uvF).xy * 0.8 * near;
 
            // Stony ground: gravel of mixed sizes, bare bedrock, packed soil and drifted sand.
-           float pA = vn(wp * 0.06 + 21.0) * 0.6 + vn(wp * 0.2 + 4.0) * 0.4;
+           float pA = pn(wp * 0.06 + 21.0) * 0.6 + pn(wp * 0.2 + 4.0) * 0.4;
            float pB = vn(wp * 0.09 + 57.0) * 0.6 + vn(wp * 0.3 + 9.0) * 0.4;
-           float pC = vn(wp * 0.05 + 83.0) * 0.65 + vn(wp * 0.18 + 31.0) * 0.35;
+           float pC = pn(wp * 0.05 + 83.0) * 0.65 + pn(wp * 0.18 + 31.0) * 0.35;
            vec2 uvG = wp / 4.5;
            vec2 uvG2 = mat2(0.6, 0.8, -0.8, 0.6) * wp / 10.0;
            float mixG = smoothstep(0.4, 0.6, pB);
@@ -146,7 +170,7 @@
            vec3 nG = mix(tn(nGround, uvG), tn(nGround, uvG2), mixG);
            float gl = dot(gnd, vec3(0.333));
            // Mottling at a few meters breaks up the even spread of pebbles.
-           float mottle = vn(wp * 0.35 + 7.0) * 0.6 + vn(wp * 1.1 + 3.0) * 0.4;
+           float mottle = pn(wp * 0.35 + 7.0) * 0.6 + pn(wp * 1.1 + 3.0) * 0.4;
            gnd *= 0.82 + mottle * 0.36;
 
            // Packed soil, darker and smoother.
@@ -167,7 +191,7 @@
            nG = mix(nG, tn(nBed, uvB), wBed);
 
            // Thin drifts of sand that settle between the stones.
-           float dN = vn(wp * vec2(0.08, 0.16) + 101.0) * 0.7 + vn(wp * 0.45) * 0.3;
+           float dN = pn(wp * vec2(0.08, 0.16) + 101.0) * 0.7 + pn(wp * 0.45) * 0.3;
            float wDrift = smoothstep(0.58, 0.75, dN) * (1.0 - smoothstep(0.16, 0.3, gl) * 0.7) * 0.65;
            vec3 drift = vec3(0.38, 0.27, 0.18) * mix(clamp(grain, 0.75, 1.25), clamp(gl / 0.19, 0.6, 1.4), 0.5) * (0.85 + macro * 0.3);
            groundCol = mix(groundCol, drift, wDrift);
@@ -314,6 +338,24 @@
         return a + (b - a) * ty;
       }
 
+      /** What the rendered ground is at a world point: sand, pebbles, soil or bedrock. */
+      function surfaceAt(wx, wz) {
+        const i = Math.max(0, Math.min(nx - 1, Math.round((wx / F.TILE) * SUB)));
+        const j = Math.max(0, Math.min(ny - 1, Math.round((wz / F.TILE) * SUB)));
+        const k = (j * nx + i) * 4;
+        if (layers[k + 1] > 0.3) return 'bedrock';
+        if (layers[k] < 0.6) return 'sand';
+        const n = patchNoise;
+        const mottle = n(wx * 0.35 + 7, wz * 0.35 + 7) * 0.6 + n(wx * 1.1 + 3, wz * 1.1 + 3) * 0.4;
+        const pA = n(wx * 0.06 + 21, wz * 0.06 + 21) * 0.6 + n(wx * 0.2 + 4, wz * 0.2 + 4) * 0.4;
+        const pC = n(wx * 0.05 + 83, wz * 0.05 + 83) * 0.65 + n(wx * 0.18 + 31, wz * 0.18 + 31) * 0.35;
+        const dN = n(wx * 0.08 + 101, wz * 0.16 + 101) * 0.7 + n(wx * 0.45, wz * 0.45) * 0.3;
+        if (smooth(0.54, 0.62, pC + (mottle - 0.5) * 0.15) > 0.5) return 'bedrock';
+        if (smooth(0.58, 0.75, dN) > 0.6) return 'sand';
+        if (smooth(0.48, 0.66, pA + (mottle - 0.5) * 0.25) > 0.6) return 'soil';
+        return 'pebbles';
+      }
+
       const W = w * F.TILE;
       const H = h * F.TILE;
       const span = Math.max(W, H);
@@ -412,7 +454,7 @@
         if (!first) paint();
       }
 
-      return { group, mesh, heightAt, refreshSpice, clearStones };
+      return { group, mesh, heightAt, surfaceAt, refreshSpice, clearStones };
     },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

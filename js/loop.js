@@ -83,6 +83,13 @@
       }
 
       const alpha = Math.max(0, Math.min(1, D.Loop._accMs / stepMs));
+      if (D.FPMood && game.map && game.phase === 'playing') D.FPMood.update(game, frameMs / 1000);
+      if (D.Weather && game.map && game.phase === 'playing') {
+        const was = D.Weather.forGame(game).kind;
+        const now = D.Weather.update(game, frameMs / 1000);
+        if (now === 'storm') D.Game.pushMessage(game, 'A sandstorm is rolling in.');
+        else if (now === 'calm' && was === 'storm') D.Game.pushMessage(game, 'The sandstorm has passed.');
+      }
       const fpDrawn = D.FP && D.FP.frame(frameMs / 1000, alpha);
       if (!fpDrawn && D.Renderer) D.Renderer.draw(game);
       if (D.UI) {

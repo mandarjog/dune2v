@@ -6,9 +6,12 @@
 
   let ctx = null;
   let master = null;
+  let output = null;
+  let tap = null;
   let noiseBuf = null;
   let engine = null;
   let wind = null;
+  let gale = { wind: 0, storm: 0 };
   let voices = 0;
   let listener = { x: 0, y: 0, z: 0 };
   const lastAt = {};
@@ -25,6 +28,7 @@
     master.gain.value = 0.8;
     master.connect(comp);
     comp.connect(ctx.destination);
+    output = comp;
     noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
     const d = noiseBuf.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
@@ -139,7 +143,16 @@
     wg.gain.value = 0.05;
     w.connect(wf).connect(wg).connect(master);
     w.start(0, 0.7);
-    wind = { w, wf, wg };
+    const h = noise(true);
+    const hf = ctx.createBiquadFilter();
+    hf.type = 'bandpass';
+    hf.frequency.value = 2400;
+    hf.Q.value = 0.6;
+    const hg = ctx.createGain();
+    hg.gain.value = 0;
+    h.connect(hf).connect(hg).connect(master);
+    h.start(0, 1.3);
+    wind = { w, wf, wg, h, hf, hg };
   }
 
   function stopLoops() {
@@ -155,6 +168,8 @@
     if (wind) {
       wind.w.stop();
       wind.wg.disconnect();
+      wind.h.stop();
+      wind.hg.disconnect();
       wind = null;
     }
   }
@@ -169,6 +184,17 @@
 
     stop() {
       if (ctx) stopLoops();
+    },
+
+    /** A fresh audio track carrying everything the player hears, for recording. */
+    capture() {
+      if (!ensure() || !ctx.createMediaStreamDestination) return null;
+      if (ctx.state === 'suspended') ctx.resume();
+      if (!tap) {
+        tap = ctx.createMediaStreamDestination();
+        output.connect(tap);
+      }
+      return tap.stream.getAudioTracks()[0].clone();
     },
 
     update(pos, fwd, speed01, throttle) {
@@ -194,7 +220,15 @@
       engine.f.frequency.setTargetAtTime(180 + load * 500, t, 0.15);
       engine.g.gain.setTargetAtTime(0.06 + load * 0.06, t, 0.15);
       engine.ng.gain.setTargetAtTime(Math.abs(speed01) * 0.12, t, 0.2);
-      wind.wf.frequency.setTargetAtTime(350 + Math.sin(t * 0.3) * 120 + Math.abs(speed01) * 300, t, 0.5);
+      const howl = gale.wind * 0.6 + gale.storm;
+      wind.wf.frequency.setTargetAtTime(350 + Math.sin(t * 0.3) * 120 + Math.abs(speed01) * 300 + howl * (250 + Math.sin(t * 1.3) * 120), t, 0.5);
+      wind.wg.gain.setTargetAtTime(0.05 + gale.wind * 0.12 + gale.storm * 0.22, t, 0.6);
+      wind.hg.gain.setTargetAtTime(gale.wind * 0.012 + gale.storm * 0.035, t, 0.6);
+    },
+
+    /** Blowing wind and sandstorm levels, each 0 to 1. */
+    weather(w, s) {
+      gale = { wind: w, storm: s };
     },
 
     shot(kind, p, own) {
@@ -295,19 +329,18 @@
       burst(dest, t, 0.18, 'lowpass', 700, 250, 0.06 + k * 0.06);
     },
 
-    /** A pebble striking the hull. */
+    /** A pebble striking the hull with a short, dull thud. */
     clink(p) {
       if (!allow('clink', p || null, 0.1)) return;
       const t = ctx.currentTime;
       if (!p && lastAt.clinkMe && t - lastAt.clinkMe < 0.06) return;
       if (!p) lastAt.clinkMe = t;
       const dest = out(p);
-      const f = 1400 + Math.random() * 1800;
-      const g = 0.025 + Math.random() * 0.03;
-      thump(dest, t, f, f * 0.98, 0.12 + Math.random() * 0.1, g, 'sine');
-      thump(dest, t, f * 2.76, f * 2.7, 0.07, g * 0.5, 'sine');
-      thump(dest, t, f * 5.4, f * 5.3, 0.04, g * 0.25, 'triangle');
-      burst(dest, t, 0.02, 'highpass', 3000, 2500, 0.06);
+      const f = 140 + Math.random() * 80;
+      const g = 0.12 + Math.random() * 0.08;
+      thump(dest, t, f, f * 0.5, 0.07 + Math.random() * 0.04, g, 'sine');
+      burst(dest, t, 0.05, 'lowpass', 700 + Math.random() * 300, 180, g * 1.4);
+      burst(dest, t, 0.015, 'bandpass', 1100, 700, g * 0.3);
     },
 
     dry() {

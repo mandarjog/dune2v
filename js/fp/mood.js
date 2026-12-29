@@ -60,6 +60,10 @@
   };
   const NAMES = Object.keys(MOODS);
   const chosen = new WeakMap();
+  // The sky drifts from one mood to the other and rests at each extreme.
+  const FADE = 180;
+  const HOLD = 60;
+  const CYCLE = 2 * (FADE + HOLD);
 
   function param() {
     if (typeof location === 'undefined') return null;
@@ -67,18 +71,28 @@
     return MOODS[m] ? m : null;
   }
 
+  function clock(game) {
+    let c = chosen.get(game.map);
+    if (!c) {
+      D.FPMood.set(game, param() || NAMES[Math.floor(Math.random() * NAMES.length)]);
+      c = chosen.get(game.map);
+    }
+    return c;
+  }
+
   const SKY_VERT = `varying vec3 vDir;
     void main(){ vDir = position; vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = p.xyww; }`;
-  const SKY_FRAG = `uniform sampler2D map; uniform float gain; uniform vec3 tint; uniform vec3 sunDir; uniform vec3 glow; uniform float glowK; uniform vec3 fogCol;
+  const SKY_FRAG = `uniform sampler2D map; uniform float gain; uniform vec3 tint; uniform vec3 sunDir; uniform vec3 glow; uniform float glowK; uniform vec3 fogCol; uniform float storm; uniform sampler2D map2; uniform float blend;
     varying vec3 vDir;
     void main(){
       vec3 d = normalize(vDir);
       vec2 uv = vec2(atan(d.z, d.x) / 6.2831853 + 0.5, asin(clamp(d.y, -1.0, 1.0)) / 3.1415927 + 0.5);
-      vec3 c = texture2D(map, uv).rgb;
+      vec3 c = mix(texture2D(map, uv).rgb, texture2D(map2, uv).rgb, blend);
       c = pow(c / 0.3, vec3(1.25)) * 0.3 * gain * tint;
       float s = max(dot(d, sunDir), 0.0);
-      c += glow * glowK * (pow(s, 5.0) * 0.2 + pow(s, 40.0) * 0.5 + pow(s, 400.0) * 1.2 + smoothstep(0.9997, 0.99985, s) * 8.0);
+      c += glow * glowK * (1.0 - storm) * (pow(s, 5.0) * 0.2 + pow(s, 40.0) * 0.5 + pow(s, 400.0) * 1.2 + smoothstep(0.9997, 0.99985, s) * 8.0);
       c = mix(c, fogCol, (1.0 - smoothstep(-0.02, 0.06, d.y)) * 0.85);
+      c = mix(c, fogCol * (1.0 + max(d.y, 0.0) * 0.25), storm * 0.92);
       gl_FragColor = vec4(c, 1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
@@ -117,15 +131,17 @@
       return !!game && (game.scenario === 'mass' || !!(D.config.features && D.config.features.debugCheats) || !!param());
     },
 
-    /** One mood per game, picked at random unless testing chose one. */
+    FADE,
+    HOLD,
+
+    /** The mood nearest the current sky. Each game starts at a random one unless testing chose one. */
     forGame(game) {
-      const key = game.map;
-      if (!chosen.has(key)) chosen.set(key, param() || NAMES[Math.floor(Math.random() * NAMES.length)]);
-      return chosen.get(key);
+      return D.FPMood.blend(game) < 0.5 ? NAMES[0] : NAMES[1];
     },
 
+    /** Jump to a mood and hold it there before drifting on. */
     set(game, name) {
-      if (game && game.map && MOODS[name]) chosen.set(game.map, name);
+      if (game && game.map && MOODS[name]) chosen.set(game.map, { t: name === NAMES[0] ? 0 : FADE + HOLD });
     },
 
     next(game) {
@@ -133,6 +149,37 @@
       const n = NAMES[(NAMES.indexOf(cur) + 1) % NAMES.length];
       D.FPMood.set(game, n);
       return n;
+    },
+
+    /** Advance the sky cycle by real seconds. */
+    update(game, dt) {
+      if (!game || !game.map) return;
+      const c = clock(game);
+      c.t = (c.t + dt) % CYCLE;
+    },
+
+    /** 0 at Sunset, 1 at Overcast. */
+    blend(game) {
+      const t = clock(game).t;
+      const half = FADE + HOLD;
+      const k = Math.max(0, Math.min(1, ((t % half) - HOLD) / FADE));
+      const e = k * k * (3 - 2 * k);
+      return t < half ? e : 1 - e;
+    },
+
+    /** Lighting values mixed between the two moods. */
+    mix(k) {
+      const A = MOODS[NAMES[0]];
+      const B = MOODS[NAMES[1]];
+      const out = {};
+      for (const key in A) {
+        const a = A[key];
+        const b = B[key];
+        if (Array.isArray(a)) out[key] = a.map((v, i) => v + (b[i] - v) * k);
+        else if (typeof a === 'number') out[key] = a + (b - a) * k;
+        else out[key] = k < 0.5 ? a : b;
+      }
+      return out;
     },
 
     sunDir(THREE, m) {
@@ -145,7 +192,7 @@
     create(THREE, scene) {
       const v3 = () => ({ value: new THREE.Vector3() });
       const skyMat = new THREE.ShaderMaterial({
-        uniforms: { map: { value: null }, gain: { value: 1 }, tint: v3(), sunDir: v3(), glow: v3(), glowK: { value: 0 }, fogCol: v3() },
+        uniforms: { map: { value: null }, gain: { value: 1 }, tint: v3(), sunDir: v3(), glow: v3(), glowK: { value: 0 }, fogCol: v3(), storm: { value: 0 }, map2: { value: null }, blend: { value: 0 } },
         vertexShader: SKY_VERT,
         fragmentShader: SKY_FRAG,
         side: THREE.BackSide,
@@ -188,41 +235,71 @@
       scene.add(sky, horizon);
 
       const envs = {};
+      skyMat.uniforms.map.value = D.FPAssets.skies[NAMES[0]];
+      skyMat.uniforms.map2.value = D.FPAssets.skies[NAMES[1]];
+
+      function paint(m, k, dir) {
+        const su = skyMat.uniforms;
+        su.blend.value = k;
+        su.gain.value = m.skyGain;
+        su.tint.value.fromArray(m.skyTint);
+        su.sunDir.value.copy(dir);
+        su.glow.value.fromArray(m.glow);
+        su.glowK.value = m.glowStrength;
+        su.fogCol.value.fromArray(m.fog);
+        const hu = horMat.uniforms;
+        hu.tint.value.fromArray(m.horizonTint);
+        hu.gain.value = m.horizonGain;
+        hu.haze.value = m.horizonHaze;
+        hu.fogCol.value.fromArray(m.fog);
+        hu.sunDir.value.copy(dir);
+        hu.glow.value.fromArray(m.glow);
+        hu.glowK.value = m.glowStrength;
+      }
+
+      // Reflections follow the sky in a few precomputed steps.
+      const ENV_STEPS = 8;
+      function envFor(k, renderer) {
+        const i = Math.round(k * ENV_STEPS);
+        if (!envs[i]) {
+          const e = i / ENV_STEPS;
+          const m = D.FPMood.mix(e);
+          paint(m, e, D.FPMood.sunDir(THREE, m));
+          const envScene = new THREE.Scene();
+          const envMat = skyMat.clone();
+          envMat.uniforms.glowK.value = m.glowStrength * 0.3;
+          envMat.uniforms.storm.value = 0;
+          envMat.uniforms.fogCol.value.set(0.3, 0.22, 0.15);
+          envScene.add(new THREE.Mesh(sky.geometry, envMat));
+          const pmrem = new THREE.PMREMGenerator(renderer);
+          envs[i] = pmrem.fromScene(envScene, 0.02).texture;
+          pmrem.dispose();
+          envMat.dispose();
+        }
+        return envs[i];
+      }
+
       return {
         sky,
         horizon,
-        apply(name, renderer) {
-          const m = D.FPMood.get(name);
+        /** Show the sky at blend k between Sunset (0) and Overcast (1). */
+        apply(k, renderer) {
+          // Build every reflection step up front so the drift never hitches.
+          for (let i = 0; i <= ENV_STEPS; i++) envFor(i / ENV_STEPS, renderer);
+          const env = envFor(k, renderer);
+          const m = D.FPMood.mix(k);
           const dir = D.FPMood.sunDir(THREE, m);
+          paint(m, k, dir);
+          return { mood: m, sunDir: dir, env };
+        },
+        /** Veil the sky and mountains with blowing sand. */
+        weather(m, fog, k) {
           const su = skyMat.uniforms;
-          su.map.value = D.FPAssets.skies[name];
-          su.gain.value = m.skyGain;
-          su.tint.value.fromArray(m.skyTint);
-          su.sunDir.value.copy(dir);
-          su.glow.value.fromArray(m.glow);
-          su.glowK.value = m.glowStrength;
-          su.fogCol.value.fromArray(m.fog);
           const hu = horMat.uniforms;
-          hu.tint.value.fromArray(m.horizonTint);
-          hu.gain.value = m.horizonGain;
-          hu.haze.value = m.horizonHaze;
-          hu.fogCol.value.fromArray(m.fog);
-          hu.sunDir.value.copy(dir);
-          hu.glow.value.fromArray(m.glow);
-          hu.glowK.value = m.glowStrength;
-          if (!envs[name]) {
-            const envScene = new THREE.Scene();
-            const envMat = skyMat.clone();
-            envMat.uniforms.glowK.value = m.glowStrength * 0.3;
-            envMat.uniforms.fogCol.value.set(0.3, 0.22, 0.15);
-            const dome = new THREE.Mesh(sky.geometry, envMat);
-            envScene.add(dome);
-            const pmrem = new THREE.PMREMGenerator(renderer);
-            envs[name] = pmrem.fromScene(envScene, 0.02).texture;
-            pmrem.dispose();
-            envMat.dispose();
-          }
-          return { mood: m, sunDir: dir, env: envs[name] };
+          su.storm.value = k;
+          su.fogCol.value.set(fog.r, fog.g, fog.b);
+          hu.fogCol.value.set(fog.r, fog.g, fog.b);
+          hu.haze.value = m.horizonHaze + (1 - m.horizonHaze) * k;
         },
         follow(cam) {
           sky.position.copy(cam);

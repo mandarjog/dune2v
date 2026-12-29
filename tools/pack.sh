@@ -27,6 +27,7 @@ SCRIPTS=(
   "$ROOT/js/ai.js"
   "$ROOT/js/game.js"
   "$ROOT/js/scenario.js"
+  "$ROOT/js/weather.js"
   "$ROOT/js/renderer.js"
   "$ROOT/js/input.js"
   "$ROOT/js/ui.js"

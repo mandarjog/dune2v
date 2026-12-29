@@ -1,6 +1,6 @@
 /* global Dune2 */
 /**
- * Procedural vehicle, infantry and building models.
+ * Procedural vehicle, infantry and building models. Vehicles come from D.FPWW1.
  * All models face local -z and sit on y = 0. Units are meters.
  */
 (function (global) {
@@ -476,60 +476,6 @@
     return grp;
   };
 
-  function wheel(P, r, w) {
-    const b = new Builder();
-    const tire = new THREE.LatheGeometry(
-      [
-        [r * 0.55, -w / 2],
-        [r * 0.88, -w / 2],
-        [r, -w * 0.32],
-        [r, w * 0.32],
-        [r * 0.88, w / 2],
-        [r * 0.55, w / 2],
-      ].map((q) => new THREE.Vector2(q[0], q[1])),
-      24
-    );
-    b.add(tire, P.rubber, 0, 0, 0, 0, 0, Math.PI / 2);
-    for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2;
-      b.box(P.rubber, w * 0.8, 0.06, r * 0.16, 0, Math.cos(a) * r, Math.sin(a) * r, a, 0, 0, 0);
-    }
-    b.axle(P.steel, r * 0.58, w * 0.8, 0, 0, 0, 16);
-    b.axle(P.dark, r * 0.22, w * 0.95, 0, 0, 0, 10);
-    for (let i = 0; i < 5; i++) {
-      const a = (i / 5) * Math.PI * 2;
-      b.box(P.dark, w * 0.84, r * 0.12, r * 0.12, 0, Math.cos(a) * r * 0.38, Math.sin(a) * r * 0.38, a, 0, 0, 0);
-    }
-    const g = b.build('wheel');
-    g.userData.r = r;
-    return g;
-  }
-
-  function addWheel(root, P, r, w, x, z) {
-    const wh = wheel(P, r, w);
-    wh.position.set(x, r, z);
-    root.add(wh);
-  }
-
-  function tracks(b, P, len, width, gap, h) {
-    for (const s of [-1, 1]) {
-      const x = s * gap;
-      b.profile(P.rubber, [[-len / 2, h * 0.5], [-len / 2 + 0.6, 0.08], [len / 2 - 0.6, 0.08], [len / 2, h * 0.5], [len / 2 - 0.3, h], [-len / 2 + 0.3, h]], width, x, 0.04);
-      // Tread links along the top and bottom runs.
-      for (let z = -len / 2 + 0.5; z < len / 2 - 0.4; z += 0.28) {
-        b.box(P.dark, width + 0.04, 0.05, 0.12, x, h + 0.04, z, 0, 0, 0, 0);
-      }
-      const n = Math.round(len / 0.9);
-      for (let i = 0; i < n; i++) {
-        const z = -len / 2 + 0.8 + (i * (len - 1.6)) / (n - 1);
-        b.axle(P.wheel, h * 0.3, width + 0.1, x, h * 0.36, z, 14);
-        b.axle(P.dark, h * 0.1, width + 0.16, x, h * 0.36, z, 8);
-      }
-      b.axle(P.steel, h * 0.28, width + 0.1, x, h * 0.62, -len / 2 + 0.35, 12);
-      b.axle(P.steel, h * 0.28, width + 0.1, x, h * 0.62, len / 2 - 0.35, 12);
-    }
-  }
-
   function muzzle(parent, x, y, z) {
     const m = new THREE.Object3D();
     m.name = 'muzzle';
@@ -564,240 +510,12 @@
     for (let i = 0; i < 2; i++) gb.tube(P.dark, r * 1.26, 0.05, x, 0, -len * (0.72 + i * 0.1), 12);
   }
 
-  function tank(P, siege) {
-    const root = new THREE.Group();
-    const L = siege ? 8.6 : 7.4;
-    const W = siege ? 4.3 : 3.7;
-    const b = new Builder();
-    tracks(b, P, L, 0.8, W / 2 - 0.42, 1.0);
-    b.profile(P.hull, [[-L / 2, 0.95], [-L / 2 + 0.5, 0.45], [L / 2 - 0.3, 0.45], [L / 2, 1.05], [L / 2 - 0.15, 1.55], [-L / 2 + 1.8, 1.6]], W - 1.3, 0, 0.08);
-    b.profile(P.hull, [[-L / 2 + 0.2, 1.15], [L / 2, 1.15], [L / 2 - 0.1, 1.5], [-L / 2 + 1.4, 1.5]], W, 0, 0.06);
-
-    // Bolt-on armor tiles across the glacis.
-    const slope = Math.atan2(0.65, 1.8);
-    for (let i = -2; i <= 2; i++) {
-      b.box(i % 2 ? P.plate : P.hull2, 0.42, 0.1, 0.9, i * 0.47, 1.38, -L / 2 + 0.95, -slope, 0, 0, 0.03);
-    }
-    // Spare track links on the lower nose.
-    for (let i = 0; i < 4; i++) b.box(P.dark, 1.1, 0.07, 0.14, 0, 0.62 + i * 0.1, -L / 2 + 0.32 - i * 0.1, 0.78, 0, 0, 0);
-
-    for (const s of [-1, 1]) {
-      // Segmented side skirts, some replaced with mismatched plates.
-      const segs = 6;
-      const segL = (L - 1.4) / segs - 0.05;
-      for (let i = 0; i < segs; i++) {
-        const z = -L / 2 + 0.9 + (i * (L - 1.8)) / (segs - 1);
-        const mat = (i + (s > 0 ? 2 : 0)) % 5 === 1 ? P.plate : i % 2 ? P.hull2 : P.hull;
-        b.box(mat, 0.12, 0.55, segL, s * (W / 2 + 0.04), 1.0, z, 0, 0, s * -0.08, 0.03);
-        b.box(P.steel, 0.04, 0.06, 0.06, s * (W / 2 + 0.12), 1.18, z - segL * 0.35, 0, 0, 0, 0);
-        b.box(P.steel, 0.04, 0.06, 0.06, s * (W / 2 + 0.12), 1.18, z + segL * 0.35, 0, 0, 0, 0);
-      }
-      b.box(P.accent, 0.14, 0.12, L - 1.6, s * (W / 2 + 0.06), 1.32, 0, 0, 0, 0, 0.02);
-      b.box(P.hull2, 0.7, 0.35, 1.3, s * 1.15, 1.68, L / 2 - 1.2, 0, 0, 0, 0.05);
-      // Stowage on the fenders.
-      b.box(P.plate, 0.5, 0.3, 0.8, s * (W / 2 - 0.35), 1.68, -L / 2 + 2.1, 0, 0, 0, 0.04);
-      b.box(P.dark, 0.52, 0.04, 0.08, s * (W / 2 - 0.35), 1.84, -L / 2 + 1.9, 0, 0, 0, 0);
-      b.box(P.dark, 0.52, 0.04, 0.08, s * (W / 2 - 0.35), 1.84, -L / 2 + 2.3, 0, 0, 0, 0);
-      b.tube(P.canvas, 0.17, 1.1, s * (W / 2 - 0.3), 1.7, 0.9, 10);
-      b.tube(P.dark, 0.12, 0.5, s * 0.8, 1.2, L / 2 + 0.1, 10);
-      b.box(P.dark, 0.4, 0.22, 0.2, s * 1.3, 1.38, -L / 2 + 0.75);
-      b.box(P.warm, 0.26, 0.1, 0.05, s * 1.3, 1.38, -L / 2 + 0.64, 0, 0, 0, 0);
-      b.box(P.steel, 0.15, 0.15, 0.3, s * 0.7, 0.8, -L / 2 + 0.05);
-      // Tow cable along the hull side.
-      b.tube(P.steel, 0.035, L * 0.45, s * (W / 2 - 0.08), 1.56, -0.6, 6);
-      // Fuel drums at the rear.
-      b.axle(P.plate, 0.28, 0.8, s * 0.75, 1.25, L / 2 + 0.32, 14);
-      b.axle(P.dark, 0.3, 0.05, s * 0.75 - 0.2, 1.25, L / 2 + 0.32, 14);
-      b.axle(P.dark, 0.3, 0.05, s * 0.75 + 0.2, 1.25, L / 2 + 0.32, 14);
-    }
-    // Hazard chevrons on the rear plate.
-    for (let i = -3; i <= 3; i++) b.box(i % 2 ? P.dark : P.hazard, 0.16, 0.14, 0.04, i * 0.17, 0.85, L / 2 - 0.05, 0, 0, 0, 0);
-    for (let i = 0; i < 6; i++) b.box(P.dark, 1.4, 0.04, 0.08, 0, 1.62, L / 2 - 1.9 + i * 0.18, 0, 0, 0, 0);
-    b.box(P.hull2, 0.8, 0.12, 0.7, -0.6, 1.62, -L / 2 + 2.2);
-    b.box(P.glass, 0.5, 0.08, 0.06, -0.6, 1.7, -L / 2 + 1.86, 0, 0, 0, 0);
-    b.box(P.plate, 0.7, 0.08, 0.6, 0.65, 1.66, -L / 2 + 2.25, 0, 0, 0, 0.03);
-    root.add(b.build('hull'));
-
-    const t = turretGroup(root, 1.6, 0.35);
-    const tb = new Builder(1.6);
-    const tw = siege ? 1.55 : 1.3;
-    tb.cyl(P.dark, tw * 0.8, tw * 0.85, 0.15, 0, 0.05, 0, 0, 0, 0, 24);
-    tb.plan(P.hull, [[-0.45, -1.6], [0.45, -1.6], [tw, -0.7], [tw, 1.1], [tw * 0.75, 1.6], [-tw * 0.75, 1.6], [-tw, 1.1], [-tw, -0.7]], 0.75, 0.1, 0.18);
-    const cheek = Math.atan2(tw - 0.45, 0.9);
-    for (const s of [-1, 1]) {
-      // Cheek armor wedges.
-      tb.box(P.hull2, 0.16, 0.55, 1.0, s * ((0.45 + tw) / 2 + 0.02), 0.45, -1.12, 0, s * cheek, 0, 0.04);
-      tb.box(P.plate, 0.18, 0.5, 0.7, s * (tw + 0.02), 0.45, -0.2, 0, 0, s * 0.15, 0.04);
-      tb.box(P.hull2, 0.18, 0.5, 0.75, s * (tw + 0.02), 0.45, 0.58, 0, 0, s * 0.15, 0.04);
-      tb.box(P.accent, 0.2, 0.14, 1.5, s * (tw + 0.04), 0.62, 0.2, 0, 0, s * 0.15, 0.02);
-      // Stenciled unit marking.
-      for (let i = 0; i < 3; i++) tb.box(P.mark, 0.2, 0.16, 0.06, s * (tw + 0.04), 0.38, 0.35 + i * 0.13, 0, 0, s * 0.15, 0);
-      for (let i = 0; i < 3; i++) tb.cyl(P.dark, 0.06, 0.06, 0.3, s * (tw * 0.85), 0.75, -0.6 + i * 0.16, -0.8, 0, s * -0.4, 8);
-      tb.box(P.canvas2, 0.3, 0.3, 0.6, s * (tw * 0.55), 0.95, 1.85, 0, 0, 0, 0.08);
-    }
-    tb.box(P.hull2, tw * 1.6, 0.55, 0.7, 0, 0.5, 1.85, 0, 0, 0, 0.05);
-    tb.axle(P.canvas, 0.2, tw * 1.5, 0, 0.95, 2.15, 10);
-    for (let i = 0; i < 4; i++) tb.box(P.steel, tw * 1.7, 0.04, 0.04, 0, 0.3 + i * 0.15, 2.25, 0, 0, 0, 0);
-    tb.box(P.plate, 0.7, 0.06, 0.6, -0.45, 0.92, 0.6, 0, 0, 0, 0.02);
-    tb.box(P.accent, tw * 1.2, 0.04, 0.18, 0, 0.92, -0.75, 0, 0, 0, 0);
-    tb.cyl(P.hull2, 0.36, 0.4, 0.25, 0.6, 1.0, 0.55, 0, 0, 0, 16);
-    tb.cyl(P.dark, 0.3, 0.3, 0.06, 0.6, 1.15, 0.55, 0, 0, 0, 16);
-    tb.box(P.dark, 0.35, 0.3, 0.4, -0.6, 1.0, -0.2);
-    tb.box(P.light, 0.22, 0.08, 0.03, -0.6, 1.02, -0.41, 0, 0, 0, 0);
-    tb.cyl(P.dark, 0.015, 0.025, 2.0, -0.85, 1.9, 1.2, 0, 0, 0, 5);
-    tb.tube(P.dark, 0.04, 0.9, 0.6, 1.35, 0.1, 8);
-    tb.box(P.dark, 0.12, 0.15, 0.3, 0.6, 1.3, 0.55);
-    tb.box(P.hazard, 0.2, 0.2, 0.25, 0.85, 1.3, 0.55, 0, 0, 0, 0.02);
-    t.add(tb.build('turretBody'));
-
-    const gun = gunGroup(t, 0.48, -1.35);
-    const gb = new Builder(2.08);
-    const len = siege ? 5.4 : 4.3;
-    const xs = siege ? [-0.42, 0.42] : [0];
-    for (const x of xs) cannon(gb, P, x, len, siege ? 0.16 : 0.11);
-    gb.box(P.hull2, siege ? 1.6 : 0.95, 0.6, 0.6, 0, 0, -0.15, 0, 0, 0, 0.08);
-    gb.box(P.plate, siege ? 1.3 : 0.7, 0.12, 0.5, 0, 0.33, -0.15, 0, 0, 0, 0.03);
-    gun.add(gb.build('barrel'));
-    muzzle(gun, xs[0], 0, -len - 0.15);
-    root.userData = { eye: [0, 3.75, 0.0], radius: W / 2 + 0.6, height: 2.9, len: L };
-    return root;
-  }
-
-  function rider(b, P, y, z) {
-    b.capsule(P.cloth, 0.2, 0.35, 0, y + 0.35, z, -0.25);
-    b.box(P.armorI, 0.46, 0.36, 0.3, 0, y + 0.42, z - 0.02, -0.25, 0, 0, 0.05);
-    b.sphere(P.armorI, 0.17, 0, y + 0.85, z - 0.12, 1, 1.05, 1.1);
-    b.box(P.visor, 0.22, 0.07, 0.05, 0, y + 0.86, z - 0.29, 0, 0, 0, 0);
-    for (const s of [-1, 1]) {
-      b.capsule(P.cloth, 0.07, 0.45, s * 0.25, y + 0.4, z - 0.3, Math.PI / 2 - 0.3);
-      b.capsule(P.cloth, 0.09, 0.45, s * 0.2, y + 0.05, z - 0.3, Math.PI / 2);
-    }
-  }
-
-  function trike(P) {
-    const root = new THREE.Group();
-    const b = new Builder();
-    b.profile(P.hull, [[-2.0, 0.75], [-1.5, 0.5], [1.5, 0.5], [1.9, 0.95], [1.3, 1.2], [-0.5, 1.1]], 1.0, 0, 0.1);
-    b.profile(P.accent, [[-1.9, 0.85], [-0.6, 1.15], [-0.6, 1.2], [-1.8, 0.95]], 0.7, 0, 0.03);
-    b.box(P.dark, 0.6, 0.18, 0.8, 0, 1.25, 0.35, 0, 0, 0, 0.06);
-    b.box(P.dark, 0.6, 0.6, 0.12, 0, 1.55, 0.8, 0.25, 0, 0, 0.04);
-    b.box(P.glass, 0.8, 0.35, 0.04, 0, 1.35, -0.55, -0.6, 0, 0, 0);
-    b.axle(P.steel, 0.07, 2.3, 0, 0.55, 1.3, 10);
-    b.box(P.hull2, 1.0, 0.5, 0.8, 0, 1.0, 1.5, 0, 0, 0, 0.08);
-    for (const s of [-1, 1]) {
-      b.cyl(P.steel, 0.05, 0.05, 0.9, s * 0.2, 0.85, -1.85, 0.35, 0, 0, 8);
-      b.profile(P.hull, [[0.6, 1.15], [1.0, 1.3], [1.7, 1.3], [2.0, 1.1], [1.7, 1.2], [1.0, 1.2]], 0.55, s * 1.05, 0.03);
-      b.cyl(P.dark, 0.04, 0.04, 1.3, s * 0.55, 1.8, 0.95, 0, 0, 0, 8);
-      b.tube(P.steel, 0.06, 0.8, s * 0.35, 0.9, 2.0, 8);
-      b.box(P.warm, 0.15, 0.08, 0.04, s * 0.3, 0.95, -1.75, 0, 0, 0, 0);
-    }
-    b.axle(P.dark, 0.04, 1.15, 0, 2.45, 0.95, 8);
-    rider(b, P, 1.3, 0.4);
-    root.add(b.build('hull'));
-    addWheel(root, P, 0.5, 0.35, 0, -2.0);
-    addWheel(root, P, 0.55, 0.45, -1.05, 1.3);
-    addWheel(root, P, 0.55, 0.45, 1.05, 1.3);
-    const t = turretGroup(root, 1.25, -0.95);
-    const gun = gunGroup(t, 0, 0);
-    const gb = new Builder();
-    gb.box(P.dark, 0.3, 0.24, 0.65, 0, 0.1, 0, 0, 0, 0, 0.04);
-    for (const x of [-0.08, 0.08]) {
-      gb.tube(P.steel, 0.035, 1.1, x, 0.12, -0.8, 8);
-      gb.tube(P.dark, 0.05, 0.3, x, 0.12, -0.5, 8);
-    }
-    gun.add(gb.build('barrel'));
-    muzzle(gun, 0, 0.12, -1.4);
-    root.userData = { eye: [0, 2.6, 0.15], radius: 1.6, height: 2.4, len: 4.2 };
-    return root;
-  }
-
-  function quad(P) {
-    const root = new THREE.Group();
-    const b = new Builder();
-    b.profile(P.hull, [[-2.6, 0.95], [-2.3, 0.6], [2.3, 0.6], [2.6, 1.05], [2.4, 1.5], [-1.5, 1.5]], 2.2, 0, 0.12);
-    b.profile(P.hull2, [[-1.4, 1.5], [-0.9, 1.95], [0.2, 1.95], [0.4, 1.5]], 1.5, 0, 0.06);
-    b.box(P.glass, 1.3, 0.35, 0.04, 0, 1.72, -1.2, -0.85, 0, 0, 0);
-    for (const s of [-1, 1]) {
-      b.box(P.accent, 0.1, 0.18, 3.4, s * 1.12, 1.2, 0.2, 0, 0, 0, 0.03);
-      b.box(P.hull2, 0.15, 0.4, 1.6, s * 1.15, 0.95, 0, 0, 0, 0, 0.04);
-      for (const z of [-1.6, 1.6]) {
-        b.profile(P.hull, [[z - 0.85, 1.25], [z - 0.5, 1.45], [z + 0.5, 1.45], [z + 0.85, 1.25], [z + 0.5, 1.35], [z - 0.5, 1.35]], 0.7, s * 1.35, 0.03);
-        b.axle(P.steel, 0.06, 0.5, s * 1.1, 0.7, z, 8);
-      }
-      b.box(P.warm, 0.3, 0.1, 0.05, s * 0.7, 1.15, -2.45, 0, 0, 0, 0);
-      b.tube(P.steel, 0.07, 0.6, s * 0.6, 1.3, 2.7, 8);
-    }
-    b.box(P.dark, 1.8, 0.25, 0.2, 0, 0.8, -2.65, 0, 0, 0, 0.05);
-    b.box(P.dark, 1.6, 0.15, 0.7, 0, 1.58, 2.0);
-    root.add(b.build('hull'));
-    for (const s of [-1, 1]) for (const z of [-1.6, 1.6]) addWheel(root, P, 0.62, 0.55, s * 1.35, z);
-    const t = turretGroup(root, 1.5, 0.9);
-    const tb = new Builder(1.5);
-    tb.lathe(P.hull, [[0.85, 0], [0.85, 0.15], [0.7, 0.5], [0.5, 0.6], [0, 0.6]], 0, 0, 0, 20);
-    tb.box(P.accent, 1.0, 0.1, 0.6, 0, 0.62, 0.15, 0, 0, 0, 0.03);
-    tb.box(P.light, 0.15, 0.06, 0.03, 0.45, 0.45, -0.62, 0, 0, 0, 0);
-    t.add(tb.build('turretBody'));
-    const gun = gunGroup(t, 0.38, -0.6);
-    const gb = new Builder();
-    for (const x of [-0.25, 0.25]) {
-      gb.tube(P.steel, 0.055, 2.0, x, 0, -1.0, 10);
-      gb.tube(P.dark, 0.08, 0.6, x, 0, -0.5, 10);
-      gb.tube(P.dark, 0.07, 0.15, x, 0, -1.95, 10);
-    }
-    gb.box(P.dark, 0.8, 0.3, 0.45, 0, 0, -0.1, 0, 0, 0, 0.05);
-    gun.add(gb.build('barrel'));
-    muzzle(gun, 0, 0, -2.1);
-    root.userData = { eye: [0, 3.2, 0.4], radius: 2.0, height: 2.3, len: 5.2 };
-    return root;
-  }
-
-  function harvester(P) {
-    const root = new THREE.Group();
-    const b = new Builder();
-    tracks(b, P, 8.5, 1.1, 2.0, 1.3);
-    b.box(P.hull, 4.6, 1.5, 7.0, 0, 2.1, 0.4, 0, 0, 0, 0.15);
-    b.tube(P.hull2, 1.45, 4.4, 0, 3.4, 1.3, 24);
-    for (let i = 0; i < 4; i++) b.tube(P.accent, 1.5, 0.18, 0, 3.4, -0.4 + i * 1.15, 24);
-    b.sphere(P.hull2, 1.45, 0, 3.4, 3.5, 1, 1, 0.4);
-    b.box(P.spice, 0.9, 0.3, 2.6, 0, 4.85, 1.3, 0, 0, 0, 0.08);
-    b.profile(P.hull, [[-3.3, 2.8], [-3.3, 3.6], [-2.9, 4.1], [-1.6, 4.1], [-1.6, 2.8]], 2.2, 0, 0.08);
-    b.box(P.glass, 1.8, 0.45, 0.06, 0, 3.75, -3.15, -0.7, 0, 0, 0);
-    b.axle(P.steel, 0.8, 4.8, 0, 0.9, -4.3, 16);
-    for (let i = 0; i < 10; i++) b.axle(P.dark, 0.86, 0.08, -2.2 + i * 0.49, 0.9, -4.3, 12);
-    b.box(P.dark, 5.0, 0.4, 1.3, 0, 1.85, -3.8, 0, 0, 0, 0.06);
-    for (const s of [-1, 1]) {
-      b.cyl(P.dark, 0.18, 0.22, 2.2, s * 1.9, 3.9, 3.3, 0, 0, 0, 10);
-      b.box(P.accent, 0.1, 0.3, 6, s * 2.33, 2.2, 0.4, 0, 0, 0, 0.03);
-      b.box(P.warm, 0.3, 0.15, 0.05, s * 1.6, 2.5, -3.12, 0, 0, 0, 0);
-      b.tube(P.steel, 0.12, 5, s * 2.0, 3.0, 0.8, 8);
-    }
-    root.add(b.build('hull'));
-    root.userData = { eye: [0, 4.6, -2.4], radius: 3.2, height: 4.8, len: 9 };
-    return root;
-  }
-
-  function mcv(P) {
-    const root = new THREE.Group();
-    const b = new Builder();
-    tracks(b, P, 8, 1.0, 1.9, 1.2);
-    b.box(P.hull, 4.4, 0.8, 7.6, 0, 1.7, 0, 0, 0, 0, 0.1);
-    b.profile(P.hull, [[-3.8, 2.1], [-3.8, 3.0], [-3.3, 3.6], [-1.9, 3.6], [-1.9, 2.1]], 3.4, 0, 0.1);
-    b.box(P.glass, 3.0, 0.45, 0.06, 0, 3.25, -3.58, -0.7, 0, 0, 0);
-    b.box(P.hull2, 3.8, 1.8, 4.2, 0, 3.0, 1.0, 0, 0, 0, 0.12);
-    for (let i = 0; i < 5; i++) b.box(P.accent, 3.9, 1.6, 0.15, 0, 3.0, -0.8 + i * 0.9, 0, 0, 0, 0.03);
-    b.box(P.steel, 0.4, 0.4, 5, 1.2, 4.4, 0.5, 0.15);
-    b.box(P.dark, 4.0, 0.2, 4.4, 0, 4.0, 1.0);
-    root.add(b.build('hull'));
-    root.userData = { eye: [0, 4.6, -2.6], radius: 3.0, height: 4.5, len: 8.4 };
-    return root;
-  }
-
   function squad(type, owner) {
     const root = new THREE.Group();
     const spots = type === 'saboteur' ? [[0, 0]] : [[-0.7, -0.4], [0.8, 0.6]];
     const soldiers = [];
     for (const [x, z] of spots) {
-      const s = D.FPSoldiers.create(owner);
+      const s = D.FPSoldiers.create(owner, type);
       s.holder.position.set(x, 0, z);
       root.add(s.holder);
       soldiers.push(s);
@@ -1077,26 +795,12 @@
       THREE = three;
       initMaterials();
       D.FPSoldiers.init(three);
+      D.FPWW1.init(three);
     },
 
-    unit(type, owner) {
-      const def = D.config.units[type];
-      if (def && def.kind === 'infantry') return squad(type, owner);
-      return template('u:' + type + ':' + owner, () => {
-        const P = palette(owner);
-        P.hull = P.armor;
-        P.hull2 = P.armor2;
-        P.accent = P.stripe;
-        switch (type) {
-          case 'combatTank': return tank(P, false);
-          case 'siegeTank': return tank(P, true);
-          case 'trike': return trike(P);
-          case 'quad': return quad(P);
-          case 'harvester': return harvester(P);
-          case 'mcv': return mcv(P);
-          default: return squad(P, type);
-        }
-      });
+    unit(type, owner, piloted) {
+      if (D.FPWW1.has(type)) return template('u:' + type + ':' + owner + (piloted ? ':p' : ''), () => D.FPWW1.build(type, owner, piloted));
+      return squad(type, owner);
     },
 
     ornithopter(owner) {
@@ -1112,15 +816,17 @@
 
     /** Named moving parts of a cloned model. */
     parts(obj) {
-      const wheels = [];
-      obj.traverse((c) => {
-        if (c.name === 'wheel') wheels.push(c);
-      });
+      if (obj.userData.nation) {
+        const mounts = D.FPWW1.mounts(obj);
+        const m = mounts[0];
+        const contact = obj.getObjectByName('contact');
+        return { mounts, contact, fixed: !!(m && m.arc), turret: m ? m.t : null, gun: m ? m.gun : null, muzzle: m ? m.muzzle : null, wheels: [], soldiers: [] };
+      }
       return {
         turret: obj.getObjectByName('turret') || null,
         gun: obj.getObjectByName('gun') || null,
         muzzle: obj.getObjectByName('muzzle') || null,
-        wheels,
+        wheels: [],
         soldiers: obj.soldiers || [],
       };
     },

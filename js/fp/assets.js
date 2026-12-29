@@ -16,6 +16,9 @@
     concrete: ['diff', 'nor', 'arm'],
     panel: ['diff', 'nor', 'arm'],
     cladding: ['diff', 'nor', 'arm'],
+    worm: ['diff', 'nor'],
+    ww1: ['diff', 'nor', 'arm'],
+    ww1detail: ['nor'],
   };
 
   function url(p) {
@@ -74,7 +77,7 @@
             retry(() => loader.loadAsync(url(BASE + name + '_' + m + '.jpg'))).then((t) => {
               t.wrapS = t.wrapT = THREE.RepeatWrapping;
               t.anisotropy = 8;
-              t.colorSpace = m === 'diff' ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+              t.colorSpace = m === 'diff' && name !== 'ww1' ? THREE.SRGBColorSpace : THREE.NoColorSpace;
               set[m] = t;
             })
           );
@@ -100,7 +103,7 @@
         })
       );
       jobs.push(
-        retry(() => new gltf.GLTFLoader().loadAsync(url(BASE + 'soldier.glb'))).then((g) => {
+        retry(() => new gltf.GLTFLoader().loadAsync(url(BASE + 'soldier_ww1.glb'))).then((g) => {
           D.FPAssets.soldier = g;
         })
       );
