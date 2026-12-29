@@ -72,6 +72,118 @@
     C.lights_fragment_end = DEPTH + C.lights_fragment_end;
   }
 
+  const CORE = 0.72; // inside this share of the near map the wide map is never read
+  const MARGIN = 1; // meters around each caster, for the filter's reach and normal bias
+  const BODY = 3; // meters a posed soldier can reach from his hips
+
+  /**
+   * Picks, for each of the two maps, the casters whose shadows can reach the picture.
+   * Left out are casters whose whole shadow falls outside the view, and, in the wide
+   * map, casters whose shadow lies wholly inside the core of the near map.
+   */
+  function culler(THREE, sun, light) {
+    const view = new THREE.Frustum(), m4 = new THREE.Matrix4(), ball = new THREE.Sphere();
+    const all = [], wide = new THREE.Object3D(), fine = new THREE.Object3D(), one = [null];
+    const floors = new WeakMap();
+    let nested = false;
+
+    function gather(o) {
+      if (o.visible === false) return;
+      if (o.castShadow && (o.isMesh || o.isLine || o.isPoints)) {
+        if (o.children.length) nested = true;
+        all.push(o);
+      }
+      const c = o.children;
+      for (let i = 0; i < c.length; i++) gather(c[i]);
+    }
+
+    /** Can a ball of radius r at (x, y, z), moved by (dx, dy, dz), touch the view? */
+    function seen(x, y, z, r, dx, dy, dz) {
+      const P = view.planes;
+      for (let i = 0; i < 6; i++) {
+        const n = P[i].normal;
+        const a = n.x * x + n.y * y + n.z * z + P[i].constant + r;
+        if (a < 0 && a + n.x * dx + n.y * dy + n.z * dz < 0) return false;
+      }
+      return true;
+    }
+
+    function floorOf(ground) {
+      const mesh = ground && ground.mesh;
+      if (!mesh || !mesh.geometry) return -Infinity;
+      let f = floors.get(mesh);
+      if (f === undefined) {
+        if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+        f = mesh.geometry.boundingBox.min.y + mesh.matrixWorld.elements[13] - 5;
+        floors.set(mesh, f);
+      }
+      return f;
+    }
+
+    return function (stock, sm, lights, scene, camera, ground) {
+      if (!sm.enabled || !sm.autoUpdate || sm.type === THREE.VSMShadowMap || lights.length !== 2 || lights[0] !== sun || lights[1] !== light ||
+          !sun.shadow.autoUpdate || !light.shadow.needsUpdate) return stock.call(sm, lights, scene, camera);
+      all.length = 0; nested = false;
+      gather(scene);
+      if (nested) { all.length = 0; return stock.call(sm, lights, scene, camera); }
+
+      sun.shadow.updateMatrices(sun);
+      light.shadow.updateMatrices(light);
+      view.setFromProjectionMatrix(m4.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      const W = sun.shadow, N = light.shadow, fw = W.getFrustum(), fn = N.getFrustum();
+      const e = N.camera.matrixWorld.elements, w = W.camera.matrixWorld.elements;
+      // Away from the sun, and the near map's own axes.
+      const ax = -e[8], ay = -e[9], az = -e[10];
+      const aligned = e[8] * w[8] + e[9] * w[9] + e[10] * w[10] > 0.999999;
+      const floor = floorOf(ground);
+      const A = wide.children, B = fine.children;
+      A.length = B.length = 0;
+
+      for (let i = 0; i < all.length; i++) {
+        const o = all[i];
+        if (!o.frustumCulled || o.isInstancedMesh || o.customDepthMaterial !== undefined || !o.geometry) { A.push(o); B.push(o); continue; }
+        const inW = fw.intersectsObject(o), inN = fn.intersectsObject(o);
+        if (!inW && !inN) continue;
+        let r;
+        if (o.isSkinnedMesh) {
+          ball.center.setFromMatrixPosition(o.skeleton.bones[0].matrixWorld);
+          r = BODY * o.matrixWorld.getMaxScaleOnAxis();
+        } else {
+          const g = o.geometry;
+          if (g.boundingSphere === null) g.computeBoundingSphere();
+          ball.copy(o.boundingSphere || g.boundingSphere).applyMatrix4(o.matrixWorld);
+          r = ball.radius + MARGIN;
+        }
+        const x = ball.center.x, y = ball.center.y, z = ball.center.z;
+        // How far the shadow runs before it is under all ground, or leaves the map.
+        const down = ay < 0 ? Math.max(0, (floor - (y + r)) / ay) : Infinity;
+        const dn = (x - e[12]) * ax + (y - e[13]) * ay + (z - e[14]) * az;
+        if (inN) {
+          const t = Math.max(0, Math.min(down, FAR - dn + r));
+          if (seen(x, y, z, r, ax * t, ay * t, az * t)) B.push(o);
+        }
+        if (!inW) continue;
+        const dw = (x - w[12]) * ax + (y - w[13]) * ay + (z - w[14]) * az;
+        const t = Math.max(0, Math.min(down, W.camera.far - dw + r));
+        if (!seen(x, y, z, r, ax * t, ay * t, az * t)) continue;
+        if (aligned && dn - r > NEAR) {
+          const px = x - e[12], py = y - e[13], pz = z - e[14];
+          const u = Math.abs(px * e[0] + py * e[1] + pz * e[2]), v = Math.abs(px * e[4] + py * e[5] + pz * e[6]);
+          if (Math.max(u, v) + r < CORE * R) {
+            // Past the end of the near map the wide one is read again.
+            const s = FAR - dn - r;
+            if (s >= t || !seen(x + ax * s, y + ay * s, z + az * s, r, ax * (t - s), ay * (t - s), az * (t - s))) continue;
+          }
+        }
+        A.push(o);
+      }
+      try {
+        one[0] = sun; stock.call(sm, one, wide, camera);
+        one[0] = light; stock.call(sm, one, fine, camera);
+      } finally { all.length = A.length = B.length = 0; one[0] = null; }
+    };
+  }
+
   D.FPShadows = {
     TEXEL: (2 * R) / SIZE,
 
@@ -145,11 +257,21 @@
         update(l);
       };
 
+      const cull = culler(THREE, sun, light);
+      let hooked = false;
+
       return {
         light,
         /** Draw one ground-view frame with the near map. */
         render(composer, dt, terrain) {
           ground = terrain;
+          if (!hooked) {
+            hooked = true;
+            const sm = composer.renderer.shadowMap, stock = sm.render;
+            sm.render = function (lights, s, c) {
+              return light.visible && s === scene && c === camera ? cull(stock, this, lights, s, c, ground) : stock.call(this, lights, s, c);
+            };
+          }
           light.visible = true;
           sh.needsUpdate = true;
           try { composer.render(dt); } finally { light.visible = false; }
