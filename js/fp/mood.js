@@ -83,7 +83,30 @@
   const SKY_VERT = `varying vec3 vDir;
     void main(){ vDir = position; vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = p.xyww; }`;
   const SKY_FRAG = `uniform sampler2D map; uniform float gain; uniform vec3 tint; uniform vec3 sunDir; uniform vec3 glow; uniform float glowK; uniform vec3 fogCol; uniform float storm; uniform sampler2D map2; uniform float blend;
+    uniform float rain; uniform vec3 bolt; uniform vec2 drift; uniform vec3 murk; uniform sampler2D cloud;
     varying vec3 vDir;
+    // A low deck of storm cloud, lit from within where lightning strikes. bolt: the way toward the strike, as long as it is bright.
+    vec3 thunderhead(vec3 d, vec3 horizon){
+      // The overcast photograph, its cloud band drawn up over more of the sky.
+      float y = max(d.y, 0.0);
+      vec2 o = vec2(atan(d.z, d.x) / 6.2831853 + 0.5 + drift.x * 0.05, (asin(y) / 3.1415927) * 0.62 + 0.505);
+      float photo = dot(textureLod(map2, o, 0.0).rgb, vec3(0.333));
+      vec2 p = d.xz / (y + 0.25) * 0.28 + drift;
+      float a = texture2D(cloud, p).r, b = texture2D(cloud, p * 3.1 + 0.37).r, e = texture2D(cloud, p * 8.3 + 0.11).g;
+      float n = clamp(a * 0.65 + b * 0.3 + (e - 0.5) * 0.12, 0.0, 1.0);
+      float relief = clamp((photo - 0.19) * 5.0, -0.4, 0.8);
+      float k = mix(1.35, 0.5, smoothstep(0.15, 0.85, n)) * (1.0 + relief);
+      k *= mix(1.15, 0.75, smoothstep(0.1, 0.9, y));
+      float far = 1.0 - smoothstep(-0.01, 0.16, d.y);
+      vec3 col = mix(murk * k, horizon, far);
+      float lit = length(bolt.xz);
+      if (lit > 0.001) {
+        vec3 at = normalize(vec3(bolt.x / lit, 0.3, bolt.z / lit));
+        float near = max(dot(d, at), 0.0);
+        col += vec3(0.62, 0.7, 1.0) * lit * (pow(near, 12.0) * 0.4 + pow(near, 80.0) * 0.7 + 0.04) * (0.3 + 1.2 * n + max(relief, 0.0)) * (1.0 - far * 0.6);
+      }
+      return col;
+    }
     void main(){
       vec3 d = normalize(vDir);
       vec2 uv = vec2(atan(d.z, d.x) / 6.2831853 + 0.5, asin(clamp(d.y, -1.0, 1.0)) / 3.1415927 + 0.5);
@@ -93,6 +116,7 @@
       c += glow * glowK * (1.0 - storm) * (pow(s, 5.0) * 0.2 + pow(s, 40.0) * 0.5 + pow(s, 400.0) * 1.2 + smoothstep(0.9997, 0.99985, s) * 8.0);
       c = mix(c, fogCol, (1.0 - smoothstep(-0.02, 0.06, d.y)) * 0.85);
       c = mix(c, fogCol * (1.0 + max(d.y, 0.0) * 0.25), storm * 0.92);
+      if (rain > 0.005) c = mix(c, thunderhead(d, fogCol), rain);
       gl_FragColor = vec4(c, 1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
@@ -192,7 +216,7 @@
     create(THREE, scene) {
       const v3 = () => ({ value: new THREE.Vector3() });
       const skyMat = new THREE.ShaderMaterial({
-        uniforms: { map: { value: null }, gain: { value: 1 }, tint: v3(), sunDir: v3(), glow: v3(), glowK: { value: 0 }, fogCol: v3(), storm: { value: 0 }, map2: { value: null }, blend: { value: 0 } },
+        uniforms: { map: { value: null }, gain: { value: 1 }, tint: v3(), sunDir: v3(), glow: v3(), glowK: { value: 0 }, fogCol: v3(), storm: { value: 0 }, map2: { value: null }, blend: { value: 0 }, rain: { value: 0 }, bolt: v3(), drift: { value: new THREE.Vector2() }, murk: v3(), cloud: { value: null } },
         vertexShader: SKY_VERT,
         fragmentShader: SKY_FRAG,
         side: THREE.BackSide,
@@ -269,6 +293,7 @@
           const envMat = skyMat.clone();
           envMat.uniforms.glowK.value = m.glowStrength * 0.3;
           envMat.uniforms.storm.value = 0;
+          envMat.uniforms.rain.value = 0;
           envMat.uniforms.fogCol.value.set(0.3, 0.22, 0.15);
           envScene.add(new THREE.Mesh(sky.geometry, envMat));
           const pmrem = new THREE.PMREMGenerator(renderer);
@@ -300,6 +325,20 @@
           su.fogCol.value.set(fog.r, fog.g, fog.b);
           hu.fogCol.value.set(fog.r, fog.g, fog.b);
           hu.haze.value = m.horizonHaze + (1 - m.horizonHaze) * k;
+        },
+        /** Close the sky with storm cloud. Call after weather(). */
+        rain(m, k, layer) {
+          const su = skyMat.uniforms, hu = horMat.uniforms;
+          su.rain.value = k;
+          hu.gain.value = m.horizonGain * (1 - 0.55 * k);
+          su.glowK.value = hu.glowK.value = m.glowStrength * (1 - k);
+          if (k <= 0) return;
+          const ax = layer.aim, c = layer.GLOOM;
+          su.cloud.value = layer.tex;
+          su.murk.value.set(c[0], c[1], c[2]);
+          su.bolt.value.set(ax.x * layer.flash, 0, ax.z * layer.flash);
+          su.drift.value.set(layer.drift.x, layer.drift.y);
+          hu.haze.value += (0.8 - hu.haze.value) * k * 0.9;
         },
         follow(cam) {
           sky.position.copy(cam);

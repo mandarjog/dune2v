@@ -27,6 +27,7 @@
   let grade = null;
   let fx = null;
   let weather = null;
+  let lit = null;
   let terrain = null;
   let terrainMap = null;
   let els = {};
@@ -126,7 +127,7 @@
     els.weather = el('button', 'corner-btn fp-weather hidden', 'Weather');
     els.weather.type = 'button';
     els.weather.id = 'btn-fp-weather';
-    els.weather.title = 'Trigger wind or a sandstorm (test)';
+    els.weather.title = 'Trigger wind, a sandstorm or a thunderstorm (test)';
     corner.prepend(els.weather);
     els.weather.addEventListener('click', () => {
       els.weather.blur();
@@ -344,6 +345,7 @@
     scene.add(sun, sun.target);
     fx = D.FPEffects.create(THREE, scene);
     weather = D.FPWeather.create(THREE, scene);
+    lit = D.FPRain.lights(THREE, sun, hemi, scene);
     pennants = D.FPWW1.flags(scene);
     numbers = D.FPNumbers.batch(scene);
     cabin = D.FPCabin.create(THREE, scene);
@@ -432,7 +434,9 @@
     if (st.active) toast('Sky: ' + D.FPMood.get(moodName).label);
   }
 
-  const WEATHER_LABEL = { calm: 'Calm', wind: 'Wind', storm: 'Sandstorm' };
+  const WEATHER_LABEL = { calm: 'Calm', wind: 'Wind', storm: 'Sandstorm', rain: 'Thunderstorm' };
+
+  const pane = { speed: 0, aspect: 1, inside: false };
 
   function labelWeather() {
     const s = D.Weather.forGame(game);
@@ -450,7 +454,7 @@
     if (st.active) toast(s.kind === 'calm' ? 'Weather: Calm' : WEATHER_LABEL[s.kind] + ' · ' + s.dir.label);
   }
 
-  /** Apply the current wind and sandstorm to the 3D scene. */
+  /** Apply the current wind, sandstorm or thunderstorm to the 3D scene. */
   function updateWeather(dt) {
     applyMood();
     const s = D.Weather.forGame(game);
@@ -463,11 +467,17 @@
     const d = m.dust;
     fog.setRGB(m.fog[0] + (d[0] * 0.62 - m.fog[0]) * haze, m.fog[1] + (d[1] * 0.55 - m.fog[1]) * haze, m.fog[2] + (d[2] * 0.5 - m.fog[2]) * haze);
     const thick = st.flight ? 0.004 : 0.012;
-    const base = fogDensity() * (1 + s.wind * 0.45 + smog * 0.7);
+    const base = fogDensity() * (1 + s.wind * 0.45 + smog * 0.7) + s.rain * 0.0022;
     scene.fog.density = base + (thick - base) * k;
     sun.intensity = m.sunIntensity * (1 - k * 0.75) * (1 - smog * 0.1);
     hemi.intensity = m.hemiIntensity * (1 + k * 0.2);
     scene.environmentIntensity = m.env * (1 - k * 0.3);
+    sun.color.setRGB(m.sun[0], m.sun[1], m.sun[2]);
+    hemi.color.setRGB(m.hemiSky[0], m.hemiSky[1], m.hemiSky[2]);
+    D.FPRain.shade(s, lit, 1);
+    // Wet weather drains the warmth from the picture.
+    grade.uniforms.sat.value = m.saturation * (1 - 0.3 * s.rain);
+    grade.uniforms.lightTint.value.set(m.lightTint[0] * (1 - 0.13 * s.rain), m.lightTint[1], m.lightTint[2] * (1 + 0.18 * s.rain));
     backdrop.weather(m, fog, Math.min(1, k + s.wind * 0.08 + smog * 0.1));
     // A faint breeze always moves the air; it veers slowly when the wind changes.
     const v = 2.6 + Math.sin(s.clock * 0.21) * 0.8 + D.Weather.speed(s) * 0.8;
@@ -479,13 +489,25 @@
     weather.setLight(sunDir, m.glowStrength * (1 - k * 0.7), sun.color);
     if (cmd) cmd.light(s, dt, fogDensity());
     if (over()) return;
-    weather.update(s, camera.position, terrain, !!st.flight, dt);
-    D.FPAudio.weather(s.wind, k);
+    weather.update(s, camera.position, terrain, !!st.flight, dt, st.look);
+    backdrop.rain(m, s.rain, weather.rain);
+    if (st.flight) {
+      pane.speed = st.flight.speed;
+      pane.aspect = camera.aspect;
+      pane.inside = st.cockpit;
+      weather.shield(s, pane, dt);
+    } else weather.shield(null);
+    D.FPAudio.weather(s.wind, k, s.rain);
+    if (s.bolt && s.bolt.id !== st.bolt) {
+      st.bolt = s.bolt.id;
+      if (s.bolt.t < 0.5) D.FPAudio.thunder(s.bolt.dist, s.bolt.power);
+    }
     if (st.weatherSeq !== s.seq) {
       if (s.kind === 'storm' && s.t < 3) {
         toast('Sandstorm incoming');
         D.FPVoice.say('storm', true);
       } else if (s.kind === 'calm' && st.weatherKind === 'storm') D.FPVoice.say('stormEnd');
+      else if (s.kind === 'rain' && s.t < 3) toast('Thunderstorm incoming');
       st.weatherSeq = s.seq;
       st.weatherKind = s.kind;
     }
@@ -1751,7 +1773,7 @@
     camera.updateMatrixWorld();
     if (inside) {
       // Daylight through the port lends the steel a little of its color.
-      const c = mood.sun, grey = (c[0] + c[1] + c[2]) / 3, dim = 1 - D.Weather.forGame(game).storm * 0.25 - st.hurt * 0.3;
+      const c = mood.sun, grey = (c[0] + c[1] + c[2]) / 3, wx = D.Weather.forGame(game), dim = 1 - wx.storm * 0.25 - wx.rain * 0.3 + wx.flash * 0.4 - st.hurt * 0.3;
       cabin.update(camera, {
         hull: v.hull, look, pitch: camera.rotation.x - st.recoil * 0.025, roll: v.roll * 0.8,
         speed: Math.min(1, sp * 1.5), time: st.time, kick: st.recoil + st.shake * 0.4,
@@ -2016,6 +2038,8 @@
     const wx = D.Weather.forGame(game);
     st.weatherSeq = wx.seq;
     st.weatherKind = wx.kind;
+    st.bolt = wx.bolt ? wx.bolt.id : 0;
+    weather.rain.reset();
     D.FPVoice.start((who, text, lang) => {
       els.voice.firstChild.textContent = who;
       els.voice.lastChild.lang = lang;

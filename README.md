@@ -167,7 +167,7 @@ Destroyed tanks stay on the field as burning wrecks, and fallen soldiers lie whe
 
 The sky drifts between **Sunset** and **Overcast**. Each change takes three minutes, and the sky holds at each extreme for one minute. Each game starts at one of them at random. In **Mass armies (test)**, or with `?debug=1`, the **Sky** button and the **L** key jump to the other one. `?mood=sunset` or `?mood=overcast` starts with that sky and also enables the switch.
 
-Wind gusts blow dust across the map from time to time, alternating between south to north and west to east, and every few minutes a sandstorm rolls in. In testing, the **Weather** button and the **K** key trigger them, and `?weather=wind` or `?weather=storm` holds that weather.
+Wind gusts blow dust across the map from time to time, alternating between south to north and west to east, and every few minutes a sandstorm or, in turn, a thunderstorm with rain and lightning rolls in. Flying the ornithopter through either one leaves sand or raindrops on the windshield. In testing, the **Weather** button and the **K** key trigger them, and `?weather=wind`, `?weather=storm` or `?weather=rain` holds that weather.
 
 ### Ornithopter reconnaissance (single player)
 

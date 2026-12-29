@@ -278,7 +278,8 @@
       S.scene.environmentIntensity = L(0.8, 0.9) * (1 - st * 0.3);
       S.renderer.toneMappingExposure = L(1.05, 1.15);
       // Haze is measured from the eye, so scale it with the stand-off distance.
-      const amt = 0.03 + s.wind * 0.06 + smog * 0.04 + st * 0.25;
+      D.FPRain.shade(s, S.lit || (S.lit = D.FPRain.lights(THREE, S.sun, S.hemi, S.scene)), 0.75, 0.8);
+      const amt = 0.03 + s.wind * 0.06 + smog * 0.04 + st * 0.25 + (s.rain || 0) * 0.1;
       S.scene.fog.density = Math.sqrt(-Math.log(1 - Math.min(0.8, amt))) / rig.dist;
       S.fx.setLight(lightDir, sunC, S.sun.intensity, m.hemiSky);
       S.weather.setLight(lightDir, 0, S.sun.color);

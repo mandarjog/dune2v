@@ -1,5 +1,5 @@
 /* global Dune2 */
-/** Wind-blown dust and sandstorms in the 3D view. */
+/** Wind-blown dust and sandstorms in the 3D view; thunderstorms ride along from rain.js. */
 (function (global) {
   'use strict';
   const D = (global.Dune2 = global.Dune2 || {});
@@ -208,6 +208,7 @@
       group.add(wall);
 
       const dust = new THREE.Color(0.72, 0.5, 0.32);
+      const rain = D.FPRain.create(THREE, group, tex);
 
       function fill(L, s, cam, terrain, o) {
         const n = Math.min(L.max, Math.round(o.count));
@@ -254,6 +255,11 @@
 
       return {
         group,
+        rain,
+        /** Sand and water on the windshield while flying; a null state hides it. */
+        shield(s, o, dt) {
+          rain.shield(s, o, dust, dt);
+        },
         setDust(c) {
           dust.setRGB(c[0], c[1], c[2]);
         },
@@ -265,22 +271,26 @@
         /** Sand driven across the ground seen by the command camera. */
         overhead(s, cam, terrain, R, dt, veil) {
           light.over.value = 1;
-          const w = s.wind, st = s.storm;
+          rain.update(s, cam, terrain, 2, R, dt);
+          rain.shield(null);
+          // Rain lays the dust.
+          const dry = s.kind === 'rain' ? 0 : 1, w = s.wind * dry, st = s.storm;
           still.dir = s.dir;
           still.clock = s.clock;
           still.travel.x += s.dir.x * 3 * (dt || 0);
           still.travel.y += s.dir.y * 3 * (dt || 0);
           grit.mesh.visible = wall.visible = false;
           const r = R * 1.15;
-          fill(calm, still, cam, terrain, { veil, count: 24, range: r, rate: 0.04, alpha: 0.035 * (1 - st), stretch: 2.5, size: (p) => 40 + p.s * 50, lift: () => 8, tint: 1.05 });
+          fill(calm, still, cam, terrain, { veil, count: 24, range: r, rate: 0.04, alpha: 0.035 * (1 - st) * (1 - (s.rain || 0)), stretch: 2.5, size: (p) => 40 + p.s * 50, lift: () => 8, tint: 1.05 });
           fill(streams, s, cam, terrain, { veil, count: w < 0.01 ? 0 : 120, range: r, rate: 0.35, alpha: 0.26 * w, stretch: 4, gust: true, size: (p) => 10 + p.s * 14, lift: (p) => 3 + p.h * 3, tint: 1.15 });
           fill(sheets, s, cam, terrain, { veil, count: w > 0.01 || st > 0.01 ? 160 : 0, extra: 70, gust: st < 0.5, extraK: st, range: r, rate: 0.3, alpha: 0.22 * w * (1 - st * 0.6) + 0.06 * st, stretch: 3, size: (p, t) => (10 + p.s * 14) * (0.7 + t * 0.6), lift: (p, t) => 4 + t * 6, tint: 1.2 - st * 0.3 });
           fill(clouds, s, cam, terrain, { veil, count: st > 0.01 || w > 0.01 ? 160 : 0, extra: 40, extraK: st, range: r, rate: 0.15, alpha: 0.09 * w + 0.1 * st, stretch: 2, size: (p, t) => (35 + p.s * 50) * (0.7 + t * 0.5), lift: (p, t) => 10 + p.h * 20, tint: 1.05 - st * 0.3 });
         },
-        update(s, cam, terrain, air, dt) {
+        update(s, cam, terrain, air, dt, facing) {
+          rain.update(s, cam, terrain, air ? 1 : 0, 0, dt, facing);
           light.over.value = 0;
           const high = air ? 2.5 : 1;
-          const w = s.wind;
+          const w = s.kind === 'rain' ? 0 : s.wind;
           const st = s.storm;
 
           // A thin haze of dust drifts even in still air.
@@ -292,7 +302,7 @@
             count: 40,
             range: 90 * high,
             rate: 0.06,
-            alpha: 0.07 * (1 - st),
+            alpha: 0.07 * (1 - st) * (1 - (s.rain || 0)),
             stretch: 2.5,
             size: (p) => (5 + p.s * 6) * high,
             lift: (p) => (1 + p.h * 2.5) * high,

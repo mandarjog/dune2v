@@ -89,6 +89,8 @@
         const now = D.Weather.update(game, frameMs / 1000);
         if (now === 'storm') D.Game.pushMessage(game, 'A sandstorm is rolling in.');
         else if (now === 'calm' && was === 'storm') D.Game.pushMessage(game, 'The sandstorm has passed.');
+        else if (now === 'rain') D.Game.pushMessage(game, 'A thunderstorm is gathering.');
+        else if (now === 'calm' && was === 'rain') D.Game.pushMessage(game, 'The rain has stopped.');
       }
       const fpDrawn = D.FP && D.FP.frame(frameMs / 1000, alpha);
       if (!fpDrawn && D.Renderer) D.Renderer.draw(game);

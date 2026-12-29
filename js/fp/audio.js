@@ -11,7 +11,8 @@
   let noiseBuf = null;
   let engine = null;
   let wind = null;
-  let gale = { wind: 0, storm: 0 };
+  let gale = { wind: 0, storm: 0, rain: 0 };
+  let showerBuf = null, rumbleBuf = null, shower = null, thunderBus = null;
   let voices = 0;
   let listener = { x: 0, y: 0, z: 0 };
   const lastAt = {};
@@ -215,7 +216,64 @@
     }
   }
 
+  function buffer(secs, fill) {
+    const b = ctx.createBuffer(2, Math.floor(ctx.sampleRate * secs), ctx.sampleRate);
+    for (let c = 0; c < 2; c++) fill(b.getChannelData(c), ctx.sampleRate);
+    return b;
+  }
+  /** Soft wash of falling rain with single drops pattering through it. */
+  function makeShower() {
+    return buffer(5, (d, sr) => {
+      let lo = 0, hi = 0;
+      for (let i = 0; i < d.length; i++) {
+        const n = Math.random() * 2 - 1;
+        lo += (n - lo) * 0.35;
+        hi += (lo - hi) * 0.06;
+        d[i] = (lo - hi) * 0.8;
+      }
+      for (let k = 0; k < 2500; k++) {
+        const at = Math.floor(Math.random() * d.length), len = Math.floor(sr * (0.002 + Math.random() * 0.006));
+        const a = Math.pow(Math.random(), 4) * 0.5, w = (Math.PI * 2 * (900 + Math.random() * 3500)) / sr;
+        for (let i = 0; i < len * 3; i++) d[(at + i) % d.length] += a * Math.exp(-i / (len * 0.6)) * (Math.sin(i * w) * 0.6 + (Math.random() - 0.5));
+      }
+    });
+  }
+  /** Deep rolling noise for thunder. */
+  function makeRumble() {
+    return buffer(7, (d, sr) => {
+      let a = 0, b = 0, c = 0, peak = 0, e = 0;
+      const n = d.length, rolls = Array.from({ length: 9 }, () => [0.3 + Math.random() * 3.5, 0.25 + Math.random() * 0.7]);
+      const k = 900 / sr;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr, x = Math.random() * 2 - 1;
+        a += (x - a) * k; b += (a - b) * k; c += (b - c) * k * 0.12;
+        if (i % 64 === 0) {
+          e = 0.35;
+          for (const [at, w] of rolls) { const o = (t - at) / w; e += Math.exp(-o * o) * 0.5; }
+          e *= Math.min(1, t / 0.35) * Math.pow(1 - i / n, 1.6);
+        }
+        d[i] = (b - c) * e;
+        peak = Math.max(peak, Math.abs(d[i]));
+      }
+      for (let i = 0; i < n; i++) d[i] /= peak;
+    });
+  }
+  function startShower() {
+    showerBuf = showerBuf || makeShower();
+    rumbleBuf = rumbleBuf || makeRumble();
+    const s = ctx.createBufferSource();
+    s.buffer = showerBuf;
+    s.loop = true;
+    const g = ctx.createGain();
+    g.gain.value = 0;
+    s.connect(g).connect(master);
+    s.start(0, Math.random() * 4);
+    shower = { s, g };
+  }
+
   function stopLoops() {
+    if (shower) (shower.s.stop(), shower.g.disconnect(), (shower = null));
+    if (thunderBus) (thunderBus.disconnect(), (thunderBus = null));
     if (rolling) {
       for (const r of [rolling.sand, rolling.gravel]) (r.s.stop(), r.g.disconnect());
       rolling = null;
@@ -296,12 +354,36 @@
       const howl = gale.wind * 0.6 + gale.storm;
       wind.wf.frequency.setTargetAtTime(350 + Math.sin(t * 0.3) * 120 + Math.abs(speed01) * 300 + howl * (250 + Math.sin(t * 1.3) * 120), t, 0.5);
       wind.wg.gain.setTargetAtTime(0.05 + gale.wind * 0.12 + gale.storm * 0.22, t, 0.6);
-      wind.hg.gain.setTargetAtTime(gale.wind * 0.012 + gale.storm * 0.035, t, 0.6);
+      wind.hg.gain.setTargetAtTime(gale.wind * 0.012 * (1 - gale.rain) + gale.storm * 0.035, t, 0.6);
+      if (gale.rain > 0.01 && !shower) startShower();
+      if (shower) shower.g.gain.setTargetAtTime(gale.rain * 0.22, t, 0.6);
     },
 
-    /** Blowing wind and sandstorm levels, each 0 to 1. */
-    weather(w, s) {
-      gale = { wind: w, storm: s };
+    /** Blowing wind, sandstorm and rain levels, each 0 to 1. */
+    weather(w, s, r) {
+      gale.wind = w;
+      gale.storm = s;
+      gale.rain = r || 0;
+    },
+
+    /** Thunder from a strike `dist` meters off, arriving late as sound does. */
+    thunder(dist, power) {
+      if (!wind || !allow('thunder', null, 0)) return;
+      rumbleBuf = rumbleBuf || makeRumble();
+      if (!thunderBus) (thunderBus = ctx.createGain()).connect(master);
+      // Hold the delay short of the truth so flash and rumble read as one event.
+      const t = ctx.currentTime + 0.3 + dist / 900, near = 1 - Math.min(1, dist / 1600);
+      const s = ctx.createBufferSource();
+      s.buffer = rumbleBuf;
+      s.playbackRate.value = 0.8 + Math.random() * 0.4;
+      const f = ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = 350 + near * 900;
+      const g = ctx.createGain();
+      g.gain.value = 0.12 + power * 0.25 + near * 0.25;
+      s.connect(f).connect(g).connect(thunderBus);
+      s.start(t, Math.random() * 0.2);
+      if (near > 0.4) burst(thunderBus, t, 1.2, 'lowpass', 3500, 200, (near - 0.4) * 1.5);
     },
 
     shot(kind, p, own) {

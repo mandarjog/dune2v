@@ -560,6 +560,7 @@
       sky: copy(B.sky, sub(B.sky.material.fragmentShader, [
         ['c = mix(c, fogCol, (1.0 - smoothstep(-0.02, 0.06, d.y)) * 0.85);', 'vec3 air = uAir + airGlow(d);\n      c = mix(c, air, 1.0 - smoothstep(-0.01, 0.12, d.y));'],
         ['fogCol * (1.0 + max(d.y, 0.0) * 0.25)', 'air * (1.0 + max(d.y, 0.0) * 0.25)'],
+        ['thunderhead(d, fogCol)', 'thunderhead(d, air)'],
       ]), 'fly-sky'),
       hor: copy(B.horizon, sub(B.horizon.material.fragmentShader, [
         ['float base = 1.0 - smoothstep(0.30, 0.48, vUv.y);', 'float base = 1.0 - smoothstep(0.31, 0.46, vUv.y);\n      a = max(a, 1.0 - smoothstep(0.2, 0.33, vUv.y));'],
@@ -682,8 +683,10 @@
       const base = [L(0.47, 0.34), L(0.375, 0.35), L(0.31, 0.37)];
       const storm = [d[0] * 0.62, d[1] * 0.55, d[2] * 0.5];
       S.scene.fog.color.setRGB(mix(base[0], storm[0], haze), mix(base[1], storm[1], haze), mix(base[2], storm[2], haze));
+      const wet = s.rain || 0;
+      D.FPRain.shade(s, S.lit || (S.lit = D.FPRain.lights(S.THREE, S.sun, S.hemi, S.scene)), 1);
       const more = 1 + s.wind * 0.45 + smog * 0.7;
-      const exp2 = mix(L(0.00048, 0.0007) * more, 0.004, st);
+      const exp2 = mix(L(0.00048, 0.0007) * more + wet * 0.0009, 0.004, st);
       // Units and smoke use the plain curve, matched to the terrain's across their range.
       const thinAir = mix(1, 0.6, sstep(40, 260, S.camera.position.y));
       S.scene.fog.density = mix(exp2 * 1.35 * thinAir, exp2, st);
@@ -691,8 +694,8 @@
       air.uAir.value.set(S.scene.fog.color.r, S.scene.fog.color.g, S.scene.fog.color.b);
       air.uAirGlow.value.fromArray(m.glow);
       air.uAirSun.value.copy(sunDir);
-      air.uAirK.value.set(exp2, L(0.0002, 0.00032) * more, m.glowStrength * 0.2 * (1 - st), REACH * 0.95);
-      sky.hor.uniforms.haze.value = mix(L(0.42, 0.55), 1, Math.min(1, st + s.wind * 0.08 + smog * 0.1));
+      air.uAirK.value.set(exp2, L(0.0002, 0.00032) * more, m.glowStrength * 0.2 * (1 - st) * (1 - wet), REACH * 0.95);
+      sky.hor.uniforms.haze.value = mix(L(0.42, 0.55), 1, Math.min(1, st + s.wind * 0.08 + smog * 0.1 + wet * 0.6));
       S.fx.setLight(dir, sunC, S.sun.intensity, m.hemiSky);
       S.weather.setLight(dir, m.glowStrength * (1 - st * 0.7), S.sun.color);
       world.U.uSun.value.copy(dir);
