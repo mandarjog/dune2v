@@ -12,6 +12,7 @@ Other textures from [Poly Haven](https://polyhaven.com), released under CC0.
 - steel: green_metal_rust
 - concrete: concrete_wall_008
 - panel: concrete_panels
+- castwall: concrete_wall_006
 - cladding: worn_corrugated_iron
 - worm: blended from rock_boulder_cracked and tiger_rock
 - ww1, ww1detail: riveted plate and surface detail baked from rusty_metal_04, blue_metal_plate, rusty_painted_metal, weathered_planks and hessian_230

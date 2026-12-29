@@ -166,7 +166,84 @@
     return m;
   }
 
-  /** Weathered building surface: the texture's own color, stained and dusted. */
+  /**
+   * Ground plan of each building, baked into one shared atlas: R is tight
+   * contact with the masses standing on the slab, G their wider reach.
+   */
+  const PLAN = 64, PLANS = 16;
+  let planTex = null, planN = 0;
+  function planAtlas() {
+    if (!planTex) {
+      planTex = new THREE.DataTexture(new Uint8Array(PLAN * PLANS * PLAN * PLANS * 4), PLAN * PLANS, PLAN * PLANS, THREE.RGBAFormat);
+      planTex.magFilter = planTex.minFilter = THREE.LinearFilter;
+      planTex.needsUpdate = true;
+    }
+    return planTex;
+  }
+
+  function blurPlan(src, r) {
+    let a = src;
+    for (let pass = 0; pass < 2; pass++) {
+      for (const dir of [1, PLAN]) {
+        const out = new Float32Array(PLAN * PLAN);
+        for (let j = 0; j < PLAN; j++) {
+          for (let i = 0; i < PLAN; i++) {
+            const c = dir === 1 ? i : j, k = j * PLAN + i;
+            let s = 0;
+            for (let t = -r; t <= r; t++) {
+              const q = Math.max(0, Math.min(PLAN - 1, c + t));
+              s += a[k + (q - c) * dir];
+            }
+            out[k] = s / (2 * r + 1);
+          }
+        }
+        a = out;
+      }
+    }
+    return a;
+  }
+
+  function bakePlan(builder, w, d) {
+    if (planN >= PLANS * PLANS) return null;
+    const tex = planAtlas();
+    const ext = Math.max(w, d) + 2, cell = ext / PLAN;
+    const occ = new Float32Array(PLAN * PLAN);
+    for (const list of builder.parts.values()) {
+      for (const p of list) {
+        const bb = p.g.boundingBox || (p.g.computeBoundingBox(), p.g.boundingBox);
+        const hx = (bb.max.x - bb.min.x) / 2, hz = (bb.max.z - bb.min.z) / 2;
+        // Only masses that stand on the slab and rise well above it.
+        if (bb.min.y > 1.3 || bb.max.y < 2.2 || Math.min(hx, hz) < 0.2) continue;
+        const cx = (bb.max.x + bb.min.x) / 2, cz = (bb.max.z + bb.min.z) / 2;
+        const i0 = Math.max(0, Math.floor((cx - hx + ext / 2) / cell)), i1 = Math.min(PLAN - 1, Math.floor((cx + hx + ext / 2) / cell));
+        const j0 = Math.max(0, Math.floor((cz - hz + ext / 2) / cell)), j1 = Math.min(PLAN - 1, Math.floor((cz + hz + ext / 2) / cell));
+        for (let j = j0; j <= j1; j++) {
+          for (let i = i0; i <= i1; i++) {
+            const x = (i + 0.5) * cell - ext / 2 - cx, z = (j + 0.5) * cell - ext / 2 - cz;
+            const inside = p.round ? (x / hx) ** 2 + (z / hz) ** 2 < 1 : Math.abs(x) < hx + cell * 0.3 && Math.abs(z) < hz + cell * 0.3;
+            if (inside) occ[j * PLAN + i] = 1;
+          }
+        }
+      }
+    }
+    const tight = blurPlan(occ, Math.max(1, Math.round(1.0 / cell)));
+    const wide = blurPlan(occ, Math.max(2, Math.round(2.2 / cell)));
+    const ox = (planN % PLANS) * PLAN, oy = Math.floor(planN / PLANS) * PLAN;
+    planN++;
+    const data = tex.image.data;
+    for (let j = 0; j < PLAN; j++) {
+      for (let i = 0; i < PLAN; i++) {
+        const k = ((oy + j) * PLAN * PLANS + ox + i) * 4;
+        data[k] = Math.min(255, tight[j * PLAN + i] * 255);
+        data[k + 1] = Math.min(255, wide[j * PLAN + i] * 255);
+        data[k + 3] = 255;
+      }
+    }
+    tex.needsUpdate = true;
+    return { ext, ox, oy };
+  }
+
+  /** Weathered building surface: stained, streaked, worn at its edges and silted with sand. */
   function buildingSurface(name, set, o) {
     const T = D.FPAssets.tex[set];
     const m = new THREE.MeshStandardMaterial({
@@ -179,42 +256,161 @@
       normalScale: new THREE.Vector2(o.ns, o.ns),
     });
     m.userData.uvScale = o.uv;
+    m.userData.bldg = true;
+    m.userData.wrap = !!o.wrap;
     const f = (v) => v.toFixed(3);
+    const kind = o.kind; // 0 concrete, 1 painted sheet, 2 bare steel
     m.onBeforeCompile = (sh) => {
+      sh.uniforms.tPlan = { value: planAtlas() };
+      sh.uniforms.tGrit = { value: D.FPAssets.tex.ww1detail.nor };
+      sh.uniforms.tGritS = { value: D.FPAssets.tex.sand.diff };
       sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vObj; varying vec3 vObjN;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvObj = position; vObjN = objectNormal;');
+        .replace('#include <common>', `#include <common>
+          attribute vec4 bPart; attribute vec4 bBox; attribute vec4 bPlan;
+          varying vec3 vObj; varying vec3 vObjN; varying vec4 vPart; varying vec4 vBox; varying vec4 vPlan; varying vec2 vSeed;`)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+          vObj = position; vObjN = objectNormal; vPart = bPart; vBox = bBox; vPlan = bPlan;
+          vSeed = bPlan.z > 0.5 ? fract(modelMatrix[3].xz * vec2(0.0137, 0.0291)) * 40.0 : vec2(0.0);`);
       sh.fragmentShader = sh.fragmentShader
         .replace(
           '#include <common>',
           `#include <common>
-          varying vec3 vObj; varying vec3 vObjN;
-          float bh(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
-          float bn(vec3 x){ vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
-            return mix(mix(mix(bh(i), bh(i + vec3(1,0,0)), f.x), mix(bh(i + vec3(0,1,0)), bh(i + vec3(1,1,0)), f.x), f.y),
-                       mix(mix(bh(i + vec3(0,0,1)), bh(i + vec3(1,0,1)), f.x), mix(bh(i + vec3(0,1,1)), bh(i + vec3(1,1,1)), f.x), f.y), f.z); }`
+          uniform sampler2D tPlan; uniform sampler2D tGrit; uniform sampler2D tGritS;
+          varying vec3 vObj; varying vec3 vObjN; varying vec4 vPart; varying vec4 vBox; varying vec4 vPlan; varying vec2 vSeed;
+          float bh(vec2 p){ vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+          float bn(vec2 x){ vec2 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+            return mix(mix(bh(i), bh(i + vec2(1,0)), f.x), mix(bh(i + vec2(0,1)), bh(i + vec2(1,1)), f.x), f.y); }
+          float bf(vec2 x){ return bn(x) * 0.55 + bn(x * 2.13 + 7.1) * 0.3 + bn(x * 4.37 + 3.3) * 0.15; }
+          float bSand; float bAO; float bWear; float bRust;`
         )
-        .replace('#include <map_fragment>', 'vec3 tx = texture2D(map, vMapUv).rgb;')
+        .replace('#include <map_fragment>', `
+          vec3 bN = normalize(vObjN);
+          float bTop = smoothstep(0.35, 0.9, bN.y);
+          float bSide = 1.0 - smoothstep(0.35, 0.9, abs(bN.y));
+          // Metres across the face; along-wall coordinate stays continuous round corners.
+          vec2 sp = vec2(vObj.x * 0.83 + vObj.z * 1.19, vObj.y + vObj.z * 0.71 - vObj.x * 0.6);
+          vec2 sq = sp + vSeed;
+          float macro = bf(sq * 0.22);
+          float meso = bf(sq * 0.9 + 17.0);
+          vec2 gm = vMapUv * ${f(o.uv)};
+          vec3 grit = texture2D(tGrit, gm * 0.31 + vPart.z).rgb - 0.5;
+          float fine = texture2D(tGrit, gm * 1.13 + 0.37).g - 0.5;
+          ${kind === 0 ? `
+          vec3 txA = texture2D(map, vMapUv).rgb;
+          vec3 txB = texture2D(map, vec2(-vMapUv.x, vMapUv.y) * 0.61 + vec2(0.37, 0.11)).rgb;
+          vec3 tx = mix(txA, txB, smoothstep(0.4, 0.6, macro) * 0.7);` : 'vec3 tx = texture2D(map, vMapUv).rgb;'}`)
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-           float lum = dot(tx, vec3(0.299, 0.587, 0.114));
-           vec3 rel = tx / ${f(o.mean)};
-           vec3 detail = mix(vec3(lum / ${f(o.mean)}), rel, ${f(o.chroma)});
-           detail = clamp(1.0 + (detail - 1.0) * ${f(o.contrast)}, 0.3, 1.8);
-           vec3 col = diffuseColor.rgb * detail;
-           // Broad weathering and vertical streaks.
-           float macro = bn(vObj * 0.35) * 0.65 + bn(vObj * 1.3) * 0.35;
-           col *= 0.72 + macro * 0.5;
-           float side = 1.0 - abs(vObjN.y);
-           float streak = bn(vec3(vObj.x * 3.5, vObj.y * 0.25, vObj.z * 3.5));
-           col *= 1.0 - smoothstep(0.5, 0.85, streak) * side * 0.35;
-           float rust = smoothstep(0.62, 0.8, bn(vObj * 0.9 + 11.0)) * ${f(o.rust)};
-           col = mix(col, vec3(0.24, 0.1, 0.04) * (0.6 + lum / ${f(o.mean)} * 0.5), rust);
-           float up = clamp(vObjN.y, 0.0, 1.0);
-           float low = 1.0 - smoothstep(0.0, 3.0, vObj.y);
-           float dz = clamp((up * 0.4 + low * 0.7) * (0.5 + bn(vObj * 0.8)) * ${f(o.dust)}, 0.0, 0.7);
-           diffuseColor.rgb = mix(col, vec3(0.5, 0.37, 0.24), dz);`
+           float lum = dot(tx, vec3(0.299, 0.587, 0.114)) / ${f(o.mean)};
+           vec3 detail = mix(vec3(lum), tx / ${o.meanRGB ? `vec3(${o.meanRGB.map(f).join(',')})` : f(o.mean)}, ${f(o.chroma)});
+           detail = clamp(1.0 + (detail - 1.0) * ${f(o.contrast)}, 0.45, 1.6);
+           vec3 base = diffuseColor.rgb;
+           float bl = dot(base, vec3(0.333));
+           vec3 col = base * detail * (0.93 + vPart.z * 0.14);
+
+           float y = vObj.y + vPart.w;
+           float h = y - 0.8;                 // above the slab
+           float fromBot = vObj.y - vPart.x, fromTop = vPart.y - vObj.y, tall = vPart.y - vPart.x;
+           float big = smoothstep(0.8, 2.5, tall);
+           bool boxed = vBox.z > 0.0;
+           vec2 ex = abs(vBox.zw) - abs(vBox.xy);
+           float ey = min(fromBot, fromTop);
+           // Distance to the nearest edge of this face.
+           float e3a = min(ex.x, min(ex.y, ey)), e3c = max(ex.x, max(ex.y, ey));
+           float edgeD = boxed ? ex.x + ex.y + ey - e3a - e3c : ey;
+           float px = max(fwidth(gm.x), fwidth(gm.y));
+           float near = 1.0 - smoothstep(0.03, 0.12, px);
+
+           // Sun-bleached and damp patches.
+           col *= 0.78 + macro * 0.52;
+           col *= 1.0 + (meso - 0.5) * 0.4 + grit.g * 0.6;
+           ${kind === 0 ? `
+           col = mix(col, col * vec3(1.06, 1.0, 0.92), smoothstep(0.4, 0.7, meso));
+           // Faint pour lines of the formwork.
+           float pl = abs(fract((y + 0.3) / 1.6) - 0.5) * 1.6;
+           float pour = (1.0 - smoothstep(0.01, 0.03 + px, 0.8 - pl)) * bSide * big * near;
+           col *= 1.0 - pour * 0.22;` : `
+           ${kind === 1 ? `// Each lapped sheet has weathered on its own.
+           vec2 sh2 = vec2(gm.x / 1.0, (gm.y + bh(vec2(floor(gm.x), 3.0)) * 2.0) / 3.0);
+           float sheet = bh(floor(sh2) + vPart.z * 31.0);
+           float lapped = abs(vBox.z) > 0.01 ? 1.0 : 0.0;
+           col *= mix(1.0, 0.9 + sheet * 0.2, lapped);
+           float lap = abs(fract(sh2.y + 0.5) - 0.5) * 3.0;
+           col *= 1.0 - (1.0 - smoothstep(0.015, 0.05 + px, lap)) * 0.3 * lapped * (1.0 - smoothstep(0.08, 0.3, px));` : ''}
+           // Faded paint.
+           col = mix(col, vec3(bl) * vec3(1.08, 1.0, 0.9) * 1.15, smoothstep(0.42, 0.72, meso * 0.6 + macro * 0.4) * 0.4);`}
+
+           // Run-off hanging from the top of each mass.
+           float s1 = bn(vec2(sq.x * 1.7, y * 0.12 + vPart.z * 9.0));
+           float s2 = bn(vec2(sq.x * 6.0, y * 0.35 + 3.0));
+           float reach = (1.0 + 6.0 * s1 * s1 + 1.5 * s2) * (0.5 + 0.5 * big);
+           float drip = vPlan.w > 0.0 && vObj.y < vPlan.w ? vPlan.w - vObj.y : fromTop;
+           float run = (1.0 - smoothstep(0.0, reach, drip)) * smoothstep(0.28, 0.68, s1 * 0.6 + s2 * 0.4 + grit.b * 0.6);
+           float wash = smoothstep(0.55, 0.9, s1 * 0.55 + s2 * 0.45) * 0.5;
+           float stain = clamp(max(run, wash) * bSide * (0.35 + 0.65 * big), 0.0, 1.0);
+           col *= mix(vec3(1.0), vec3(0.46, 0.42, 0.38), stain * ${f(o.stain)});
+
+           // Rust bleeds down sheet metal.
+           bRust = smoothstep(0.62, 1.0, s1 * 0.45 + s2 * 0.2 + meso * 0.5 + run * 0.25 + grit.g * 0.8 - 0.08) * ${f(o.rust)} * (0.4 + 0.6 * bSide);
+           col = mix(col, vec3(0.15, 0.09, 0.06) * (0.7 + lum * 0.4), bRust);
+
+           // Chipped arrises.
+           float chipN = grit.g * 3.0 + fine * 2.0 + (meso - 0.5);
+           float ew = min(0.12 + 0.2 * meso, 0.25 * min(min(vBox.z, vBox.w) * 2.0, tall));
+           bWear = (1.0 - smoothstep(0.0, max(ew, 0.01), edgeD + chipN * ew * 0.6)) * (boxed ? 1.0 : 0.0) * smoothstep(0.25, 0.6, min(min(vBox.z, vBox.w) * 2.0, tall) + 0.2);
+           ${kind === 0 ? 'col = mix(col, col * 1.25 + 0.01, bWear * 0.6);' : 'col = mix(col, vec3(0.12, 0.1, 0.085) * (0.8 + lum * 0.4), bWear * 0.6);'}
+
+           // Grime splashed up from the ground.
+           float grime = (1.0 - smoothstep(0.0, 2.2 + meso * 1.8, max(h, 0.0))) * bSide * (h < -0.02 ? 0.35 : 1.0);
+           col *= mix(vec3(1.0), vec3(0.62, 0.56, 0.5), grime * 0.8);
+           // Soot in the lee of each part's foot.
+           float foot = (1.0 - smoothstep(0.0, 0.5 + meso * 0.8, fromBot)) * bSide * big;
+           col *= 1.0 - foot * 0.2;
+
+           // Sand drifted against the walls and over the slab.
+           vec2 plan = texture2D(tPlan, vPlan.xy).rg * vPlan.z;
+           float onSlab = 1.0 - smoothstep(1.0, 1.6, y);
+           float driftH = 0.25 + 1.25 * smoothstep(0.3, 0.75, bf(vec2(sq.x * 0.28, 5.0)));
+           vec3 grain = texture2D(tGritS, gm * 0.45).rgb;
+           float gl = dot(grain, vec3(0.333));
+           float hs = h < -0.02 && vPart.x < 0.5 ? (y - 0.1) * 1.5 + 0.4 : h;
+           float heap = (1.0 - smoothstep(driftH * 0.3, driftH * 1.05, hs + (meso - 0.5) * 0.6 + fine * 0.6)) * bSide * 0.8;
+           float rim = boxed ? 1.0 - smoothstep(0.0, 1.6, min(ex.x, ex.y)) : 0.0;
+           float lie = smoothstep(0.36, 0.74, macro * 0.6 + meso * 0.35 + plan.g * 0.8 * onSlab + rim * 0.2 + fine * 0.4 - 0.1) * bTop;
+           float film = (bTop * 0.22 + (1.0 - smoothstep(0.0, 3.0, h)) * 0.25) * (0.5 + meso);
+           bSand = clamp(max(max(heap, lie * mix(0.6, 0.85, onSlab)), film) * ${f(o.dust)}, 0.0, 0.9);
+           vec3 sandC = vec3(0.46, 0.335, 0.21) * (0.92 + (meso - 0.5) * 0.35 + fine * 0.5) * clamp(1.0 + (gl - 0.23) * 2.0, 0.75, 1.25);
+           col = mix(col, sandC, bSand);
+
+           // Contact shade where masses meet the slab and the slab meets the ground.
+           bAO = 1.0 - smoothstep(0.0, 0.45, plan.r) * 0.65 * onSlab * bTop - plan.g * 0.3 * onSlab * bTop;
+           bAO *= mix(0.7, 1.0, smoothstep(-0.1, 1.8, h) + (1.0 - bSide) * (1.0 - smoothstep(-0.1, 1.8, h)));
+           bAO *= 1.0 - 0.35 * smoothstep(0.3, 0.9, -bN.y);
+           ${name === 'slab' ? 'bAO = mix(bAO, mix(0.72, 1.0, smoothstep(-0.2, 0.8, y)), bSide);' : ''}
+           diffuseColor.rgb = col * mix(1.0, bAO, 0.6);`
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+           roughnessFactor = clamp(roughnessFactor + (meso - 0.5) * 0.25, ${f(o.minRough)}, 1.0);
+           roughnessFactor = mix(roughnessFactor, 1.0, max(bSand, bRust));`
+        )
+        .replace(
+          '#include <metalnessmap_fragment>',
+          `#include <metalnessmap_fragment>
+           metalnessFactor *= 1.0 - max(bSand, bRust);`
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>
+           normal = normalize(mix(normal, nonPerturbedNormal, bSand * 0.7));`
+        )
+        .replace(
+          '#include <aomap_fragment>',
+          `#include <aomap_fragment>
+           reflectedLight.indirectDiffuse *= bAO; reflectedLight.indirectSpecular *= bAO * ${f(o.spec)};
+           reflectedLight.directSpecular *= ${f(o.spec)} * (1.0 - bSand * 0.6);`
         );
     };
     m.customProgramCacheKey = () => 'surf-' + name;
@@ -224,9 +420,10 @@
 
   function initMaterials() {
     armorSurface();
-    buildingSurface('wall', 'panel', { uv: 7, rough: 1, metal: 0, ns: 1.2, mean: 0.3, chroma: 0.6, contrast: 1.3, rust: 0.15, dust: 0.8 });
-    buildingSurface('clad', 'cladding', { uv: 4, rough: 0.75, metal: 0.4, ns: 1.2, mean: 0.2, chroma: 0.4, contrast: 1.4, rust: 0.3, dust: 0.6 });
-    buildingSurface('slab', 'concrete', { uv: 4, rough: 1, metal: 0, ns: 1.5, mean: 0.27, chroma: 0.5, contrast: 2.4, rust: 0.2, dust: 0.35 });
+    buildingSurface('wall', 'castwall', { kind: 0, uv: 4.5, rough: 1.15, minRough: 0.8, metal: 0, ns: 1.0, mean: 0.088, meanRGB: [0.108, 0.083, 0.062], chroma: 0.5, contrast: 1.4, stain: 1.0, rust: 0, dust: 1, spec: 0.6 });
+    buildingSurface('clad', 'cladding', { kind: 1, wrap: true, uv: 3, rough: 1.15, minRough: 0.6, metal: 0.15, ns: 0.55, mean: 0.19, chroma: 0.3, contrast: 0.75, stain: 0.75, rust: 0.4, dust: 0.85, spec: 0.55 });
+    buildingSurface('slab', 'castwall', { kind: 0, uv: 5.5, rough: 1.15, minRough: 0.8, metal: 0, ns: 0.9, mean: 0.088, meanRGB: [0.108, 0.083, 0.062], chroma: 0.4, contrast: 1.3, stain: 0.6, rust: 0, dust: 1, spec: 0.6 });
+    buildingSurface('bsteel', 'steel', { kind: 2, wrap: true, uv: 2, rough: 1.2, minRough: 0.55, metal: 0.3, ns: 0.8, mean: 0.065, chroma: 0, contrast: 0.8, stain: 0.5, rust: 0.25, dust: 0.5, spec: 0.7 });
     surface('paint', 'armor', { rough: 0.75, metal: 0.35, uv: 2.5, detail: 0.55, gain: 9, ns: 0.6, dust: 0.45 });
     surface('steel', 'steel', { rough: 0.6, metal: 0.7, uv: 1.2, detail: 0.8, gain: 7, ns: 0.8, dust: 0.3 });
     surface('rubber', 'steel', { rough: 1, metal: 0, uv: 1, detail: 0.3, gain: 7, ns: 0.8, dust: 0.15 });
@@ -269,11 +466,11 @@
       canvas2: s('cloth', '#5a5040'),
       wall: s('wall', '#a89478'),
       wall2: s('wall', '#85735c'),
-      slab: s('slab', '#7a6c5a'),
-      clad: s('clad', base.clone().lerp(C('#7d705c'), 0.62).multiplyScalar(0.75)),
-      clad2: s('clad', '#7a766e'),
-      trim: s('armor', base.clone().lerp(C('#b8a888'), 0.15).multiplyScalar(0.75)),
-      tank: s('clad', '#a85a24'),
+      slab: s('slab', '#80725f'),
+      clad: s('clad', base.clone().lerp(C('#7d705c'), 0.6).multiplyScalar(0.72)),
+      clad2: s('clad', '#7d776c'),
+      trim: s('armor', base.clone().lerp(C('#9a8c74'), 0.32).multiplyScalar(0.68)),
+      tank: s('clad', '#8f5a38'),
       light: s('glow', base.clone().lerp(C('#ffffff'), 0.4).multiplyScalar(3)),
       warm: s('glow', C('#ffb060').multiplyScalar(3)),
       visor: s('glow', C('#ffb347').multiplyScalar(1.6)),
@@ -310,15 +507,19 @@
       new THREE.Quaternion().setFromEuler(new THREE.Euler(rx || 0, ry || 0, rz || 0)),
       new THREE.Vector3(sx || 1, sy || 1, sz || 1)
     );
+    const shape = this.shape || 0;
+    this.shape = 0;
     g.applyMatrix4(m);
     if (!this.parts.has(mat.m)) this.parts.set(mat.m, []);
-    this.parts.get(mat.m).push({ g, c: mat.c, camo: mat.camo, wear });
+    const upright = !rx && !ry && !rz;
+    this.parts.get(mat.m).push({ g, c: mat.c, camo: mat.camo, wear, round: (shape === 2 || shape === 3) && upright, dome: shape === 3, arch: shape === 4, boxed: shape === 1 && upright, drip: this.drip || 0 });
     return this;
   };
 
   /** Chamfered box: an extruded rounded rectangle with beveled edges. */
   Builder.prototype.box = function (mat, w, h, d, x, y, z, rx, ry, rz, bevel) {
     const b = Math.min(bevel != null ? bevel : 0.04, w / 4, h / 4, d / 4);
+    this.shape = 1;
     if (b < 0.008) return this.add(new THREE.BoxGeometry(w, h, d), mat, x, y, z, rx, ry, rz);
     const s = new THREE.Shape();
     const hw = w / 2 - b;
@@ -348,6 +549,7 @@
     return this.add(g, mat, x, y, z, rx, ry, rz);
   };
   Builder.prototype.cyl = function (mat, rt, rb, h, x, y, z, rx, ry, rz, seg) {
+    this.shape = (seg || 16) >= 10 ? 2 : 0;
     return this.add(new THREE.CylinderGeometry(rt, rb, h, seg || 16), mat, x, y, z, rx, ry, rz);
   };
   Builder.prototype.tube = function (mat, r, len, x, y, z, seg) {
@@ -403,6 +605,7 @@
     return this.add(g, mat, 0, y || 0, 0);
   };
   Builder.prototype.lathe = function (mat, pts, x, y, z, seg) {
+    this.shape = 2;
     return this.add(new THREE.LatheGeometry(pts.map((p) => new THREE.Vector2(p[0], p[1])), seg || 20), mat, x, y, z);
   };
 
@@ -418,15 +621,28 @@
       const col = new Float32Array(n * 3);
       const aux = material.userData.aux ? new Float32Array(n * 4) : null;
       const sc = 1 / material.userData.uvScale;
+      const bl = material.userData.bldg;
+      const bPart = bl ? new Float32Array(n * 4) : null, bBox = bl ? new Float32Array(n * 4) : null, bPlan = bl ? new Float32Array(n * 4) : null;
+      const plan = this.plan2;
       let o = 0;
       let pi = 0;
-      for (const { g, c, camo, wear } of list) {
+      for (const { g, c, camo, wear, round, dome, arch, boxed, drip } of list) {
         const rnd = (Math.sin(++pi * 91.7 + this.lift * 13.1) * 43758.5453) % 1;
         const pa = g.attributes.position.array;
         const na = g.attributes.normal.array;
         const cnt = g.attributes.position.count;
         p.set(pa, o * 3);
         nr.set(na, o * 3);
+        let cx = 0, cz = 0, hx = 0, hz = 0, y0 = 0, y1 = 0, turns = 0;
+        if (bl) {
+          if (!g.boundingBox) g.computeBoundingBox();
+          const bb = g.boundingBox;
+          cx = (bb.min.x + bb.max.x) / 2; cz = (bb.min.z + bb.max.z) / 2;
+          hx = (bb.max.x - bb.min.x) / 2; hz = (bb.max.z - bb.min.z) / 2;
+          y0 = bb.min.y; y1 = bb.max.y;
+          // Whole texture repeats round a drum, so the seam closes.
+          if (round && hx > 0.5) turns = Math.max(1, Math.round(2 * Math.PI * hx * sc));
+        }
         for (let i = 0; i < cnt; i++) {
           const k = i * 3;
           const ax = Math.abs(na[k]);
@@ -447,6 +663,40 @@
           }
           uv[(o + i) * 2] = u * sc;
           uv[(o + i) * 2 + 1] = v * sc;
+          if (bl) {
+            const j = (o + i) * 4;
+            // One projection per triangle, so no face is smeared between two.
+            const q0 = (i - (i % 3)) * 3;
+            const fx = Math.abs(na[q0] + na[q0 + 3] + na[q0 + 6]) / 3, fy = Math.abs(na[q0 + 1] + na[q0 + 4] + na[q0 + 7]) / 3, fz = Math.abs(na[q0 + 2] + na[q0 + 5] + na[q0 + 8]) / 3;
+            if (fx >= fy && fx >= fz) { u = pa[k + 2]; v = pa[k + 1]; } else if (fy >= fz) { u = pa[k]; v = pa[k + 2]; } else { u = pa[k]; v = pa[k + 1]; }
+            uv[(o + i) * 2] = u * sc;
+            uv[(o + i) * 2 + 1] = v * sc;
+            if (arch && fx < 0.7) {
+              uv[(o + i) * 2] = pa[k] * sc;
+              uv[(o + i) * 2 + 1] = Math.atan2(pa[k + 1] - y0, pa[k + 2] - cz) * hz * sc;
+            } else if (turns && (dome || fy < 0.7)) {
+              const t0 = (i - (i % 3)) * 3;
+              const ang = (q) => (Math.hypot(pa[q] - cx, pa[q + 2] - cz) < 1e-3 ? null : Math.atan2(pa[q + 2] - cz, pa[q] - cx));
+              let a0 = ang(t0);
+              if (a0 === null) a0 = ang(t0 + 3);
+              if (a0 === null) a0 = ang(t0 + 6) || 0;
+              let a = ang(k);
+              if (a === null) a = a0;
+              if (a - a0 > Math.PI) a -= 2 * Math.PI; else if (a0 - a > Math.PI) a += 2 * Math.PI;
+              uv[(o + i) * 2] = (-a / (2 * Math.PI)) * turns;
+              uv[(o + i) * 2 + 1] = (dome ? Math.atan2((pa[k + 1] - y0) * 2, Math.hypot(pa[k] - cx, pa[k + 2] - cz)) * hx * 0.75 : pa[k + 1]) * sc;
+            }
+            if (!material.userData.wrap) { uv[(o + i) * 2] += Math.abs(rnd) * 3.1; uv[(o + i) * 2 + 1] += Math.abs(rnd) * 1.7; }
+            bPart[j] = y0; bPart[j + 1] = y1; bPart[j + 2] = Math.abs(rnd); bPart[j + 3] = this.lift;
+            bBox[j] = pa[k] - cx; bBox[j + 1] = pa[k + 2] - cz; bBox[j + 2] = boxed ? hx : dome || arch ? 0 : -Math.max(hx, 0.02); bBox[j + 3] = hz;
+            if (plan) {
+              const S = PLAN * PLANS;
+              bPlan[j] = (plan.ox + ((pa[k] / plan.ext) + 0.5) * PLAN) / S;
+              bPlan[j + 1] = (plan.oy + ((pa[k + 2] / plan.ext) + 0.5) * PLAN) / S;
+              bPlan[j + 2] = 1;
+            }
+            bPlan[j + 3] = drip;
+          }
           col[(o + i) * 3] = c.r;
           col[(o + i) * 3 + 1] = c.g;
           col[(o + i) * 3 + 2] = c.b;
@@ -467,6 +717,11 @@
       geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
       geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
       if (aux) geo.setAttribute('aux', new THREE.BufferAttribute(aux, 4));
+      if (bl) {
+        geo.setAttribute('bPart', new THREE.BufferAttribute(bPart, 4));
+        geo.setAttribute('bBox', new THREE.BufferAttribute(bBox, 4));
+        geo.setAttribute('bPlan', new THREE.BufferAttribute(bPlan, 4));
+      }
       geo.computeBoundingSphere();
       const mesh = new THREE.Mesh(geo, material);
       mesh.castShadow = material !== mats.glow;
@@ -526,7 +781,9 @@
     return root;
   }
 
-  function building(P, type, w, d) {
+  function building(P0, type, w, d) {
+    const steel = (e) => Object.assign({}, e, { m: mats.bsteel });
+    const P = Object.assign({}, P0, { steel: steel(P0.steel), wheel: steel(P0.wheel), dark: steel(P0.dark) });
     const root = new THREE.Group();
     const b = new Builder();
     const hw = w / 2;
@@ -560,8 +817,8 @@
     b.box(P.slab, w - 0.6, 2.8, d - 0.6, 0, -0.6, 0, 0, 0, 0, 0.15);
     const base = 0.8;
     // Expansion joints across the foundation.
-    for (let x = -hw + 5; x < hw - 1; x += 5) b.box(P.dark, 0.08, 0.02, d - 1, x, base + 0.005, 0, 0, 0, 0, 0);
-    for (let z = -hd + 5; z < hd - 1; z += 5) b.box(P.dark, w - 1, 0.02, 0.08, 0, base + 0.005, z, 0, 0, 0, 0);
+    for (let x = -hw + 5; x < hw - 1; x += 5) b.box(P.steel, 0.08, 0.02, d - 1, x, base + 0.005, 0, 0, 0, 0, 0);
+    for (let z = -hd + 5; z < hd - 1; z += 5) b.box(P.steel, w - 1, 0.02, 0.08, 0, base + 0.005, z, 0, 0, 0, 0);
     const vent = (x, y, z, s) => {
       b.box(P.clad2, s, s * 0.6, s, x, y + s * 0.3, z, 0, 0, 0, 0.05);
       b.cyl(P.dark, s * 0.35, s * 0.35, 0.1, x, y + s * 0.6 + 0.05, z, 0, 0, 0, 12);
@@ -571,7 +828,9 @@
     const block = (bw, bh, bd, x, z, blank) => {
       // Sloped plinth and main concrete body.
       b.box(P.wall2, bw + 0.5, 1.0, bd + 0.5, x, base + 0.5, z, 0, 0, 0, 0.2);
+      b.drip = base + bh * 0.47;
       b.box(P.wall, bw, bh, bd, x, base + bh / 2, z, 0, 0, 0, 0.25);
+      b.drip = 0;
       // Clad band with window slits.
       b.box(P.clad, bw + 0.16, bh * 0.3, bd + 0.16, x, base + bh * 0.62, z, 0, 0, 0, 0.06);
       b.box(P.trim, bw + 0.24, 0.3, bd + 0.24, x, base + bh - 0.7, z, 0, 0, 0, 0.04);
@@ -608,6 +867,7 @@
       b.cyl(P.clad2, r, r, h, x, base + h / 2, z, 0, 0, 0, 28);
       for (let i = 1; i < 5; i++) b.cyl(P.steel, r + 0.08, r + 0.08, 0.15, x, base + (h * i) / 5, z, 0, 0, 0, 28);
       b.cyl(P.trim, r + 0.1, r + 0.1, 0.5, x, base + h * 0.85, z, 0, 0, 0, 28);
+      b.shape = 3;
       b.add(new THREE.SphereGeometry(r, 28, 10, 0, Math.PI * 2, 0, Math.PI / 2), top, x, base + h, z, 0, 0, 0, 1, 0.5, 1);
       b.cyl(P.dark, r * 0.2, r * 0.25, 0.5, x, base + h + r * 0.5, z, 0, 0, 0, 10);
       // Ladder.
@@ -674,6 +934,7 @@
         break;
       case 'barracks':
         for (const z of [-hd * 0.4, hd * 0.4]) {
+          b.shape = 4;
           b.add(new THREE.CylinderGeometry(3.2, 3.2, w * 0.8, 24, 1, false, 0, Math.PI), P.clad, 0, base, z, 0, 0, Math.PI / 2);
           for (let i = 0; i < 8; i++) b.add(new THREE.TorusGeometry(3.25, 0.12, 6, 20, Math.PI), P.steel, -w * 0.35 + i * w * 0.1, base, z, 0, Math.PI / 2, 0);
           b.box(P.trim, w * 0.82, 0.3, 1.0, 0, base + 3.25, z);
@@ -763,6 +1024,7 @@
       default:
         block(w * 0.8, 5, d * 0.8, 0, 0);
     }
+    b.plan2 = bakePlan(b, w, d);
     root.add(b.build('body'));
     root.userData = { height, smoke };
     return root;

@@ -14,7 +14,7 @@
     armor: ['diff', 'nor', 'arm'],
     steel: ['diff', 'nor', 'arm'],
     concrete: ['diff', 'nor', 'arm'],
-    panel: ['diff', 'nor', 'arm'],
+    castwall: ['diff', 'nor', 'arm'],
     cladding: ['diff', 'nor', 'arm'],
     worm: ['diff', 'nor'],
     ww1: ['diff', 'nor', 'arm'],
