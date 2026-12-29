@@ -842,8 +842,73 @@
       b.cyl(P.dark, s * 0.35, s * 0.35, 0.1, x, y + s * 0.6 + 0.05, z, 0, 0, 0, 12);
     };
     const pipe = (x, y0, y1, z, r) => b.cyl(P.steel, r, r, y1 - y0, x, (y0 + y1) / 2, z, 0, 0, 0, 8);
-    // `blank` leaves one bay of each long wall windowless for the building's number.
-    const block = (bw, bh, bd, x, z, blank) => {
+    // Boxes laid on the walls of a mass. f: 0 +z, 1 -z, 2 +x, 3 -x; u along the wall, o out from it.
+    const walls = (cx, cz, hx, hz) => (f, mat, len, h, dep, u, y, o, bev) => {
+      const s = f & 1 ? -1 : 1;
+      if (f < 2) b.box(mat, len, h, dep, cx + u, y, cz + s * (hz + o), 0, 0, 0, bev || 0);
+      else b.box(mat, dep, h, len, cx + s * (hx + o), y, cz + u, 0, 0, 0, bev || 0);
+    };
+    const leaf = { m: mats.bsteel, c: new THREE.Color('#5d5a50'), camo: 0 };
+    // A doorway at human scale: steel leaves set back in a concrete porch under a canopy.
+    const door = (W, f, u, y0, dw, dh, deep, hood) => {
+      const jw = 0.32, top = y0 + dh;
+      W(f, P.dark, dw, dh, deep - 0.3, u, y0 + dh / 2, (deep - 0.3) / 2);
+      const leaves = dw > 1.5 ? [-1, 1] : [0];
+      const lw = dw / leaves.length - 0.1;
+      for (const k of leaves) {
+        const lu = u + (k * dw) / 4;
+        W(f, leaf, lw, dh - 0.12, 0.06, lu, y0 + dh / 2 - 0.02, deep - 0.28);
+        W(f, P.dark, lw * 0.6, 0.4, 0.04, lu, y0 + dh * 0.74, deep - 0.24);
+        W(f, P.wheel, 0.06, 0.3, 0.08, lu + (k ? -k : 1) * (lw / 2 - 0.14), y0 + 1.05, deep - 0.22);
+      }
+      for (const k of [-1, 1]) W(f, P.wall2, jw, dh, deep, u + k * (dw + jw) / 2, y0 + dh / 2, deep / 2, 0.04);
+      W(f, P.wall2, dw + 2 * jw, 0.35, deep + 0.04, u, top + 0.175, (deep + 0.04) / 2, 0.04);
+      W(f, P.slab, dw + 0.5, 0.16, deep + 0.45, u, y0 + 0.08, (deep + 0.45) / 2);
+      if (hood) {
+        W(f, P.slab, dw + 1.3, 0.2, deep + hood, u, top + 0.45, (deep + hood) / 2, 0.04);
+        W(f, P.trim, dw + 1.34, 0.12, 0.06, u, top + 0.45, deep + hood + 0.02);
+      }
+      W(f, P.warm, 0.5, 0.1, 0.12, u, top + 0.17, deep + 0.08);
+    };
+    // Stair head on a roof.
+    const stair = (x, y, z, f) => {
+      const sx = 3.0, sz = 2.8, sh = 2.7, W = walls(x, z, sx / 2, sz / 2);
+      b.box(P.wall, sx, sh, sz, x, y + sh / 2, z, 0, 0, 0, 0.1);
+      b.box(P.slab, sx + 0.4, 0.25, sz + 0.4, x, y + sh + 0.1, z, 0, 0, 0, 0.05);
+      b.box(P.trim, sx + 0.1, 0.25, sz + 0.1, x, y + sh - 0.35, z, 0, 0, 0, 0);
+      W(f, P.dark, 1.2, 2.1, 0.08, 0, y + 1.05, 0.02);
+      W(f, leaf, 1.0, 1.95, 0.06, 0, y + 1.0, 0.07);
+      W((f + 2) % 4, P.dark, 1.3, 0.5, 0.08, 0, y + 1.6, 0.02);
+    };
+    // Water tank raised on legs.
+    const cistern = (x, y, z, r) => {
+      const lift = 1.5, th = r * 1.7;
+      for (const [i, j] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) b.box(P.steel, 0.22, lift, 0.22, x + i * r * 0.62, y + lift / 2, z + j * r * 0.62, 0, 0, 0, 0);
+      b.box(P.steel, r * 1.7, 0.2, r * 1.7, x, y + lift, z, 0, 0, 0, 0);
+      pipe(x, y, y + lift, z, 0.14);
+      b.cyl(P.clad2, r, r, th, x, y + lift + 0.1 + th / 2, z, 0, 0, 0, 16);
+      for (const k of [0.2, 0.8]) b.cyl(P.dark, r + 0.06, r + 0.06, 0.14, x, y + lift + 0.1 + th * k, z, 0, 0, 0, 16);
+      b.cyl(P.clad, 0.15, r + 0.12, r * 0.6, x, y + lift + 0.1 + th + r * 0.3, z, 0, 0, 0, 16);
+    };
+    // Capped exhaust flue.
+    const flue = (x, y, z, h) => {
+      b.cyl(P.steel, 0.28, 0.32, h, x, y + h / 2, z, 0, 0, 0, 8);
+      b.cyl(P.dark, 0.2, 0.5, 0.3, x, y + h + 0.3, z, 0, 0, 0, 8);
+      b.cyl(P.dark, 0.2, 0.2, 0.2, x, y + h + 0.08, z, 0, 0, 0, 8);
+    };
+    // Louvered plant housing.
+    const plant = (x, y, z, sx, sz) => {
+      b.box(P.clad2, sx, 1.5, sz, x, y + 0.75, z, 0, 0, 0, 0.06);
+      b.box(P.steel, sx + 0.2, 0.15, sz + 0.2, x, y + 1.55, z, 0, 0, 0, 0);
+      b.box(P.dark, sx + 0.06, 0.7, sz * 0.7, x, y + 0.8, z, 0, 0, 0, 0);
+      b.box(P.dark, sx * 0.7, 0.7, sz + 0.06, x, y + 0.8, z, 0, 0, 0, 0);
+      b.cyl(P.dark, Math.min(sx, sz) * 0.32, Math.min(sx, sz) * 0.32, 0.2, x, y + 1.7, z, 0, 0, 0, 12);
+    };
+    // o.blank leaves one bay of each wall windowless for the building's number;
+    // o.doors maps a wall to the bay holding its doorway; o.bare lists walls left plain.
+    const block = (bw, bh, bd, x, z, o) => {
+      o = o || {};
+      const W = walls(x, z, bw / 2, bd / 2);
       // Sloped plinth and main concrete body.
       b.box(P.wall2, bw + 0.5, 1.0, bd + 0.5, x, base + 0.5, z, 0, 0, 0, 0.2);
       b.drip = base + bh * 0.47;
@@ -857,28 +922,43 @@
       for (const s of [-1, 1]) {
         b.box(P.wall2, bw + 0.2, 0.5, 0.35, x, base + bh + 0.25, z + s * (bd / 2 - 0.1), 0, 0, 0, 0.05);
         b.box(P.wall2, 0.35, 0.5, bd + 0.2, x + s * (bw / 2 - 0.1), base + bh + 0.25, z, 0, 0, 0, 0.05);
+        for (const t of [-1, 1]) b.box(P.wall2, 0.9, bh, 0.9, x + s * (bw / 2 - 0.15), base + bh / 2, z + t * (bd / 2 - 0.15), 0, 0, 0, 0.1);
       }
-      const n = Math.max(2, Math.floor(bw / 4));
-      for (let i = 0; i < n; i++) {
-        const px = x - bw / 2 + ((i + 0.5) * bw) / n;
-        for (const s of [-1, 1]) {
-          b.box(P.wall2, 0.6, bh, 0.6, px - bw / n / 2 + 0.3, base + bh / 2, z + s * (bd / 2 + 0.1), 0, 0, 0, 0.08);
-          if (blank && i === 1) continue;
-          b.box(P.dark, bw / n - 1.2, 0.8, 0.12, px + 0.3, base + bh * 0.62, z + s * (bd / 2 + 0.1), 0, 0, 0, 0);
-          b.box(P.glass, bw / n - 1.5, 0.5, 0.14, px + 0.3, base + bh * 0.62, z + s * (bd / 2 + 0.12), 0, 0, 0, 0);
-          b.box(P.steel, bw / n - 1.1, 0.1, 0.3, px + 0.3, base + bh * 0.62 - 0.45, z + s * (bd / 2 + 0.15), 0, 0, 0, 0);
+      const low = bh < 4.5, wy = base + bh * 0.62;
+      for (let f = 0; f < 4; f++) {
+        if (o.bare && o.bare.includes(f)) continue;
+        const len = f < 2 ? bw : bd, n = Math.max(2, Math.floor(len / 4 + 0.25)), bay = len / n;
+        for (let i = 1; i < n; i++) W(f, P.wall2, 0.6, bh, 0.6, -len / 2 + i * bay, base + bh / 2, 0.05, 0.08);
+        const gate = o.doors && o.doors[f] != null ? (o.doors[f] + n) % n : -1;
+        const spare = o.blank ? (gate === 1 ? 0 : 1) : -1;
+        for (let i = 0; i < n; i++) {
+          const u = -len / 2 + (i + 0.5) * bay;
+          if (i === spare) continue;
+          if (i === gate) {
+            const dh = low ? 2.1 : 2.3, dw = bay > 3.6 ? 1.8 : 1.3;
+            // The canopy stays over the slab.
+            const room = (f < 2 ? hd - Math.abs(z) - bd / 2 : hw - Math.abs(x) - bw / 2) - 0.4 - 0.65;
+            door(W, f, u, base, dw, dh, 0.65, low ? 0 : Math.max(0.2, Math.min(0.6, room)));
+            if (dh + 0.6 > bh * 0.62 - 0.5) continue;
+          }
+          const ww = Math.min(bay - 1.5, 3.4);
+          // Tall masses show a second storey.
+          for (const y of bh > 9 ? [wy, base + bh - 1.65] : [wy]) {
+            W(f, P.dark, ww, 0.8, 0.12, u, y, 0.1);
+            W(f, P.glass, ww - 0.3, 0.5, 0.14, u, y, 0.12);
+            W(f, P.steel, ww + 0.1, 0.1, 0.3, u, y - 0.45, 0.15);
+            W(f, P.wall2, ww + 0.3, 0.16, 0.4, u, y + 0.5, 0.2);
+            const bars = Math.round(ww / 1.1);
+            for (let k = 1; k < bars; k++) W(f, P.dark, 0.08, 0.5, 0.06, u - ww / 2 + (k * ww) / bars, y, 0.2);
+          }
         }
       }
-      // Side louvers and downpipes.
-      for (const s of [-1, 1]) {
-        for (let i = 0; i < 4; i++) b.box(P.dark, 0.1, 0.12, Math.min(2.5, bd * 0.4), x + s * (bw / 2 + 0.03), base + 1.5 + i * 0.3, z, 0, 0, 0, 0);
-        pipe(x + s * (bw / 2 + 0.2), base, base + bh, z + bd / 2 - 0.8, 0.12);
-        b.box(P.clad2, 0.4, 1.0, 1.2, x + s * (bw / 2 + 0.2), base + 1.8, z - bd / 4, 0, 0, 0, 0.05);
+      if (!o.roof) {
+        vent(x + bw * 0.2, base + bh + 0.2, z - bd * 0.15, Math.min(2.2, bw * 0.2));
+        vent(x - bw * 0.22, base + bh + 0.2, z + bd * 0.12, Math.min(1.6, bw * 0.15));
+        b.axle(P.steel, 0.15, bw * 0.5, x, base + bh + 0.45, z + bd * 0.3, 8);
       }
-      vent(x + bw * 0.2, base + bh + 0.2, z - bd * 0.15, Math.min(2.2, bw * 0.2));
-      vent(x - bw * 0.22, base + bh + 0.2, z + bd * 0.12, Math.min(1.6, bw * 0.15));
-      b.axle(P.steel, 0.15, bw * 0.5, x, base + bh + 0.45, z + bd * 0.3, 8);
-      b.box(P.light, 0.6, 0.15, 0.1, x, base + bh * 0.9, z + bd / 2 + 0.2, 0, 0, 0, 0);
+      b.box(P.light, 0.6, 0.15, 0.1, x + bw * 0.25, base + bh * 0.9, z + bd / 2 + 0.2, 0, 0, 0, 0);
     };
     const silo = (r, h, x, z, top) => {
       b.cyl(P.wall2, r + 0.3, r + 0.5, 1.0, x, base + 0.5, z, 0, 0, 0, 28);
@@ -894,8 +974,13 @@
     };
     switch (type) {
       case 'constructionYard':
-        block(w * 0.7, 6, d * 0.55, 0, hd * 0.25);
-        block(w * 0.3, 10, d * 0.3, -hw * 0.45, -hd * 0.4);
+        block(w * 0.7, 6, d * 0.55, 0, hd * 0.25, { doors: { 0: 1, 3: -1 }, roof: true });
+        block(w * 0.3, 10, d * 0.3, -hw * 0.45, -hd * 0.4, { doors: { 1: 1 }, bare: [0], roof: true });
+        // Clear of the crane's swinging load.
+        stair(-hw * 0.42, base + 6.2, hd * 0.52, 2);
+        cistern(hw * 0.4, base + 6.2, hd * 0.55, 1.3);
+        plant(hw * 0.05, base + 6.2, hd * 0.6, 2.2, 1.6);
+        flue(-hw * 0.62, base + 10.2, -hd * 0.55, 2.2);
         b.box(P.wall2, 1.6, 1.2, 1.6, hw * 0.5, base + 0.6, -hd * 0.45, 0, 0, 0, 0.1);
         for (const [ox, oz] of [[-0.35, -0.35], [0.35, -0.35], [-0.35, 0.35], [0.35, 0.35]]) b.box(P.hazard, 0.15, 14, 0.15, hw * 0.5 + ox, 7.5, -hd * 0.45 + oz, 0, 0, 0, 0);
         for (let y = 2; y < 14; y += 1.2) b.box(P.hazard, 0.85, 0.1, 0.85, hw * 0.5, y, -hd * 0.45, 0, 0, 0, 0);
@@ -911,15 +996,20 @@
         height = 14;
         break;
       case 'windtrap':
-        block(w * 0.8, 3, d * 0.8, 0, 0, true);
+        block(w * 0.8, 3, d * 0.8, 0, 0, { blank: true, doors: { 0: 3, 1: 3, 3: 0 } });
         for (const x of [-hw * 0.4, hw * 0.4]) {
           b.lathe(P.clad, [[1.6, 0], [1.7, 2], [2.2, 4.5], [3.2, 7], [3.0, 7], [2.0, 4.5], [1.5, 2]], x, base + 3, 0, 28);
           b.cyl(P.trim, 3.25, 3.1, 0.4, x, base + 9.8, 0, 0, 0, 0, 28);
           b.cyl(P.steel, 1.8, 1.8, 0.2, x, base + 4.5, 0, 0, 0, 0, 24);
           b.cyl(P.dark, 1.6, 1.6, 0.2, x, base + 5, 0, 0, 0, 0, 20);
+          b.cyl(P.wall2, 1.9, 2.1, 0.7, x, base + 3.45, 0, 0, 0, 0, 20);
           for (let i = 0; i < 8; i++) {
             const a = (i / 8) * Math.PI * 2;
-            b.box(P.steel, 0.15, 5, 0.3, x + Math.cos(a) * 2.3, base + 6.5, Math.sin(a) * 2.3, 0, -a, -0.2, 0);
+            // Ribs follow the flare of the funnel.
+            for (const [r0, y0, r1, y1] of [[1.78, 2, 2.28, 4.5], [2.28, 4.5, 3.12, 6.6]]) {
+              const rr = (r0 + r1) / 2;
+              b.box(P.steel, 0.2, Math.hypot(r1 - r0, y1 - y0) + 0.05, 0.3, x + Math.cos(a) * rr, base + 3 + (y0 + y1) / 2, Math.sin(a) * rr, 0, -a, -Math.atan2(r1 - r0, y1 - y0), 0);
+            }
           }
           mover('spin', x, base + 8.5, 0, 3.2, (m) => {
             for (let i = 0; i < 5; i++) {
@@ -932,7 +1022,12 @@
         height = 11;
         break;
       case 'refinery':
-        block(w * 0.5, 6, d * 0.7, -hw * 0.4, 0);
+        block(w * 0.5, 6, d * 0.7, -hw * 0.4, 0, { doors: { 0: 2, 1: 2, 3: 0 }, bare: [2], roof: true });
+        stair(-hw * 0.72, base + 6.2, hd * 0.42, 2);
+        cistern(-hw * 0.08, base + 6.2, -hd * 0.42, 1.4);
+        plant(-hw * 0.36, base + 6.2, -hd * 0.45, 2.4, 2.0);
+        flue(-hw * 0.05, base + 6.2, hd * 0.5, 3.2);
+        flue(-hw * 0.14, base + 6.2, hd * 0.5, 2.6);
         for (const z of [-hd * 0.35, hd * 0.35]) silo(3, 7, hw * 0.45, z, P.tank);
         b.axle(P.steel, 0.4, 6, hw * 0.05, base + 4, 0, 12);
         b.axle(P.steel, 0.25, 6, hw * 0.05, base + 3, 1, 10);
@@ -967,13 +1062,23 @@
       case 'heavyFactory': {
         const heavy = type === 'heavyFactory';
         const bh = heavy ? 7 : 5.5;
-        block(w * 0.85, bh, d * 0.8, 0, 0);
+        block(w * 0.85, bh, d * 0.8, 0, 0, { doors: { 1: 1, 2: -1, 3: -1 }, roof: true });
         b.box(P.dark, w * 0.36, bh * 0.7, 0.4, 0, base + bh * 0.35, d * 0.4 + 0.2, 0, 0, 0, 0.05);
         for (let i = 0; i < 8; i++) b.box(P.steel, w * 0.36, 0.08, 0.5, 0, base + 0.5 + (i * bh * 0.65) / 8, d * 0.4 + 0.25, 0, 0, 0, 0);
         for (const s of [-1, 1]) b.box(P.hazard, 0.4, bh * 0.72, 0.5, s * (w * 0.18 + 0.2), base + bh * 0.36, d * 0.4 + 0.2, 0, 0, 0, 0.03);
+        // Sawtooth roof lights: a clad slope rising to an upright glazed face.
+        const sw = w * 0.2, sl = d * 0.7, rise = heavy ? 2.3 : 1.9, ry = base + bh;
+        const tooth = new THREE.Shape();
+        tooth.moveTo(-sw / 2, 0); tooth.lineTo(sw / 2, 0); tooth.lineTo(sw / 2, rise); tooth.lineTo(-sw / 2, 0.5); tooth.closePath();
         for (let i = -1; i <= 1; i++) {
-          b.box(P.clad, w * 0.2, 1.2, d * 0.7, i * w * 0.27, base + bh + 0.8, 0, 0, 0, 0.2, 0.1);
-          b.box(P.glass, 0.1, 0.5, d * 0.6, i * w * 0.27 + w * 0.1, base + bh + 0.9, 0, 0, 0, 0);
+          const tx = i * w * 0.27, gx = tx + sw / 2;
+          const g = new THREE.ExtrudeGeometry(tooth, { depth: sl, bevelEnabled: false });
+          g.translate(0, 0, -sl / 2);
+          b.add(g, P.clad, tx, ry, 0);
+          b.box(P.dark, 0.1, rise - 0.9, sl - 0.8, gx + 0.03, ry + 0.6 + (rise - 0.9) / 2, 0, 0, 0, 0, 0);
+          b.box(P.glass, 0.1, rise - 1.15, sl - 1.1, gx + 0.06, ry + 0.6 + (rise - 0.9) / 2, 0, 0, 0, 0, 0);
+          for (let k = 1; k < 8; k++) b.box(P.steel, 0.08, rise - 0.9, 0.12, gx + 0.12, ry + 0.6 + (rise - 0.9) / 2, -sl / 2 + (k * sl) / 8, 0, 0, 0, 0);
+          b.box(P.trim, 0.4, 0.22, sl + 0.2, gx - 0.05, ry + rise, 0, 0, 0, 0, 0);
         }
         if (heavy) {
           b.cyl(P.clad2, 0.8, 1, 10, hw * 0.7, base + 5, -hd * 0.6, 0, 0, 0, 14);
@@ -999,7 +1104,10 @@
         height = 8;
         break;
       case 'radar':
-        block(w * 0.6, 5, d * 0.6, 0, 0);
+        block(w * 0.6, 5, d * 0.6, 0, 0, { doors: { 0: 0, 1: 1 }, roof: true });
+        stair(-hw * 0.33, base + 5.2, hd * 0.33, 2);
+        plant(hw * 0.33, base + 5.2, -hd * 0.33, 2.2, 2.0);
+        flue(hw * 0.38, base + 5.2, hd * 0.38, 2.4);
         b.cyl(P.steel, 0.6, 1, 5, 0, base + 7.5, 0);
         mover('spin', 0, base + 10, 0, 1.1, (m) => {
           m.lathe(P.clad2, [[0, 0], [2, 0.4], [3.5, 1.2], [4, 1.8], [3.8, 1.8], [0, 0.2]], 0, 0, 0, 28);
@@ -1040,7 +1148,7 @@
         break;
       }
       default:
-        block(w * 0.8, 5, d * 0.8, 0, 0);
+        block(w * 0.8, 5, d * 0.8, 0, 0, { doors: { 0: 0, 1: -1 } });
     }
     b.plan2 = bakePlan(b, w, d);
     const body = b.build('body');
