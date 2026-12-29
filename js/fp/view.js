@@ -963,7 +963,10 @@
     obj.add(ring);
     v = { u, obj, parts, info, ring, driven, hull: u.facing || 0, aim: u.facing || 0, roll: 0, tilt: 0, walk: 0, kick: 0, shadow: true, dust: 0, gunZ: parts.gun ? parts.gun.position.z : 0 };
     if (!cmd) scene.add(obj);
-    if (!cmd && parts.mounts) v.marks = D.FPWW1.numberSpots(obj);
+    if (!cmd && parts.mounts) {
+      v.marks = D.FPWW1.numberSpots(obj);
+      D.FPWW1.vary(obj, u.id);
+    }
     units.set(u.id, v);
     return v;
   }

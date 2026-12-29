@@ -94,6 +94,292 @@
       }
     }`;
 
+  // ---------- ground-view finish ----------
+  // Tanks seen from the ground get a richer finish than the command view and the craft:
+  // faded and mottled paint, chipped edges, burnished track links, caked earth low down
+  // and a different weathering on every tank.
+  const GROUND_PARS = `
+          varying vec4 vS; varying float vOcc; varying vec3 vP; varying vec3 vN; varying vec4 vE;
+          uniform sampler2D tOcc; uniform sampler2D tDet; uniform vec3 camoA; uniform vec3 camoB; uniform float camoK; uniform float camoLine; uniform vec4 vary;
+          ${NOISE}
+          float kR = 0.8; float kM = 0.0; float kN = 1.0; float kO = 1.0; vec2 kB = vec2(0.0); float kGl = 1.0;`;
+  const GROUND_BODY = `
+          float kind = floor(vS.x + 0.5);
+          vec3 col = diffuseColor.rgb;
+          vec2 uv = vMapUv;
+          vec3 N0 = normalize(vN);
+          float height = vS.z;
+          // vary: x, y shift the weathering; z is how worn this tank is; w how dusty.
+          float age = vary.z, dirt = vary.w;
+          vec2 sh = vary.xy;
+          vec3 det = texture2D(tDet, uv * 1.7).rgb - 0.5;
+          vec3 det2 = texture2D(tDet, uv.yx * 0.43 + 0.31 + sh).rgb - 0.5;
+          float fine = texture2D(tDet, uv * 4.3 + 0.17).r - 0.5;
+          // Broad blotches in model space, so they run on across parts.
+          vec2 wp = vec2(vP.z + vP.x * 0.8, height + vP.x * 0.6) + sh * 7.0;
+          float broad = textureLod(tDet, wp * 0.11, 4.5).r - 0.5;
+          float mid = textureLod(tDet, wp * 0.31 + 0.5, 3.0).r - 0.5;
+          float side = 1.0 - abs(N0.y);
+          float up = smoothstep(0.3, 1.0, N0.y);
+          float edge = vE.x < -0.5 ? 9.0 : min(min(vE.x, vE.y), min(vE.z, vE.w));
+          float dusty = 1.0, seam = 0.0, grit = 0.0, kS = 1.0;
+          float n3 = det2.r * 2.5 + det.r * 1.5;
+          if (kind < 1.5 || kind == 7.0) {
+            bool plate = kind < 0.5, mark = kind > 6.5;
+            vec3 tx = texture2D(map, uv).rgb;
+            vec3 oc = plate ? texture2D(tOcc, uv).rgb : vec3(1.0, 0.62, 0.0);
+            float pv = plate ? tx.r - 0.5 : det.r * 0.6;
+            float grime = plate ? tx.g : clamp(det2.r * 1.6 + 0.1, 0.0, 1.0);
+            float chip = plate ? tx.b : clamp((det.r + det2.r) * 2.2 - 0.4, 0.0, 1.0) * (mark ? 0.55 : 0.9);
+            if (camoK > 0.0 && vS.w > 0.0) {
+              vec3 q = vec3(vP.x + vP.z * 0.37 + sh.x * 9.0, height, vP.z - vP.x * 0.21 + sh.y * 9.0) * camoK;
+              float brush = det2.r * 0.12 + det.r * 0.04;
+              float n1 = kn(q) * 0.7 + kn(q * 2.6 + 4.0) * 0.3 + brush;
+              float n2 = kn(q * 1.2 + 17.0) * 0.7 + kn(q * 3.0 + 9.0) * 0.3 - brush;
+              float e = camoLine > 0.5 ? 0.006 : 0.025;
+              float a1 = smoothstep(0.52 - e, 0.52 + e, n1);
+              float a2 = smoothstep(0.56 - e, 0.56 + e, n2);
+              vec3 base = col;
+              col = mix(col, camoA, a1);
+              col = mix(col, camoB, a2 * (1.0 - a1));
+              col = max(base + (col - base) * 1.2, 0.0);
+              float ln = max(1.0 - smoothstep(0.006, 0.014, abs(n1 - 0.52)), (1.0 - smoothstep(0.006, 0.014, abs(n2 - 0.56))) * (1.0 - a1));
+              col *= 1.0 - ln * camoLine * 0.7;
+            }
+            float lum = dot(col, vec3(0.3, 0.6, 0.1));
+            if (!mark) {
+              // Each tank left the works a slightly different shade.
+              col = max(mix(vec3(lum), col, 1.2), 0.0);
+              col *= mix(vec3(1.05, 1.0, 0.94), vec3(0.96, 1.0, 1.04), fract(sh.x * 3.7)) * (0.88 + 0.18 * fract(sh.y * 5.3));
+              // Lightly sun-bleached patches, strongest on decks and high on the hull.
+              float fade = clamp(0.3 + broad * 4.0 + mid * 1.5 + up * 0.25 + (height - 1.6) * 0.1 + (age - 0.5) * 0.3, 0.0, 1.0);
+              col *= mix(0.88, 1.1, fade);
+            }
+            col *= 1.0 + pv * 1.0 + det2.r * 0.4 + fine * 0.2;
+            // Rain streaks: soot and a little rust bleeding from the seams.
+            float g = clamp(grime * (0.7 + age * 0.4), 0.0, 1.0) * (0.2 + side * 0.55);
+            vec3 stain = mix(vec3(0.42, 0.39, 0.35), vec3(0.62, 0.45, 0.33), smoothstep(0.02, 0.1, mid));
+            col = mix(col, col * stain, g * 0.8);
+            // Chipped paint along seams and the rims of plates.
+            // Only stretches of an edge are knocked through to the metal.
+            float knock = smoothstep(-0.03, 0.08, texture2D(tDet, wp * 0.55 + 0.7).r - 0.5 + mid * 0.8 + (age - 0.5) * 0.04);
+            float reach = (0.035 + 0.03 * age) * knock * clamp(0.8 + det2.r * 4.0, 0.2, 1.4);
+            float bite = edge + (0.05 - det.r - fine * 0.6) * 0.25;
+            float soft = clamp(fwidth(edge), 0.003, 0.05);
+            float rim = mark ? 0.0 : (1.0 - smoothstep(reach - soft, reach + soft, bite)) * smoothstep(0.0, 0.015, reach);
+            float th = 0.58 - age * 0.1;
+            float chamfer = vS.y * smoothstep(-0.06, 0.12, det.r + det2.r * 0.5) * mix(1.0, knock, step(0.9, vS.y));
+            float wear = clamp(max(max(smoothstep(th - 0.08, th + 0.12, chip), rim), chamfer), 0.0, 1.0);
+            float halo = plate ? smoothstep(th - 0.25, th, chip) * (1.0 - wear) : 0.0;
+            col = mix(col, col * vec3(0.72, 0.62, 0.55), halo * 0.5);
+            float rusty = smoothstep(-0.12, 0.1, det2.r + mid);
+            vec3 bare = mix(vec3(0.15, 0.145, 0.14), vec3(0.065, 0.04, 0.028), rusty * 0.85) * (1.0 + det.r * 1.2);
+            col = mix(col, bare, wear * 0.85);
+            kR = mix(clamp(oc.g + 0.08 + mid * 1.0 + g * 0.1, 0.5, 0.95), mix(0.38, 0.9, rusty), wear);
+            kM = wear * (1.0 - rusty) * 0.5;
+            kO = oc.r;
+            seam = 1.0 - oc.r;
+            col *= mix(0.35, 1.0, oc.r);
+            kN = plate ? 1.4 : 0.0;
+            // Rolled plate is never quite flat.
+            kB = vec2(mid, broad) * 0.9 + det.rr * 0.12;
+            if (vS.y > 0.9) {
+              // Unworn stretches of an edge stay matte and grimy.
+              col *= mix(0.5, 1.0, knock);
+              kR = mix(1.0, kR, knock);
+              kS = mix(0.2, 0.8, knock);
+              dusty = mix(0.15, 0.6, knock);
+            }
+            if (vE.x < -0.5) {
+              // The narrow top of a side plate: broken glints instead of one bright line.
+              col *= mix(0.4, 0.8, knock);
+              kR = mix(1.0, 0.6, knock);
+              kS = mix(0.15, 0.7, knock);
+              dusty = mix(0.1, 0.5, knock);
+            }
+            if (mark) dusty = 0.6;
+            if (vS.y < 0.0) { dusty = 0.5; col *= 0.72; kR = 0.6; }
+          } else if (kind < 3.5) {
+            float v = det.r + det2.r * 0.8;
+            if (kind < 2.5) {
+              // Gun steel and fittings.
+              float rust = smoothstep(0.0, 0.3, -v);
+              col = mix(col * vec3(1.1, 1.12, 1.18), vec3(0.11, 0.065, 0.04), rust * 0.3) * (1.0 + v * 1.6);
+              kM = mix(0.7, 0.2, rust);
+              kR = mix(0.38, 0.8, rust) + det.r * 0.4;
+              dusty = 0.45;
+            } else if (vS.y < 0.1) {
+              // The shadowed frame inside the track: oily iron and packed dirt.
+              vec3 it = texture2D(map, uv * 0.9).rgb;
+              float fleck = smoothstep(-0.05, 0.18, det.r + fine * 0.6 + det2.r * 0.4);
+              col = mix(vec3(0.035, 0.031, 0.028), vec3(0.085, 0.052, 0.034), clamp(fleck * 0.6 + it.b * 0.4, 0.0, 1.0)) * max(0.3, 0.5 + it.r + fine * 1.5) * (1.0 - it.g * 0.4);
+              // Shadowed where the links overhang the frame.
+              float tuck = mix(0.4, 1.0, smoothstep(0.02, 0.16, edge)) * mix(0.5, 1.0, step(0.9, abs(N0.x)));
+              col *= tuck;
+              kM = 0.3; kR = 0.7 + det.r * 0.8; dusty = 0.0; kS = tuck;
+              grit = clamp((0.32 + 0.25 * (1.0 - smoothstep(0.2, 1.6, height)) + dirt * 0.1) * (0.8 + n3 * 1.1 + fine * 2.0), 0.0, 0.6) * tuck;
+            } else if (vS.y > 0.4) {
+              // Track links: dark oxidized plate, with the grousers and rims ground bright.
+              float tint = clamp(col.r / 0.072, 0.3, 1.9);
+              float ground = smoothstep(0.45, 1.0, vS.y);
+              float shine = clamp(ground * (0.7 + tint * 0.35) + v * 1.2 + (tint - 1.0) * 0.3, 0.0, 1.0);
+              shine = smoothstep(0.25, 0.75, shine);
+              vec3 iron = mix(vec3(0.04, 0.04, 0.042), vec3(0.075, 0.048, 0.034), smoothstep(0.0, 0.25, -v)) * (0.7 + tint * 0.4);
+              col = mix(iron, vec3(0.34, 0.35, 0.37) * (0.75 + tint * 0.25), shine) * (1.0 + det.r);
+              kM = mix(0.4, 0.65, shine);
+              kR = mix(0.65, 0.34, shine) + det.r * 0.3;
+              dusty = mix(0.7, 0.1, shine);
+              // Seen edge-on, the link plates would merge into one bright strip.
+              float strip = (1.0 - ground * 0.6) * up;
+              kS = mix(1.0, 0.15 + 0.7 * smoothstep(1.2, 1.7, tint), strip);
+              col *= mix(1.0, 0.6 + 0.4 * smoothstep(0.8, 1.6, tint), strip);
+              kR = mix(kR, 0.85, strip);
+            } else {
+              // Exhausts and other hot, rusted iron.
+              float rust = smoothstep(-0.2, 0.2, -v + 0.1);
+              col = mix(col * 0.8, vec3(0.12, 0.055, 0.03), rust * 0.6) * (1.0 + v * 2.0);
+              kM = mix(0.5, 0.1, rust); kR = mix(0.55, 0.9, rust); dusty = 0.5;
+            }
+            kN = 0.0;
+            kB = det.rr * 0.3;
+          } else if (kind < 4.5) {
+            col *= 1.0 + det.g * 1.6 + det2.r * 0.5; kR = 0.85; kN = 0.0;
+          } else if (kind < 5.5) {
+            col *= 1.0 + det.b * 1.3 + det2.b * 0.8 + det2.r * 0.4; kR = 1.0; kN = 0.0;
+          } else if (kind < 6.5) {
+            kR = 1.0; kN = 0.0; dusty = 0.0; kO = 0.2;
+          } else {
+            kM = 0.9; kR = 0.35; kN = 0.0; dusty = 0.4;
+          }
+          // Caked earth with a ragged top edge, spatter above it, and drifts on the decks.
+          float top = 0.75 + dirt * 0.5 + broad * 1.8;
+          float wash = texture2D(tDet, vec2(uv.x * 2.2, uv.y * 0.35) + sh).r - 0.5;
+          float h = height + det.r * 0.6 + det2.r * 0.5 + mid * 1.0 - wash * side * 1.2;
+          float cake = 1.0 - smoothstep(top * 0.3, top * 1.1, h);
+          float spat = (1.0 - smoothstep(top * 0.8, top + 0.6, h)) * smoothstep(0.12, 0.24, fine + det.r * 0.5 + det2.r * 0.5) * 0.45;
+          float film = (1.0 - smoothstep(0.3, 2.4, height)) * (0.03 + dirt * 0.06);
+          float drift = up * clamp(0.12 + dirt * 0.25 + broad * 3.0 + mid * 2.5 + n3 * 0.3, 0.0, 0.7);
+          float dust = clamp(max(max(cake * 0.68, spat), max(film, drift)) + seam * 0.25 * up, 0.0, 1.0);
+          dust = clamp(dust * dusty * (1.0 - smoothstep(0.2, 0.8, -N0.y) * 0.6) + grit, 0.0, 0.85);
+          vec3 earth = (grit > 0.0 ? 0.8 : 1.0) * mix(vec3(0.2, 0.135, 0.08), vec3(0.36, 0.26, 0.16), clamp(smoothstep(0.0, 1.0, h) * 0.7 + up * 0.5 + mid * 2.0, 0.0, 1.0)) * (1.0 + det.r * 0.7 + fine * 0.6);
+          col = mix(col, earth, dust);
+          kR = mix(kR, 1.0, dust);
+          kM *= 1.0 - dust;
+          kN *= 1.0 - dust * 0.4;
+          kGl = kS;
+          float ao = clamp(vOcc, 0.0, 1.0);
+          kO *= ao;
+          diffuseColor.rgb = max(col, 0.0) * mix(0.5, 1.0, ao);`;
+  const GROUND_NORMAL = `vec3 mapN = texture2D(normalMap, vMapUv).xyz * 2.0 - 1.0;
+           mapN.xy = mapN.xy * kN + kB;
+           normal = normalize(tbn * mapN);`;
+
+  /**
+   * Distance in meters from each vertex to up to four rims of the flat face it lies on.
+   * On faces with more rims, each triangle keeps the four nearest. -1 marks the top of a track frame.
+   */
+  function rims(pa, na, out, o, hullOnly, framed) {
+    const cnt = pa.length / 3;
+    const key = (i) => Math.round(pa[i * 3] * 500) + ',' + Math.round(pa[i * 3 + 1] * 500) + ',' + Math.round(pa[i * 3 + 2] * 500);
+    const K = [];
+    for (let i = 0; i < cnt; i++) K.push(key(i));
+    const faces = new Map();
+    for (let t = 0; t < cnt; t += 3) {
+      const nx = na[t * 3], ny = na[t * 3 + 1], nz = na[t * 3 + 2];
+      const d = nx * pa[t * 3] + ny * pa[t * 3 + 1] + nz * pa[t * 3 + 2];
+      const f = Math.round(nx * 20) + ',' + Math.round(ny * 20) + ',' + Math.round(nz * 20) + ',' + Math.round(d * 100);
+      let F = faces.get(f);
+      if (!F) faces.set(f, (F = { n: [nx, ny, nz], tris: [], edges: new Map() }));
+      F.tris.push(t);
+      for (let k = 0; k < 3; k++) {
+        const a = t + k, b = t + ((k + 1) % 3);
+        const e = K[a] < K[b] ? K[a] + '|' + K[b] : K[b] + '|' + K[a];
+        const had = F.edges.get(e);
+        if (had) had.c++;
+        else F.edges.set(e, { a, b, c: 1, t });
+      }
+    }
+    const P = (i) => [pa[i * 3], pa[i * 3 + 1], pa[i * 3 + 2]];
+    for (const F of faces.values()) {
+      const lines = [];
+      for (const e of F.edges.values()) {
+        if (e.c > 1) continue;
+        const A = P(e.a), B = P(e.b), n = F.n;
+        const d = [B[0] - A[0], B[1] - A[1], B[2] - A[2]];
+        let m = [n[1] * d[2] - n[2] * d[1], n[2] * d[0] - n[0] * d[2], n[0] * d[1] - n[1] * d[0]];
+        const l = Math.hypot(m[0], m[1], m[2]);
+        if (l < 1e-5) continue;
+        m = [m[0] / l, m[1] / l, m[2] / l];
+        let w = -(m[0] * A[0] + m[1] * A[1] + m[2] * A[2]);
+        const C = P(e.t + [0, 1, 2].find((k) => e.t + k !== e.a && e.t + k !== e.b));
+        if (m[0] * C[0] + m[1] * C[1] + m[2] * C[2] + w < 0) (m = m.map((x) => -x)), (w = -w);
+        let L = lines.find((q) => q.m[0] * m[0] + q.m[1] * m[1] + q.m[2] * m[2] > 0.999 && Math.abs(q.w - w) < 0.01);
+        if (!L) lines.push((L = { m, w, segs: [] }));
+        L.segs.push([A, B]);
+      }
+      if (!lines.length) continue;
+      if (hullOnly) {
+        // The longest rim facing each way.
+        const len = (L) => L.segs.reduce((s, [A, B]) => s + Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]), 0);
+        const pick = [];
+        for (const L of lines.slice().sort((a, b) => len(b) - len(a))) if (pick.length < 4 && pick.every((q) => q.m[0] * L.m[0] + q.m[1] * L.m[1] + q.m[2] * L.m[2] < 0.5)) pick.push(L);
+        lines.length = 0;
+        lines.push(...pick);
+      }
+      const dist = (L, p) => L.m[0] * p[0] + L.m[1] * p[1] + L.m[2] * p[2] + L.w;
+      const whole = lines.length <= 4;
+      // Narrow strips and small fittings wear less deeply.
+      let span = 9;
+      if (whole) for (const L of lines) span = Math.min(span, Math.max(...F.tris.flatMap((t) => [0, 1, 2].map((k) => dist(L, P(t + k))))));
+      if (framed && F.n[1] > 0.3) {
+        for (const t of F.tris) for (let k = 0; k < 3; k++) out[(o + t + k) * 4] = -1;
+        continue;
+      }
+      const grow = hullOnly ? 1 : Math.max(1, 0.7 / Math.max(span, 0.05));
+      for (const t of F.tris) {
+        const V = [P(t), P(t + 1), P(t + 2)];
+        let use = lines;
+        if (!whole) {
+          // Nearest rims whose line does not cut through this triangle.
+          const c = [0, 1, 2].map((k) => (V[0][k] + V[1][k] + V[2][k]) / 3);
+          const near = [];
+          for (const L of lines) {
+            const ds = V.map((p) => dist(L, p));
+            if (Math.min(...ds) < -0.01 || Math.min(...ds) > 0.2) continue;
+            let best = 1e9;
+            for (const [A, B] of L.segs) {
+              const d = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], ll = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+              for (const p of [c, ...V]) {
+                const s = Math.max(0, Math.min(1, ((p[0] - A[0]) * d[0] + (p[1] - A[1]) * d[1] + (p[2] - A[2]) * d[2]) / ll));
+                best = Math.min(best, Math.hypot(p[0] - A[0] - d[0] * s, p[1] - A[1] - d[1] * s, p[2] - A[2] - d[2] * s));
+              }
+            }
+            if (best < 0.15) near.push([best + Math.max(0, dist(L, c)) * 0.01, L]);
+          }
+          use = near.sort((a, b) => a[0] - b[0]).slice(0, 4).map((q) => q[1]);
+        }
+        for (let k = 0; k < 3; k++) for (let j = 0; j < use.length; j++) out[(o + t + k) * 4 + j] = Math.max(0, dist(use[j], V[k])) * grow;
+      }
+    }
+  }
+
+  /** Give one tank its own weathering, fixed by `id`. */
+  function vary(obj, id) {
+    const r = (k) => Math.abs(Math.sin(id * 12.9898 + k * 78.233) * 43758.5453) % 1;
+    const v = new THREE.Vector4(r(1), r(2), r(3), r(4));
+    const set = function (renderer, scene, camera, geo, m) {
+      const u = m.userData.vary;
+      if (u && m.userData.varyOf !== v) {
+        u.value.copy(v);
+        m.userData.varyOf = v;
+        m.uniformsNeedUpdate = true;
+      }
+    };
+    obj.traverse((o) => {
+      if (o.isMesh && o.geometry.attributes.rim) o.onBeforeRender = set;
+    });
+  }
+
   function material(scheme) {
     const T = D.FPAssets.tex.ww1;
     const m = new THREE.MeshStandardMaterial({
@@ -123,6 +409,8 @@
       U.runPath = { value: loops };
       U.runBy = m.userData.runBy = { value: new THREE.Vector4(0, 0, scheme.run.total, scheme.run.row) };
     }
+    const ground = !!scheme.ground;
+    if (ground) U.vary = m.userData.vary = { value: new THREE.Vector4(0, 0, 0.5, 0.5) };
     m.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, U);
       if (scheme.run) {
@@ -130,6 +418,27 @@
           .replace('#include <common>', '#include <common>\n' + RUN_PARS)
           .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>' + RUN_BODY + '\nobjectNormal.zy = runTurn(objectNormal.zy, runC);')
           .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.zy = runTo + runTurn(position.zy - run.xy, runC);');
+      }
+      if (ground) {
+        sh.vertexShader = sh.vertexShader
+          .replace('#include <common>', '#include <common>\nattribute vec4 surf; attribute float occ; attribute vec4 rim; varying vec4 vS; varying float vOcc; varying vec3 vP; varying vec3 vN; varying vec4 vE;')
+          .replace('#include <begin_vertex>', `#include <begin_vertex>
+           vS = surf; vOcc = occ; vP = position; vN = objectNormal; vE = rim;` + (scheme.run ? ' vS.z += transformed.y - position.y; if (run.w > 0.5 && run.w < 1.5) vOcc = mix(vOcc, 0.85, 0.75);' : ''));
+        sh.fragmentShader = sh.fragmentShader
+          .replace('#include <common>', '#include <common>' + GROUND_PARS)
+          .replace('#include <map_fragment>', '')
+          .replace('#include <color_fragment>', '#include <color_fragment>' + GROUND_BODY)
+          .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(kR, 0.2, 1.0);')
+          .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = kM;')
+          .replace('#include <normal_fragment_maps>', GROUND_NORMAL)
+          .replace('#include <aomap_fragment>', `float kFill = 1.0;
+           #if NUM_DIR_LIGHTS > 0
+           // Open up the shade under a grey sky, where the dark paint would otherwise sink.
+           vec3 kSun = directionalLights[0].color;
+           kFill = mix(1.0, 1.9 * ao, smoothstep(0.45, 1.0, kSun.b / max(kSun.r, 0.001)));
+           #endif
+           reflectedLight.indirectDiffuse *= kO * kFill; reflectedLight.indirectSpecular *= kO * kGl; reflectedLight.directSpecular *= kGl;`);
+        return;
       }
       sh.vertexShader = sh.vertexShader
         .replace('#include <common>', '#include <common>\nattribute vec4 surf; attribute float occ; varying vec4 vS; varying float vOcc; varying vec3 vP; varying vec3 vN;')
@@ -251,7 +560,7 @@
            reflectedLight.indirectSpecular *= kO;`
         );
     };
-    m.customProgramCacheKey = () => (scheme.run ? 'ww1-armor-run' : 'ww1-armor');
+    m.customProgramCacheKey = () => (scheme.run ? 'ww1-armor-run' : 'ww1-armor') + (ground ? '-ground' : '');
     return m;
   }
 
@@ -389,7 +698,7 @@
         new THREE.Vector3(sx || 1, sy || 1, sz || 1)
       );
       g.applyMatrix4(m);
-      this.list.push({ g, mat, wear, run: this.run, tint: this.tint });
+      this.list.push({ g, mat, wear, run: this.run, tint: this.tint, flat: !!wear || geo.userData.flat });
       return this;
     }
     addM(mat, geo, m) {
@@ -504,6 +813,7 @@
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
       g.computeVertexNormals();
+      g.userData.flat = true;
       return this.add(mat, g);
     }
     /**
@@ -527,7 +837,7 @@
     /** Merged copy of another kit's parts under a transform. */
     place(kit, x, y, z, ry, rx) {
       const m = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rx || 0, ry || 0, 0, 'YXZ')).setPosition(x, y, z);
-      for (const e of kit.list) this.list.push({ g: e.g.clone().applyMatrix4(m), mat: e.mat, wear: e.wear });
+      for (const e of kit.list) this.list.push({ g: e.g.clone().applyMatrix4(m), mat: e.mat, wear: e.wear, flat: e.flat });
       return this;
     }
 
@@ -542,8 +852,10 @@
       let o = 0;
       let pi = 0;
       const R = this.list.some((e) => e.run) ? new Float32Array(n * 4) : null;
-      for (const { g, mat, wear, run, tint } of this.list) {
+      const E = this.mat && this.mat.userData.vary ? new Float32Array(n * 4).fill(9) : null;
+      for (const { g, mat, wear, run, tint, flat } of this.list) {
         pi++;
+        if (E && flat && (mat.kind < 2 || (mat.kind === 3 && mat.wear === 0))) rims(g.attributes.position.array, g.attributes.normal.array, E, o, mat.kind === 3, mat.framed);
         const r1 = Math.abs(Math.sin(pi * 12.9898 + this.lift) * 43758.5453) % 1;
         const r2 = Math.abs(Math.sin(pi * 78.233 + this.lift * 3) * 24634.6345) % 1;
         const pa = g.attributes.position.array;
@@ -576,7 +888,7 @@
             C[j * 3 + 1] = mat.c.g * tone;
             C[j * 3 + 2] = mat.c.b * tone;
             S[j * 4] = mat.kind;
-            S[j * 4 + 1] = wear ? wear[i] : mat.wear;
+            S[j * 4 + 1] = E && run && run[3] === 2 && mat.kind < 2 ? -1 : wear ? wear[i] : mat.wear;
             S[j * 4 + 2] = y + this.lift;
             S[j * 4 + 3] = mat.camo;
           }
@@ -589,6 +901,7 @@
       geo.setAttribute('uv', new THREE.BufferAttribute(UV, 2));
       geo.setAttribute('color', new THREE.BufferAttribute(C, 3));
       geo.setAttribute('surf', new THREE.BufferAttribute(S, 4));
+      if (E) geo.setAttribute('rim', new THREE.BufferAttribute(E, 4));
       if (R) geo.setAttribute('run', new THREE.BufferAttribute(R, 4));
       geo.setAttribute('occ', new THREE.BufferAttribute(new Float32Array(n).fill(1), 1));
       geo.computeBoundingSphere();
@@ -683,6 +996,7 @@
       THREE = three;
     },
     material,
+    vary,
     paint,
     wrap,
     walk,

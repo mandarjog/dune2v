@@ -40,15 +40,21 @@
     const p = A.paint;
     const N = Object.assign({ id }, L, {
       mat: A.material(L.scheme),
+      ground: A.material(Object.assign({}, L.scheme, { ground: true })),
       plate: p('plate', L.base, { camo: L.camo }),
+      frame: p('plate', L.base, { camo: L.camo, framed: true }),
       plain: p('paint', L.base, { camo: L.camo }),
       trim: p('paint', L.trim),
       trimPlate: p('plate', L.trim, { scale: 2.4 }),
       strap: p('paint', L.trim, { wear: 0.8 }),
       steel: p('steel', '#5a5752'),
       gun: p('steel', '#3a3836'),
+      // On tracks, `wear` tells the ground-view shader which part of the running gear this is.
       track: p('track', '#4c4640'),
-      trackIn: p('track', '#2a2622'),
+      trackIn: p('track', '#2a2622', { wear: 0 }),
+      link: p('track', '#4c4640', { wear: 0.5 }),
+      grouser: p('track', '#4c4640', { wear: 1 }),
+      pin: p('track', '#4c4640', { wear: 0.8 }),
       rust: p('track', '#5a3a26'),
       wood: p('wood', '#5e4c3a'),
       wood2: p('wood', '#4e3a28'),
@@ -76,7 +82,7 @@
     if (x > 0 && laying && laying.k === k) laying.treads.push({ x, w, pts: A.wrap(circles, 0) });
     k.side(N.trackIn, A.wrap(circles, -0.03), w - 0.04, x, 0.01);
     if (k.low) {
-      k.side(N.track, A.wrap(circles, 0.03), w, x, 0);
+      k.side(N.link, A.wrap(circles, 0.03), w, x, 0);
       return;
     }
     const outline = A.wrap(circles, 0);
@@ -95,10 +101,10 @@
       // Uneven wear along the run lets the eye follow it at speed.
       const f = (along / L.total) * TAU;
       k.tint = 1 + 0.45 * Math.sin(f * waves) + 0.25 * Math.sin(f * (waves * 2 + 1) + 1) + 0.2 * Math.sin(along * 91.7);
-      k.bit(N.track, w, 0.05, s.len * 0.86, x, s.b + ny * 0.01, s.a + nz * 0.01, rx);
-      k.bit(N.track, w * 0.96, 0.05, 0.035, x, s.b + ny * 0.055 + s.db * 0.03, s.a + nz * 0.055 + s.da * 0.03, rx);
-      k.bit(N.track, 0.03, 0.04, s.len * 0.5, x + w / 2, s.b - ny * 0.01, s.a - nz * 0.01, rx);
-      k.bit(N.track, 0.03, 0.04, s.len * 0.5, x - w / 2, s.b - ny * 0.01, s.a - nz * 0.01, rx);
+      k.bit(N.link, w, 0.05, s.len * 0.86, x, s.b + ny * 0.01, s.a + nz * 0.01, rx);
+      k.bit(N.grouser, w * 0.96, 0.05, 0.035, x, s.b + ny * 0.055 + s.db * 0.03, s.a + nz * 0.055 + s.da * 0.03, rx);
+      k.bit(N.pin, 0.03, 0.04, s.len * 0.5, x + w / 2, s.b - ny * 0.01, s.a - nz * 0.01, rx);
+      k.bit(N.pin, 0.03, 0.04, s.len * 0.5, x - w / 2, s.b - ny * 0.01, s.a - nz * 0.01, rx);
     }
     k.run = k.tint = null;
   }
@@ -146,7 +152,7 @@
   function frames(k, N, gap, w, circles, inset) {
     for (const s of [-1, 1]) {
       track(k, N, s * gap, w, circles);
-      k.side(N.plate, D.FPArmor.wrap(circles, inset != null ? inset : -0.1), w + 0.07, s * gap, 0.015);
+      k.side(N.frame, D.FPArmor.wrap(circles, inset != null ? inset : -0.1), w + 0.07, s * gap, 0.015);
     }
   }
 
@@ -327,11 +333,11 @@
   function Vehicle(N, low) {
     this.N = N;
     this.low = low;
-    this.k = D.FPArmor.kit(N.mat, 0, low);
+    this.k = D.FPArmor.kit(N.ground, 0, low);
     this.root = new THREE.Group();
     this.mounts = [];
   }
-  const sub = (V, lift) => D.FPArmor.kit(V.N.mat, lift, V.low);
+  const sub = (V, lift) => D.FPArmor.kit(V.N.ground, lift, V.low);
 
   /**
    * A traversing weapon mount. body(kit) draws its turret; arm(kit) draws the barrel
@@ -1215,7 +1221,7 @@
       if (Math.abs(travel) + Math.abs(swing) < 1e-4) return;
       const hull = obj.children[0].levels[0].object;
       // One material per tank: each pair of tracks has run its own way.
-      hull.material = D.FPArmor.material(Object.assign({}, LIVERY[obj.userData.nation].scheme, { run: B.run }));
+      hull.material = D.FPArmor.material(Object.assign({}, LIVERY[obj.userData.nation].scheme, { run: B.run, ground: true }));
       obj.running = hull.material.userData.runBy.value;
     }
     obj.running.x += shown((travel + swing) / dt) * dt;
@@ -1227,7 +1233,7 @@
     if (!obj.running) return;
     const hull = obj.children[0].levels[0].object;
     hull.material.dispose();
-    hull.material = livery(obj.userData.nation).mat;
+    hull.material = livery(obj.userData.nation).ground;
     obj.running = null;
   }
 
@@ -1277,6 +1283,7 @@
       return list ? pick(list, o, d) : null;
     },
     wreck,
+    vary: (obj, id) => D.FPArmor.vary(obj, id),
     run,
     release,
     numberSpots,
