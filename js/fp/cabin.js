@@ -109,7 +109,7 @@
         s.flare = Math.max(s.flare, k);
       },
       /**
-       * Place the compartment for this frame. o: { hull, look, pitch, roll, speed, time, kick, light, exposure }.
+       * Place the compartment for this frame. o: { hull, look, pitch, roll, nod, lean, kick, light, exposure }.
        */
       update(camera, o, dt) {
         const F = D.FPFrame;
@@ -117,11 +117,8 @@
         if (s.yaw != null) s.yaw += F.angleDiff(s.hull, o.hull);
         s.hull = o.hull;
         follow(s, PORTS[s.nation], o.look, o.pitch, dt);
-        // A slow sway of the head as the tank rolls over the ground.
-        const w = o.speed, t = o.time;
-        const nod = (Math.sin(t * 7.3) * 0.6 + Math.sin(t * 11.9 + 1) * 0.4) * 0.0035 * w + o.kick * 0.018;
-        const lean = Math.sin(t * 5.1) * 0.004 * w;
-        e.set(s.pitch + nod, F.yaw(s.yaw), o.roll + lean);
+        // The hull's suspension shifts the compartment against the driver's eye.
+        e.set(s.pitch + (o.nod || 0) + o.kick * 0.018, F.yaw(s.yaw), o.roll + (o.lean || 0));
         m.makeRotationFromEuler(e).transpose().multiply(camera.matrixWorld);
         U.toCab.value.setFromMatrix4(m);
         const ty = Math.tan((camera.fov * RAD) / 2);

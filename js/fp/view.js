@@ -930,16 +930,25 @@
     return tile === 'rock' ? terrain.surfaceAt(x, z) : tile;
   }
 
-  /** A heavier spray of sand or a scatter of pebbles off the back of a track. */
+  /** What a track throws up there: the ground underfoot, with spice told apart from plain sand. */
+  function looseAt(x, z) {
+    const under = underfoot(x, z);
+    return under === 'sand' && terrain.spiceAt && terrain.spiceAt(x, z) > 0.4 ? 'spice' : under;
+  }
+
+  /** A heavier spray of sand, a few crumbs of earth or a scatter of pebbles off the back of a track. */
   function kickUp(at, under, bx, bz, ox, oz, pace, k, hullV, isMe) {
     const y = terrain.heightAt(at.x, at.z);
     const throwV = Math.min(6, 2 + pace * 0.4) * (0.7 + Math.random() * 0.6), out = 0.4 + Math.random() * 1.2;
     const vx = bx * throwV + ox * out, vz = bz * throwV + oz * out;
     const heard = isMe ? null : { x: at.x, y, z: at.z };
-    if (under === 'sand') {
-      fx.sandKick(at.x, y, at.z, vx, vz, k);
+    if (under === 'sand' || under === 'spice') {
+      fx.sandKick(at.x, y, at.z, vx, vz, k, under);
       D.FPAudio.sand(k, heard);
-    } else if (under !== 'soil' && under !== 'bedrock' && under !== 'paved') {
+    } else if (under === 'soil') {
+      fx.dirt(at.x, y, at.z, vx, vz, k);
+      D.FPAudio.sand(k * 0.5, heard);
+    } else if (under === 'pebbles') {
       // Some stones flick up against the end of the hull just ahead of where they left.
       const hull = { x: at.x - bx * 0.4, y, z: at.z - bz * 0.4, vx: hullV.x, vz: hullV.z };
       fx.pebbles(at.x, y, at.z, vx, vz, k, hull, (b) => D.FPAudio.clink(isMe ? null : b));
@@ -1033,6 +1042,26 @@
     return { pitch: Math.atan2(front - back, len), roll: Math.atan2(right - left, len / 2) };
   }
 
+  const rideOf = (u, v) => v.ride || (v.ride = D.FPRide.create({ type: u.type, len: v.info.len, top: (D.config.units[u.type].speed || 1) * F().TILE }));
+
+  /** Carry the player's hull on its suspension. `pv` is where the last tick began. */
+  function rideHull(u, v, x, y, z, dt, pv) {
+    const T = F().TILE, tick = D.config.DT_SEC;
+    const o = v.rideIn || (v.rideIn = {});
+    o.x = x; o.z = z; o.heading = v.hull; o.look = st.look;
+    o.speed = u.pilot.speed * T;
+    o.accel = pv && pv.s != null ? ((u.pilot.speed - pv.s) * T) / tick : 0;
+    o.yaw = pv ? F().angleDiff(pv.f, u.facing) / tick : 0;
+    o.heightAt = terrain.heightAt;
+    o.ground = v.rolled ? v.rolled.under[0] : groundKind(u);
+    const r = D.FPRide.step(rideOf(u, v), dt, o);
+    v.tilt = r.ground.pitch;
+    v.roll = r.ground.roll;
+    v.obj.position.y = y + r.hull.y;
+    v.obj.rotation.x = v.tilt + r.hull.pitch;
+    v.obj.rotation.z += r.hull.roll;
+  }
+
   function drivable(x, z) {
     return D.Map.isWalkable(game.map, Math.floor(F().toMapX(x)), Math.floor(F().toMapY(z)));
   }
@@ -1091,6 +1120,7 @@
     else if (!v.parts.turret || v.parts.fixed) o.face = aim != null ? aim : u.order && u.order.type === 'follow' ? u.facing : null;
     if (stuck) o.cramped = false;
     o.avoid = me && !stuck ? { x: F().toWorldX(mp.x), z: F().toWorldZ(mp.y), r: (D.Pilot.bodyRadius(me) + D.Pilot.bodyRadius(u)) * F().TILE } : null;
+    o.wrecks = game.wrecks && me && !cmd ? game.wrecks.forHull(u, s) : null;
     // The command view runs at the game's speed; the hulls keep pace with it.
     const pace = cmd ? cmd.pace() : 1;
     D.FPDrive.step(s, x, z, dt * pace, o);
@@ -1125,6 +1155,7 @@
   function clearRemains() {
     for (const r of remains) scene.remove(r.v.obj);
     remains.length = 0;
+    if (D.FPWrecks) D.FPWrecks.clear();
   }
 
   /** Leave behind what is left of a destroyed unit. */
@@ -1188,8 +1219,6 @@
         continue;
       }
       const dist = cmd ? (cmd.inView(pos.x, pos.z, 20) ? 50 : 1000) : Math.hypot(pos.x - camera.position.x, pos.z - camera.position.z);
-      // Remains have no collision, so clear them from under the player's hull.
-      if (!r.man && !st.flight && dist < v.info.radius) retire(r, 1);
       pos.y = r.y - r.sink * (r.man ? (cmd ? 3 : 0.6) : v.info.height * 1.2);
       if (cmd && cmd.air && !r.man) {
         // From the air, wrecks burn and bang by how far off they really are.
@@ -1200,7 +1229,7 @@
         if (r.emit <= 0 && !r.out && far < 500) {
           r.emit = (far < 160 ? 0.16 + (1 - heat) * 0.2 : 0.4) / (1 + Math.min(0.6, Math.hypot(breeze.x, breeze.z) / 20));
           const s = r.spots[Math.random() < 0.65 ? 0 : 1];
-          fx.burn(s.x, s.y, s.z, heat);
+          fx.burn(s.x, s.y, s.z, heat, r);
         }
         if ((r.bang -= dt) <= 0 && r.age < 18 && far < 500) {
           r.bang = 3 + Math.random() * 6;
@@ -1234,7 +1263,7 @@
       if (r.emit <= 0 && !r.out) {
         r.emit = (dist < 120 ? 0.16 + (1 - heat) * 0.2 : 0.4) / (1 + Math.min(0.6, Math.hypot(breeze.x, breeze.z) / 20));
         const s = r.spots[Math.random() < 0.65 ? 0 : 1];
-        fx.burn(s.x, s.y, s.z, heat);
+        fx.burn(s.x, s.y, s.z, heat, r);
       }
       if ((r.bang -= dt) <= 0 && r.age < 18) {
         r.bang = 3 + Math.random() * 6;
@@ -1261,7 +1290,8 @@
       if (v.dust <= 0) {
         v.dust = (0.09 + Math.random() * 0.08) * (dist > 80 ? 1.8 : 1) * (cmd ? 1.6 : 1);
         const k = (isMe ? 0.6 : 1) * (ground === 'sand' ? 1 : 0.35) * (0.4 + speed01 * 0.6);
-        fx.wake(x, y, z, dx, dz, v.info.len, half, mps, k);
+        const under = cmd ? null : looseAt(x, z);
+        fx.wake(x, y, z, dx, dz, v.info.len, half, mps, k, under === 'paved' ? null : under);
       }
     }
     const m = v.mark;
@@ -1315,14 +1345,19 @@
       if (pace < 0.7) continue;
       const go = Math.sign(went), k = Math.min(1, pace / Math.max(3, topSpeed));
       const at = onHull(x, z, d, side * tread + (Math.random() - 0.5) * treadW, end + go * Math.random() * 0.3);
-      const under = underfoot(at.x, at.z);
+      // Whatever flies off was picked up where the track still bears on the ground.
+      const bears = onHull(x, z, d, side * tread, go > 0 ? grip[1] : grip[0]);
+      const under = looseAt(bears.x, bears.z);
       if (under === 'paved') continue;
+      const sandy = under === 'sand' || under === 'spice';
       const bx = -d.x * go, bz = -d.z * go;
       // right = (-d.z, d.x)
       const ox = -d.z * side, oz = d.x * side;
-      const loose = under === 'sand' ? 1 : under === 'bedrock' ? 0.2 : 0.45;
-      fx.tread(at.x, terrain.heightAt(at.x, at.z), at.z, bx, bz, ox, oz, pace, k * loose, treadW);
-      if (k > 0.2 && Math.random() < (gap / Math.max(pace, 2)) * (isMe ? 1.3 : 0.8) * (under === 'sand' ? 1 : 0.8)) {
+      const loose = sandy ? 1 : under === 'bedrock' ? 0.2 : 0.45;
+      fx.tread(at.x, terrain.heightAt(at.x, at.z), at.z, bx, bz, ox, oz, pace, k * loose, treadW, under);
+      // Stones fly only where both the track and the ground they land on are gravel.
+      if (under === 'pebbles' && underfoot(at.x, at.z) !== 'pebbles') continue;
+      if (k > 0.2 && Math.random() < (gap / Math.max(pace, 2)) * (isMe ? 1.3 : 0.8) * (sandy ? 1 : 0.8)) {
         kickUp(at, under, bx, bz, ox, oz, pace, k, { x: (d.x * travel) / dt, z: (d.z * travel) / dt }, isMe);
       }
     }
@@ -1399,7 +1434,7 @@
       const step = mps * dt * (drive ? 1 : game.speedMult || 1);
       v.walk += step;
       let bob = 0;
-      if (!v.info.infantry && !cmd && speed01 > 0.05) bob = Math.sin(v.walk * 1.7) * 0.03 * speed01;
+      if (!v.info.infantry && !cmd && !isMe && speed01 > 0.05) bob = Math.sin(v.walk * 1.7) * 0.03 * speed01;
       v.obj.position.set(x, y + bob, z);
       v.obj.rotation.y = F().yaw(v.hull);
       if (!v.info.infantry && (dist < 160 || (cmd && cmd.air && dist < 1e5)) && !(cmd && v.still && speed01 < 0.01)) {
@@ -1411,6 +1446,7 @@
         v.obj.rotation.x = v.tilt;
         // A thrown track lets that side sag.
         v.obj.rotation.z = v.roll + (D.Combat.isImmobile(u) ? (u.id % 2 ? 0.06 : -0.06) : 0);
+        if (isMe) rideHull(u, v, x, y, z, dt, pv);
         if (cmd) v.still = !D.Combat.isImmobile(u) && Math.abs(t.pitch - v.tilt) + Math.abs(t.roll - v.roll) < 0.004;
       } else if (cmd && speed01 >= 0.05) v.still = false;
       if (v.parts.mounts) {
@@ -1437,7 +1473,8 @@
         if (dist < 40 || v.animAcc > 0.08) {
           const mps = (moved / D.config.DT_SEC) * F().TILE * (game.speedMult || 1);
           const aiming = !!(u.order && (u.order.type === 'attack' || u.order.type === 'attack-ground')) || v.kick > 0;
-          for (const s of v.parts.soldiers) D.FPSoldiers.update(s, v.animAcc, mps, aiming);
+          if (D.FPIdle) D.FPIdle.update(v.parts.soldiers, v.animAcc, mps, aiming, u, game, v.obj, terrain, dist);
+          else for (const s of v.parts.soldiers) D.FPSoldiers.update(s, v.animAcc, mps, aiming);
           v.kick = Math.max(0, v.kick - v.animAcc);
           v.animAcc = 0;
         }
@@ -1496,6 +1533,7 @@
       }
     }
     updateRemains(dt);
+    if (D.FPWrecks) D.FPWrecks.sync(game, !cmd && st.active && !st.flight ? me : null, remains);
   }
 
   /** What a shot aimed at this spot in the simulation strikes. */
@@ -1769,24 +1807,23 @@
         pos.y = Math.max(pos.y, terrain.heightAt(pos.x, pos.z) + 1);
       }
     }
-    const sp = Math.abs(u.pilot.speed) / (D.config.units[u.type].speed || 1);
-    const vib = 0.012 + sp * 0.03;
+    const ride = rideOf(u, v);
     st.recoil = Math.max(0, st.recoil - dt * 3);
     st.shake = Math.max(0, st.shake - dt * 1.8);
     const sh = st.shake * 0.12;
-    pos.y += Math.sin(st.time * 31) * vib + (Math.random() - 0.5) * sh;
+    pos.y += ride.cam.y + (Math.random() - 0.5) * sh;
     pos.x += (Math.random() - 0.5) * sh;
     camera.position.copy(pos);
     camera.rotation.y = F().yaw(look);
-    camera.rotation.x = pitch + st.recoil * 0.025 + v.tilt * 0.25 * Math.cos(F().angleDiff(v.hull, st.look));
-    camera.rotation.z = v.roll * 0.2;
+    camera.rotation.x = pitch + st.recoil * 0.025 + v.tilt * 0.25 * Math.cos(F().angleDiff(v.hull, st.look)) + ride.cam.pitch;
+    camera.rotation.z = v.roll * 0.2 + ride.cam.roll;
     camera.updateMatrixWorld();
     if (inside) {
       // Daylight through the port lends the steel a little of its color.
       const c = mood.sun, grey = (c[0] + c[1] + c[2]) / 3, wx = D.Weather.forGame(game), dim = 1 - wx.storm * 0.25 - wx.rain * 0.3 + wx.flash * 0.4 - st.hurt * 0.3;
       cabin.update(camera, {
-        hull: v.hull, look, pitch: camera.rotation.x - st.recoil * 0.025, roll: v.roll * 0.8,
-        speed: Math.min(1, sp * 1.5), time: st.time, kick: st.recoil + st.shake * 0.4,
+        hull: v.hull, look, pitch: camera.rotation.x - st.recoil * 0.025 - ride.cam.pitch, roll: v.roll * 0.8 + ride.cam.roll,
+        nod: ride.cab.pitch, lean: ride.cab.roll, kick: st.recoil + st.shake * 0.4,
         light: c.map((k) => (0.7 + 0.3 * (k / grey)) * dim), exposure: renderer.toneMappingExposure,
       }, dt);
     }
@@ -2301,6 +2338,7 @@
       const v = unitView(u);
       v.hull = u.facing;
       v.aim = u.facing;
+      v.ride = null;
       v.obj.position.copy(worldPoint(u.x, u.y, 0));
       v.obj.rotation.set(0, F().yaw(u.facing), 0);
       camera.position.copy(v.obj.position);
@@ -2412,6 +2450,11 @@
       }
     },
 
+    /** A game speed picked while in the view outlasts it. */
+    keepSpeed(v) {
+      if (st.active) st.prevSpeed = v;
+    },
+
     /** Returns true when the key was handled here. */
     onKeyDown(e) {
       if (!st.active) {
@@ -2508,7 +2551,7 @@
         D.Pilot.setInput(u, fwd, turn, st.look);
       }
       prev.clear();
-      for (const o of game.units) prev.set(o.id, { x: o.x, y: o.y, f: o.facing });
+      for (const o of game.units) prev.set(o.id, { x: o.x, y: o.y, f: o.facing, s: o.pilot ? o.pilot.speed : null });
       prevShells.clear();
       for (const s of game.projectiles || []) prevShells.set(s.id, { x: s.x, y: s.y });
     },

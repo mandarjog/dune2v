@@ -209,7 +209,14 @@
       s.bit(V.N.strap, w + 0.14, 0.03, 0.08, 0, 0.08, -0.04);
     });
   }
+  /** Remember an opening in the hull, where fire gets out of a wreck. */
+  function vent(V, k, face, x, y, z, w, h) {
+    if (k !== V.k) return;
+    const a = typeof face === 'number' ? face : FACE[face];
+    V.vents.push({ at: [x, y, z], n: [-Math.sin(a), -Math.cos(a)], w, h });
+  }
   function hatch(V, k, face, x, y, z, w, h) {
+    vent(V, k, face, x, y, z, w, h);
     fit(V, k, face, x, y, z, (s) => {
       s.box(V.N.plain, w, h, 0.05, 0, 0, -0.015, 0, 0, 0, 0.012);
       if (k.low) return;
@@ -222,6 +229,7 @@
     });
   }
   function louvre(V, k, face, x, y, z, w, h) {
+    vent(V, k, face, x, y, z, w, h);
     fit(V, k, face, x, y, z, (s) => {
       s.box(V.N.hole, w, h, 0.03, 0, 0, -0.005, 0, 0, 0, 0);
       if (k.low) return;
@@ -307,6 +315,7 @@
   /** Riveted cupola. */
   function cupola(V, k, x, y, z, w, h, d) {
     const N = V.N;
+    if (k === V.k) V.vents.push({ at: [x, y + h, z], n: [0, 0], w, h, top: true });
     k.top(N.plain, round8(x, z, w / 2, d / 2, 0.12), h, y, 0.02);
     k.box(N.trim, w + 0.06, 0.05, d + 0.02, x, y + h + 0.02, z, 0, 0, 0, 0.015);
     slit(V, k, 'f', x, y + h * 0.6, z - d / 2, w * 0.5);
@@ -336,6 +345,7 @@
     this.k = D.FPArmor.kit(N.ground, 0, low);
     this.root = new THREE.Group();
     this.mounts = [];
+    this.vents = [];
   }
   const sub = (V, lift) => D.FPArmor.kit(V.N.ground, lift, V.low);
 
@@ -987,7 +997,7 @@
     const hull = V.k.build('hull');
     root.add(hull);
     if (V.mounts[0]) V.mounts[0].name = 'turret';
-    return { root, info, treads: V.treads, run: V.run, staff: V.staff || null, exhaust: V.exhaust || [0, info.height * 0.7, info.len / 2] };
+    return { root, info, vents: V.vents, treads: V.treads, run: V.run, staff: V.staff || null, exhaust: V.exhaust || [0, info.height * 0.7, info.len / 2] };
   }
 
   function contactShadow(w, l) {
@@ -1189,12 +1199,23 @@
   }
 
   let charred = null;
+  const hulks = [];
   /** Turn a model into a burnt-out hulk. */
   function wreck(obj) {
     release(obj);
-    charred = charred || D.FPArmor.material({ burnt: true });
+    let mat;
+    if (D.FPWreckFire) {
+      // Each hulk has its own material; those of hulks gone from the scene are reused.
+      let h = hulks.find((q) => !q.obj.parent);
+      if (h) h.obj.charred = null;
+      else hulks.push((h = { mat: D.FPArmor.material({ char: true }) }));
+      h.obj = obj;
+      mat = obj.charred = h.mat;
+      mat.userData.char.vents.forEach((u) => u.set(0, -1e4, 0, 0));
+      mat.userData.char.seed.set(Math.random(), Math.random(), Math.random(), 0);
+    } else mat = charred = charred || D.FPArmor.material({ burnt: true });
     obj.traverse((o) => {
-      if (o.isMesh && o.name !== 'contact') o.material = charred;
+      if (o.isMesh && o.name !== 'contact') o.material = mat;
     });
     for (const m of D.FPWW1.mounts(obj)) {
       m.gun.rotation.x = -0.12 - Math.random() * 0.1;
@@ -1339,7 +1360,7 @@
       zones.set(id + type, hitZones(id, type, hi.treads));
       const low = Math.min(...hi.treads[0].pts.map((q) => q[1]));
       const grip = hi.treads[0].pts.filter((q) => q[1] < low + 0.2).map((q) => q[0]);
-      root.userData = Object.assign({ key, peek: built.get(key).peek || null, grip: [Math.min(...grip), Math.max(...grip)], tread: hi.treads[0].x, treadW: hi.treads[0].w, model: BUILD[id][type][0], nation: id, exhaust: hi.exhaust, staff: hi.staff, flag: flag.toArray(), half: (box.max.x - box.min.x) / 2 }, hi.info);
+      root.userData = Object.assign({ key, peek: built.get(key).peek || null, grip: [Math.min(...grip), Math.max(...grip)], tread: hi.treads[0].x, treadW: hi.treads[0].w, model: BUILD[id][type][0], nation: id, vents: hi.vents, exhaust: hi.exhaust, staff: hi.staff, flag: flag.toArray(), half: (box.max.x - box.min.x) / 2 }, hi.info);
       return root;
     },
 
@@ -1348,7 +1369,7 @@
       const id = nationOf(owner);
       const lo = assemble(id, type, true, false);
       const box = new THREE.Box3().setFromObject(lo.root);
-      lo.root.userData = Object.assign({ tread: lo.treads[0].x, treadW: lo.treads[0].w, model: BUILD[id][type][0], nation: id, exhaust: lo.exhaust, staff: lo.staff, half: (box.max.x - box.min.x) / 2, scheme: LIVERY[id].scheme }, lo.info);
+      lo.root.userData = Object.assign({ tread: lo.treads[0].x, treadW: lo.treads[0].w, model: BUILD[id][type][0], nation: id, vents: lo.vents, exhaust: lo.exhaust, staff: lo.staff, half: (box.max.x - box.min.x) / 2, scheme: LIVERY[id].scheme }, lo.info);
       return lo.root;
     },
 

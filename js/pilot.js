@@ -219,14 +219,16 @@
         const nx = u.x + Math.cos(u.facing) * p.speed * dt;
         const ny = u.y + Math.sin(u.facing) * p.speed * dt;
         const map = game.map;
-        if (canStand(map, u, nx, ny)) {
+        if (game.wrecks && canStand(map, u, nx, ny) && game.wrecks.stop(u, nx, ny)) {
+          // Held against a wreck.
+        } else if (canStand(map, u, nx, ny)) {
           u.x = nx;
           u.y = ny;
-        } else if (canStand(map, u, nx, u.y) && Math.abs(nx - u.x) > 1e-5) {
+        } else if (canStand(map, u, nx, u.y) && Math.abs(nx - u.x) > 1e-5 && !(game.wrecks && !game.wrecks.free(u, nx, u.y))) {
           u.x = nx;
           p.speed *= 0.9;
           p.blocked = true;
-        } else if (canStand(map, u, u.x, ny) && Math.abs(ny - u.y) > 1e-5) {
+        } else if (canStand(map, u, u.x, ny) && Math.abs(ny - u.y) > 1e-5 && !(game.wrecks && !game.wrecks.free(u, u.x, ny))) {
           u.y = ny;
           p.speed *= 0.9;
           p.blocked = true;
@@ -251,8 +253,8 @@
     /** Where an escort tries to be, in map tiles. */
     slotOf(game, o, leader) {
       const slot = escortSlot(leader, Math.max(0, leader.pilot.escort.indexOf(o.id)));
-      if (walkable(game.map, slot.x, slot.y)) return slot;
-      return { x: leader.x - Math.cos(leader.facing) * 1.2, y: leader.y - Math.sin(leader.facing) * 1.2 };
+      const at = walkable(game.map, slot.x, slot.y) ? slot : { x: leader.x - Math.cos(leader.facing) * 1.2, y: leader.y - Math.sin(leader.facing) * 1.2 };
+      return game.wrecks ? game.wrecks.outside(o, at.x, at.y) : at;
     },
 
     /** Drive an escort toward its formation slot behind the pilot. */
@@ -278,6 +280,10 @@
             break;
           }
         }
+      }
+      if (clear && game.wrecks && game.wrecks.escort(o, slot)) {
+        D.Orders.followPath(game, o, dt);
+        return;
       }
       if (!clear) {
         if (!o.path.length || game.tick % 20 === o.id % 20) {
@@ -349,16 +355,17 @@
             const ay = a.y - ny * pen * ka;
             const bx = b.x + nx * pen * kb;
             const by = b.y + ny * pen * kb;
-            const okA = a.pilot ? canStand(map, a, ax, ay) : walkable(map, ax, ay);
-            const okB = b.pilot ? canStand(map, b, bx, by) : walkable(map, bx, by);
+            const W = game.wrecks;
+            const okA = (a.pilot ? canStand(map, a, ax, ay) : walkable(map, ax, ay)) && (!W || W.free(a, ax, ay));
+            const okB = (b.pilot ? canStand(map, b, bx, by) : walkable(map, bx, by)) && (!W || W.free(b, bx, by));
             if (okA && okB) {
               a.x = ax; a.y = ay; b.x = bx; b.y = by;
             } else if (okA) {
               const x = a.x - nx * pen, y = a.y - ny * pen;
-              if (a.pilot ? canStand(map, a, x, y) : walkable(map, x, y)) { a.x = x; a.y = y; }
+              if ((a.pilot ? canStand(map, a, x, y) : walkable(map, x, y)) && (!W || W.free(a, x, y))) { a.x = x; a.y = y; }
             } else if (okB) {
               const x = b.x + nx * pen, y = b.y + ny * pen;
-              if (b.pilot ? canStand(map, b, x, y) : walkable(map, x, y)) { b.x = x; b.y = y; }
+              if ((b.pilot ? canStand(map, b, x, y) : walkable(map, x, y)) && (!W || W.free(b, x, y))) { b.x = x; b.y = y; }
             }
             if (iter === 0 && (a.pilot || b.pilot)) {
               const pl = a.pilot ? a : b;

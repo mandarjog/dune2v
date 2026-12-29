@@ -291,6 +291,7 @@
       if (u.pilot || (D.Combat && D.Combat.isImmobile(u))) continue;
       const nx = u.x + pushX[i];
       const ny = u.y + pushY[i];
+      if (game.wrecks && !game.wrecks.free(u, nx, ny)) continue;
       if (D.Map.isWalkable(game.map, Math.floor(nx), Math.floor(ny))) {
         u.x = nx;
         u.y = ny;
@@ -467,6 +468,7 @@
     const dy = ty - u.y;
     const dist = Math.hypot(dx, dy);
     if (dist < 0.08) return false;
+    if (game.wrecks && game.wrecks.crawl(u, tx, ty)) return false;
 
     const ux = dx / dist;
     const uy = dy / dist;
@@ -1350,7 +1352,7 @@
           const slotAbandoned = !!(u._groupGoalTried || u._altGoalTried);
           if (
             order.type !== 'attack-ground' &&
-            (d < arrive || (slotAbandoned && groupD < arrive + 0.4))
+            (d < arrive || (slotAbandoned && groupD < arrive + 0.4) || (game.wrecks && game.wrecks.arrived(u, order.x, order.y)))
           ) {
             u.path = [];
             clearStuck(u);
@@ -1619,6 +1621,7 @@
 
     followPath(game, u, dt) {
       if (!u.path.length) return;
+      if (game.wrecks) game.wrecks.route(u);
       let remaining = D.Orders.speedOf(game, u) * dt;
       while (remaining > 0 && u.path.length) {
         const wp = u.path[0];

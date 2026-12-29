@@ -363,6 +363,120 @@
     }
   }
 
+  // ---------- burnt-out hulls seen from the ground ----------
+  const CHAR_PARS = `
+          varying vec4 vS; varying float vOcc; varying vec3 vP; varying vec3 vN; varying vec4 vE; varying vec3 vWP; varying vec3 vWN;
+          uniform sampler2D tOcc; uniform sampler2D tDet; uniform vec4 charVents[4]; uniform vec4 charSeed; uniform float charTime;
+          ${NOISE}
+          float kR = 0.9; float kM = 0.0; float kN = 1.0; float kO = 1.0; vec2 kB = vec2(0.0); float kGl = 0.5; vec3 kGlow = vec3(0.0);`;
+  const CHAR_BODY = `
+          float kind = floor(vS.x + 0.5);
+          vec3 col = diffuseColor.rgb;
+          vec2 uv = vMapUv;
+          vec3 N0 = normalize(vN), WN = normalize(vWN);
+          float height = vS.z;
+          vec3 det = texture2D(tDet, uv * 1.7).rgb - 0.5;
+          vec3 det2 = texture2D(tDet, uv.yx * 0.43 + 0.31 + charSeed.xy).rgb - 0.5;
+          float fine = texture2D(tDet, uv * 4.3 + 0.17).r - 0.5;
+          float side = 1.0 - abs(N0.y);
+          float up = smoothstep(0.3, 1.0, N0.y);
+          float edge = vE.x < -0.5 ? 9.0 : min(min(vE.x, vE.y), min(vE.z, vE.w));
+          vec3 q = vec3(vP.x, height, vP.z) + charSeed.xyz * 40.0;
+          float b1 = kn(q * 0.8) * 0.6 + kn(q * 2.3 + 5.0) * 0.28 + kn(q * 7.0) * 0.12;
+          float b2 = kn(q * 1.5 + 21.0) * 0.6 + kn(q * 5.0 + 2.0) * 0.4;
+          // Soot is drawn upward in streaks.
+          float streak = kn(vec3(q.x * 2.2, height * 0.45, q.z * 2.2) + 9.0) * 0.65 + kn(vec3(q.x * 7.0, height * 1.6, q.z * 7.0)) * 0.35;
+          float grain = max(0.2, 1.0 + det.r * 1.8 + det2.r * 0.9 + fine * 0.8);
+
+          // How fiercely each part burned, and the light the fire throws on it now.
+          float zone = 0.0, lit = 0.0, hot = 0.0;
+          for (int i = 0; i < 4; i++) {
+            vec4 F = charVents[i];
+            vec3 dv = F.xyz - vWP;
+            float d2 = dot(dv, dv);
+            if (d2 > 60.0) continue;
+            float reach = i == 0 ? 1.0 : 0.6;
+            // The burn fans upward from each opening.
+            vec3 fz = dv; fz.y = fz.y < 0.0 ? fz.y * 0.35 : fz.y * 0.9;
+            zone = max(zone, reach * exp(-dot(fz, fz) / 3.2));
+            float face = clamp(dot(WN, dv * inversesqrt(d2 + 0.01)) * 0.6 + 0.45, 0.0, 1.0);
+            lit += F.w * face / (0.7 + d2 * 0.6);
+            hot = max(hot, F.w * exp(-d2 / 1.1));
+          }
+          float burn = 0.46 + zone * 0.45 + smoothstep(0.3, 2.4, height) * 0.2 + up * 0.1 + (b1 - 0.5) * 0.8 + (streak - 0.5) * 0.45 * side + det2.r * 0.4;
+          float soot = smoothstep(0.5, 0.95, burn + (streak - 0.5) * 0.35 + fine * 0.2) * 0.9;
+          vec3 sootC = vec3(0.02, 0.019, 0.018) * max(0.4, 1.0 + det.r * 1.5 + det2.r);
+          // Heat-scaled steel: grey oxide mottled with fresh red-brown rust.
+          float rustK = smoothstep(0.35, 0.7, b2 + det.r * 0.5 + det2.r * 0.4);
+          vec3 oxide = mix(vec3(0.06, 0.056, 0.053), mix(vec3(0.085, 0.05, 0.035), vec3(0.12, 0.07, 0.045), smoothstep(0.5, 0.75, b2 + fine)), rustK) * grain;
+          float seam = 0.0, pv = det.r * 0.6;
+          if (kind < 1.5 || kind == 7.0) {
+            bool plate = kind < 0.5;
+            vec3 tx = texture2D(map, uv).rgb;
+            vec3 oc = plate ? texture2D(tOcc, uv).rgb : vec3(1.0, 0.7, 0.0);
+            if (plate) pv = tx.r - 0.5;
+            seam = 1.0 - oc.r;
+            kO = oc.r; kN = plate ? 1.5 : 0.0;
+            // Paint that survived is dulled and smoke-stained, browned and blistered at the burn's edge.
+            float lum = dot(col, vec3(0.3, 0.6, 0.1));
+            vec3 left = mix(vec3(lum), col, 0.5) * vec3(0.55, 0.51, 0.47) * (1.0 + pv + det2.r * 0.5);
+            float singe = smoothstep(0.25, 0.45, burn);
+            left = mix(left, vec3(0.06, 0.04, 0.028) * grain, singe * 0.75);
+            float flake = smoothstep(0.4, 0.52, burn + (plate ? (tx.b - 0.3) * 0.12 : 0.0) + fine * 0.2 + det.r * 0.15);
+            col = mix(left, oxide * (1.0 + pv * 0.8), flake);
+            // Pale ash where the paint burned away completely.
+            float ash = smoothstep(0.55, 0.75, b1 * 0.6 + b2 * 0.5 + det.r * 0.3) * flake * (1.0 - soot);
+            col = mix(col, vec3(0.14, 0.133, 0.125) * grain, ash * 0.4);
+            col = mix(col, sootC, soot);
+            float rimK = (1.0 - smoothstep(0.0, 0.05, edge + fine * 0.1)) * smoothstep(-0.05, 0.1, det2.r);
+            col = mix(col, vec3(0.12, 0.1, 0.09), rimK * 0.35 * (1.0 - soot * 0.6));
+            col *= mix(0.35, 1.0, oc.r);
+            kR = mix(0.72, 0.93, flake) + det.r * 0.2;
+            kM = 0.12 * flake * (1.0 - rustK) * (1.0 - soot);
+            kB = vec2(det.r, fine) * (0.25 + 0.5 * flake) + vec2(b2 - 0.5, b1 - 0.5) * 0.5;
+            kGl = mix(0.7, 0.35, max(flake, soot));
+          } else if (kind < 3.5) {
+            // Running gear and fittings: dark iron gone to rust, with a dull sheen left on the links.
+            float tint = clamp(col.r / 0.08, 0.4, 1.8);
+            vec3 iron = mix(vec3(0.045, 0.043, 0.042), vec3(0.1, 0.06, 0.04), rustK * 0.7) * grain * (0.6 + tint * 0.4);
+            col = mix(iron, sootC * 1.3, soot * 0.75);
+            float sheen = smoothstep(0.4, 1.0, vS.y) * (1.0 - soot);
+            kM = mix(0.35, 0.1, rustK) * (1.0 - soot);
+            kR = mix(0.62, 0.9, rustK) - sheen * 0.15 + det.r * 0.3;
+            kN = 0.0; kB = det.rr * 0.35; kGl = 0.6;
+          } else if (kind < 5.5) {
+            // Charred wood and cloth, still glowing in the cracks while the fire lasts.
+            col = vec3(0.02, 0.019, 0.018) * grain;
+            col = mix(col, vec3(0.13, 0.125, 0.12), up * smoothstep(0.0, 0.2, det2.r) * 0.6);
+            kR = 1.0; kN = 0.0; kGl = 0.2;
+            float crack = smoothstep(0.08, 0.22, (kind < 4.5 ? det.g : det.b) + det2.r * 0.6);
+            float breathe = 0.6 + 0.4 * sin(charTime * 2.3 + b1 * 20.0);
+            kGlow += vec3(2.2, 0.45, 0.05) * crack * breathe * clamp(lit * 2.5 + charVents[0].w * 0.25, 0.0, 1.0);
+          } else if (kind < 6.5) {
+            // Openings show the fire inside.
+            col = vec3(0.01); kR = 1.0; kN = 0.0; kO = 0.2; kGl = 0.0;
+            float inside = clamp(hot * 1.6, 0.0, 1.0) * (0.75 + 0.25 * sin(charTime * 7.0 + vP.z * 3.0 + vP.x * 2.0));
+            kGlow += vec3(1.4, 0.36, 0.05) * inside * smoothstep(0.35, 0.65, b2);
+          } else {
+            col = vec3(0.05, 0.042, 0.035) * grain; kR = 0.8; kN = 0.0;
+          }
+          // Ash settled on the decks and a little earth thrown back over the lower hull.
+          if (kind < 3.5 || kind > 6.5) {
+            float dustA = up * smoothstep(0.45, 0.7, b2 + det2.r * 0.6 + fine * 0.4) * 0.4;
+            col = mix(col, vec3(0.15, 0.14, 0.13) * grain, dustA);
+            float earth = (1.0 - smoothstep(0.2, 0.9, height + det.r * 0.6 + (b1 - 0.5))) * 0.4;
+            col = mix(col, vec3(0.16, 0.11, 0.07) * grain, earth);
+          }
+          float ao = clamp(vOcc, 0.0, 1.0);
+          kO *= ao;
+          col = max(col, 0.0) * mix(0.5, 1.0, ao);
+          diffuseColor.rgb = col;
+          // Firelight on the plate, and dull red heat in spots beside the openings.
+          float flick = 0.85 + 0.15 * sin(charTime * 8.0 + vWP.x * 1.3) * sin(charTime * 5.3 + vWP.z);
+          kGlow += (col * 2.5 + 0.02) * vec3(1.0, 0.42, 0.12) * min(lit, 2.0) * 1.9 * flick * mix(0.6, 1.0, ao);
+          float embers = smoothstep(0.62, 0.8, b2 + det.r * 0.6 + fine * 0.4 + seam * 0.1);
+          kGlow += vec3(0.9, 0.16, 0.015) * hot * embers * (0.7 + 0.3 * sin(charTime * 1.7 + b1 * 12.0));`;
+
   /** Give one tank its own weathering, fixed by `id`. */
   function vary(obj, id) {
     const r = (k) => Math.abs(Math.sin(id * 12.9898 + k * 78.233) * 43758.5453) % 1;
@@ -408,6 +522,32 @@
     if (scheme.run) {
       U.runPath = { value: loops };
       U.runBy = m.userData.runBy = { value: new THREE.Vector4(0, 0, scheme.run.total, scheme.run.row) };
+    }
+    if (scheme.char) {
+      // One per wreck: each burns through its own openings.
+      U.charVents = { value: [0, 1, 2, 3].map(() => new THREE.Vector4(0, -1e4, 0, 0)) };
+      U.charSeed = { value: new THREE.Vector4(Math.random(), Math.random(), Math.random(), 0) };
+      U.charTime = { value: 0 };
+      m.userData.char = { vents: U.charVents.value, time: U.charTime, seed: U.charSeed.value };
+      m.onBeforeCompile = (sh) => {
+        Object.assign(sh.uniforms, U);
+        sh.vertexShader = sh.vertexShader
+          .replace('#include <common>', '#include <common>\nattribute vec4 surf; attribute float occ; attribute vec4 rim; varying vec4 vS; varying float vOcc; varying vec3 vP; varying vec3 vN; varying vec4 vE; varying vec3 vWP; varying vec3 vWN;')
+          .replace('#include <begin_vertex>', `#include <begin_vertex>
+           vS = surf; vOcc = occ; vP = position; vN = objectNormal; vE = rim;
+           vWP = (modelMatrix * vec4(transformed, 1.0)).xyz; vWN = mat3(modelMatrix) * objectNormal;`);
+        sh.fragmentShader = sh.fragmentShader
+          .replace('#include <common>', '#include <common>' + CHAR_PARS)
+          .replace('#include <map_fragment>', '')
+          .replace('#include <color_fragment>', '#include <color_fragment>' + CHAR_BODY)
+          .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(kR, 0.2, 1.0);')
+          .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = kM;')
+          .replace('#include <normal_fragment_maps>', GROUND_NORMAL)
+          .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += kGlow;')
+          .replace('#include <aomap_fragment>', 'reflectedLight.indirectDiffuse *= kO; reflectedLight.indirectSpecular *= kO * kGl; reflectedLight.directSpecular *= kGl;');
+      };
+      m.customProgramCacheKey = () => 'ww1-armor-char';
+      return m;
     }
     const ground = !!scheme.ground;
     if (ground) U.vary = m.userData.vary = { value: new THREE.Vector4(0, 0, 0.5, 0.5) };

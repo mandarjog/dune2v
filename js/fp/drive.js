@@ -47,6 +47,64 @@
     s.stuck = 0;
     s.turning = s.passed = s.straight = s.clearing = false;
     s.trail = [];
+    s.wrecks = null;
+  }
+
+  /** The wrecks a hull still has to respect; one it overlaps when first seen is let be until left. */
+  function wrecksFor(s, list) {
+    const W = s.wrecks || (s.wrecks = { seen: new Map(), side: 0, on: null, held: 0, idle: 0 });
+    for (const id of W.seen.keys()) if (!list.some((w) => w.id === id)) W.seen.delete(id);
+    const out = [];
+    for (const w of list) {
+      const d = Math.hypot(w.x - s.x, w.z - s.z);
+      let skip = W.seen.get(w.id);
+      if (skip === undefined) W.seen.set(w.id, (skip = d < w.r * 0.9 ? 1 : 0));
+      if (skip && d > w.r + 0.5) W.seen.set(w.id, (skip = 0));
+      if (!skip) out.push(w);
+    }
+    return out;
+  }
+
+  /** The first wreck across the line from the hull to (x, z). */
+  function wreckAcross(list, s, x, z, pad) {
+    const dx = x - s.x;
+    const dz = z - s.z;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.5) return null;
+    let best = null;
+    let at = Infinity;
+    for (const w of list) {
+      const ox = w.x - s.x;
+      const oz = w.z - s.z;
+      const along = (ox * dx + oz * dz) / len;
+      if (along <= 0 || along - w.r > 22 || along >= at) continue;
+      const t = Math.min(along, len);
+      if (Math.hypot(ox - (dx / len) * t, oz - (dz / len) * t) < w.r + pad) (best = w), (at = along);
+    }
+    return best;
+  }
+
+  /** Heading that carries the hull past wreck `w` on its way to (x, z). */
+  function roundWreck(s, w, x, z, tx, tz, free) {
+    const F = D.FPFrame;
+    const W = s.wrecks;
+    const d = Math.hypot(w.x - s.x, w.z - s.z);
+    const to = F.facingFromDir(w.x - s.x, w.z - s.z);
+    const r = w.r + 2;
+    const half = d > r ? Math.asin(r / d) : Math.PI / 2 + Math.min(0.5, (r - d) * 0.25);
+    const open = (side) => {
+      const v = F.dir(to + side * half);
+      return clearLine(free, s.x, s.z, s.x + v.x * 8, s.z + v.z * 8);
+    };
+    if (W.on !== w.id) {
+      // Go round the way the simulated unit went.
+      let lean = Math.hypot(tx - s.x, tz - s.z) > 2 ? F.angleDiff(to, F.facingFromDir(tx - s.x, tz - s.z)) : 0;
+      if (Math.abs(lean) < 0.05) lean = F.angleDiff(to, F.facingFromDir(x - s.x, z - s.z));
+      W.side = lean >= 0 ? 1 : -1;
+      if (!open(W.side) && open(-W.side)) W.side = -W.side;
+      W.on = w.id;
+    }
+    return to + W.side * half;
   }
 
   function clearLine(free, ax, az, bx, bz) {
@@ -163,6 +221,8 @@
       }
     }
 
+    const wrecks = o.wrecks && o.wrecks.length ? wrecksFor(s, o.wrecks) : null;
+    if (!wrecks && s.wrecks) s.wrecks = null;
     const dist = Math.hypot(gx - s.x, gz - s.z);
 
     const depart = () => {
@@ -304,8 +364,35 @@
           s.straight = s.clearing = false;
         }
       }
+      // Steer round a wreck in the way.
+      let rounding = false;
+      if (wrecks && !done) {
+        const W = s.wrecks;
+        const px = s.x + ex;
+        const pz = s.z + ez;
+        const w = wreckAcross(wrecks, s, px, pz, W.on ? 1.2 : 0.6);
+        if (w) {
+          W.idle = 0;
+          const inside = Math.hypot(px - w.x, pz - w.z) < w.r + 0.6;
+          if (inside && (s.mode === 1 || !travelling)) {
+            if (Math.hypot(w.x - s.x, w.z - s.z) < w.r + 4) done = true;
+          } else if (!inside || Math.hypot(tx - w.x, tz - w.z) > w.r) {
+            const qx = inside ? tx : px;
+            const qz = inside ? tz : pz;
+            const bend = F.angleDiff(th, roundWreck(s, w, qx, qz, tx, tz, o.free));
+            want = s.heading + bend;
+            rounding = true;
+            const pace = s.mode === 1 || !travelling ? Math.max(3, top * 0.8) : Math.max(speed, Math.min(limit, top * 0.9 + Math.max(0, gap - 3)));
+            speed = pace * clamp((1.4 - Math.abs(bend)) / 0.9, 0, 1);
+            if (Math.hypot(w.x - s.x, w.z - s.z) < w.r + 3 && Math.abs(bend) > 0.6) speed *= 0.3;
+          }
+        } else if ((W.idle += dt) > 1) W.on = null;
+      }
       if (done) {
         park(s);
+      } else if (rounding) {
+        throttle = s.gear * speed;
+        turn = H.turn * 1.2;
       } else {
         // Pivot first on sharp turns, then drive.
         const bend = Math.abs(F.angleDiff(s.heading, want));
@@ -349,7 +436,18 @@
     const d = F.dir(s.heading);
     const nx = s.x + d.x * s.speed * dt;
     const nz = s.z + d.z * s.speed * dt;
-    if (o.free && s.speed !== 0 && !o.free(nx, nz) && o.free(s.x, s.z)) {
+    const wall = wrecks && s.speed !== 0 && wrecks.find((w) => {
+      const now = Math.hypot(w.x - s.x, w.z - s.z);
+      const next = Math.hypot(w.x - nx, w.z - nz);
+      return next < w.r * 0.85 && next < now;
+    });
+    if (wall) {
+      s.speed = 0;
+      s.wrecks.held += dt;
+      if (s.mode === 1 && raw < L * 1.2) park(s);
+      // Held up too long: drive on through rather than be left behind.
+      else if (s.wrecks.held > 1.5) (s.wrecks.seen.set(wall.id, 1)), (s.wrecks.held = 0);
+    } else if (o.free && s.speed !== 0 && !o.free(nx, nz) && o.free(s.x, s.z)) {
       s.stuck += dt;
       if (s.mode === 1 && raw < L * 1.2) {
         s.speed = 0;
@@ -364,6 +462,7 @@
     } else {
       s.x = nx;
       s.z = nz;
+      if (wrecks && Math.abs(s.speed) > 1) s.wrecks.held = Math.max(0, s.wrecks.held - dt);
       if (!s.mode) s.stuck = 0;
       else if (s.speed !== 0) s.stuck = Math.max(0, s.stuck - dt * 0.5);
     }
@@ -444,7 +543,8 @@
      * o: { type, top (m/s), travel (sim is driving somewhere),
      *      ahead ({x, z} point along the route, or null), left (route length beyond (tx, tz)),
      *      face (heading to settle on, or null),
-     *      avoid ({x, z, r} to stay clear of, or null), 
+     *      avoid ({x, z, r} to stay clear of, or null),
+     *      wrecks ([{id, x, z, r}] solid wrecks to steer round, or null),
      *      cramped (hull overlaps another parked hull), free ((x, z) => bool, or null) }
      */
     step(s, tx, tz, dt, o) {

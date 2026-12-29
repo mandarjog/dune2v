@@ -584,6 +584,7 @@
         }
         // Single-player: apply immediately
         boundGame.speedMult = v;
+        if (D.FP && D.FP.keepSpeed) D.FP.keepSpeed(v);
         D.Game.pushMessage(boundGame, 'Speed ' + v + '×');
         D.UI.refreshSpeedHud(boundGame);
       });

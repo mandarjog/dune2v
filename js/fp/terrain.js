@@ -755,6 +755,13 @@
         return 'pebbles';
       }
 
+      /** How thickly spice colors the rendered ground at a world point, 0 to 1. */
+      function spiceAt(wx, wz) {
+        const i = Math.max(0, Math.min(nx - 1, Math.round((wx / F.TILE) * SUB)));
+        const j = Math.max(0, Math.min(ny - 1, Math.round((wz / F.TILE) * SUB)));
+        return layers[(j * nx + i) * 4 + 2];
+      }
+
       const W = w * F.TILE;
       const H = h * F.TILE;
       const span = Math.max(W, H);
@@ -971,7 +978,7 @@
         rockMat.roughness = 1 - 0.45 * w;
       }
 
-      return { group, mesh, heightAt, surfaceAt, refreshSpice, clearStones, soak };
+      return { group, mesh, heightAt, surfaceAt, spiceAt, refreshSpice, clearStones, soak };
     },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

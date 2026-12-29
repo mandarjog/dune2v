@@ -102,6 +102,15 @@
           D.FPAssets.horizon = t;
         })
       );
+      // Packed flipbooks of simulated smoke and flame for js/fp/effects.js and js/fp/wreckfire.js.
+      for (const name of ['smoke_wisps', 'fire_flames']) {
+        jobs.push(
+          retry(() => loader.loadAsync(url(BASE + name + '.jpg'))).then((t) => {
+            t.colorSpace = THREE.NoColorSpace;
+            D.FPAssets.tex[name] = t;
+          })
+        );
+      }
       jobs.push(
         retry(() => new gltf.GLTFLoader().loadAsync(url(BASE + 'soldier_ww1.glb'))).then((g) => {
           D.FPAssets.soldier = g;

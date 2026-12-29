@@ -111,17 +111,46 @@
   }
 
   const CLOUD_VERT = `
-    attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iA; attribute vec4 iB; attribute vec4 iC;
+    attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iA; attribute vec4 iB; attribute vec4 iC; attribute vec4 iD;
     uniform vec3 sunDir; uniform float fogDen; uniform float pull; uniform float lift;
     varying vec4 vCol; varying vec2 vUv; varying vec3 vSun; varying float vUp; varying float vH;
     varying vec4 vK; varying float vAhead; varying vec2 vQ; varying vec4 vC; varying vec4 vT;
-    void main() {
+    varying vec4 vD; varying vec2 vR;
+    void main() {${D.FPWreckFire ? D.FPWreckFire.VERT : ''}
       vCol = iCol;
       float size = iA.x, c = cos(iA.y), s = sin(iA.y);
       vec4 mv = viewMatrix * vec4(iPos.x, iPos.y + lift, iPos.z, 1.0);
+      if (iC.w < 0.0) {
+        // A spray of loose grains, drawn out along its flight.
+        float gd = max(0.1, -mv.z);
+        vec2 gv = (mat3(viewMatrix) * iC.xyz).xy;
+        float gs = length(gv);
+        vec2 ax = gs > 0.05 ? gv / gs : vec2(0.0, 1.0);
+        float len = size + gs * iA.y;
+        vec2 go = ax * position.x * len + vec2(-ax.y, ax.x) * position.y * size;
+        mv.xy += go;
+        vD = vec4(0.0); vR = vec2(len, size); vUv = vec2(0.0); vT = vec4(0.0); vUp = 0.0;
+        vQ = position.xy * 2.0;
+        vC = vec4(0.0, 0.0, 0.0, iC.w);
+        vSun = mat3(viewMatrix) * sunDir;
+        vH = (iPos.y + go.y - iB.x) / 0.25;
+        vAhead = pow(max(dot(normalize(iPos - cameraPosition), sunDir), 0.0), 6.0);
+        vK = vec4(iA.w, 0.0, 1.0, 1.0 - exp(-fogDen * fogDen * gd * gd));
+        vCol.a *= smoothstep(0.5, 2.2, gd);
+        gl_Position = projectionMatrix * mv;
+        return;
+      }
       float d = max(0.1, -mv.z);
       vec2 off = position.xy * size;
       off.y *= iB.w;
+      // iD: how far a blast puff has turned to wisps, its frame, its stretch and its seed.
+      vD = iD; vR = vec2(0.0);
+      if (iD.x > 0.0) {
+        vR = vec2(c * position.x + s * position.y, -s * position.x + c * position.y);
+        off *= 1.0 + iD.x * 0.25;
+        off.x *= 1.0 + (iD.z - 1.0) * iD.x;
+        off.y *= 1.0 - (iD.z - 1.0) * iD.x * 0.6;
+      }
       mv.xy += off;
       mv.z += size * pull;
       vec2 t = vec2(c * position.x + s * position.y, -s * position.x + c * position.y);
@@ -151,12 +180,83 @@
     }`;
 
   const CLOUD_FRAG = `
-    uniform sampler2D map; uniform vec3 fogCol; uniform vec3 sunCol; uniform vec3 ambCol;
+    uniform sampler2D map; uniform sampler2D wisps; uniform vec3 fogCol; uniform vec3 sunCol; uniform vec3 ambCol;
     varying vec4 vCol; varying vec2 vUv; varying vec3 vSun; varying float vUp; varying float vH;
     varying vec4 vK; varying float vAhead; varying vec2 vQ; varying vec4 vC; varying vec4 vT;
-    void main() {
+    varying vec4 vD; varying vec2 vR;
+    vec3 wispAt(vec2 q, float f, vec2 dx, vec2 dy) {
+      f = mod(floor(f), 64.0);
+      vec2 cell = vec2(mod(f, 8.0), 7.0 - floor(f / 8.0));
+      return textureGrad(wisps, (clamp(q + 0.5, 0.02, 0.98) + cell) / 8.0, dx, dy).rgb;
+    }
+${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
+    /** Cooled blast smoke: torn, drifting wisps that fray further as they age. */
+    vec4 wispSmoke() {
+      vec2 q = vR * 0.92;
+      vec2 dx = dFdx(q) / 8.0, dy = dFdy(q) / 8.0;
+      float f = vD.y, fr = fract(f);
+      vec3 w = mix(wispAt(q, f, dx, dy), wispAt(q, f + 1.0, dx, dy), fr);
+      float body = w.r;
+      float age = vK.x / 0.6;
+      // Density thins from the fringe inward, leaving strands behind.
+      float cut = 0.06 + age * 0.38 + (0.3 - w.b) * (0.15 + age * 0.6);
+      float den = clamp((body - cut) / (0.85 - cut * 0.5), 0.0, 1.0);
+      den = max(den, w.b * (0.2 + age * 0.55) * (1.0 - age * 0.5));
+      float a = (1.0 - exp(-den * 3.0)) * vCol.a * smoothstep(0.0, 1.0, vH);
+      if (a < 0.004) return vec4(0.0);
+      // Smoke lying toward the sun shades what is behind it.
+      float occ = wispAt(q + vSun.xy * 0.12, f, dx * 2.5, dy * 2.5).r;
+      float lit = clamp(0.5 + (body - occ) * 1.2 + vSun.z * 0.25 + (w.g - 0.5) * 0.45, 0.0, 1.0);
+      float expo = vC.w > 0.5 ? vC.z : 0.5;
+      vec3 light = ambCol * (0.7 + vUp * 0.4) * (0.7 + expo * 0.55) * (0.82 + w.g * 0.36) + sunCol * lit * (0.25 + expo * expo * 1.9);
+      light += sunCol * vAhead * (1.2 - den * 0.8) * vK.z * 0.8;
+      vec3 col = vCol.rgb * light * (0.88 + w.g * 0.24);
+      if (vK.y > 0.0) col += vec3(0.9, 0.16, 0.02) * smoothstep(0.15, 0.6, vK.y * (0.4 + den)) * 0.7;
+      return vec4(col, min(a, 1.0));
+    }
+    void main() {${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}
+      if (vC.w < 0.0) {
+        float r2 = dot(vQ, vQ);
+        if (r2 >= 1.0) discard;
+        float body = (1.0 - r2) * (1.0 - r2);
+        float sd = -vC.w * 97.0;
+        // Grains on a grid fixed in meters, each drawn out a little by its motion.
+        vec2 gp = vQ * 0.5 * vR / vec2(0.07, 0.04);
+        vec2 fw = fwidth(gp);
+        float px = max(fw.x, fw.y);
+        gp.x += fract(sin(floor(gp.y) * 91.7 + sd) * 4375.85) * 7.0;
+        vec2 cell = floor(gp);
+        vec3 h = fract(sin(vec3(dot(cell, vec2(12.9898, 78.233)), dot(cell, vec2(39.346, 11.135)), dot(cell, vec2(73.156, 52.235))) + sd) * 43758.5453);
+        vec2 o = fract(gp) - (0.28 + h.xy * 0.44);
+        float rad = 0.13 + h.y * 0.13;
+        float speck = (1.0 - smoothstep(rad * 0.5, rad + min(fw.y, 0.3), length(o))) * step(h.z, 0.1 + body * 0.5);
+        // Too small to resolve, the grains merge into a veil.
+        float far = smoothstep(0.35, 0.9, px);
+        float veil = texture2D(map, (vec2(fract(sd), fract(sd * 3.1)) * 0.3 + 0.1 + vQ * 0.08) * 0.5).b;
+        float haze = body * (0.35 + 0.6 * veil) * (0.9 - vK.x * 0.6);
+        float a = max(haze, mix(speck * 0.8, body * 0.3, far) * smoothstep(0.0, 0.4, body)) * vCol.a * smoothstep(0.0, 1.0, vH);
+        if (a < 0.006) discard;
+        vec3 light = ambCol * 0.95 + sunCol * (0.55 + 0.35 * h.x * (1.0 - far) + vAhead * 0.8);
+        gl_FragColor = vec4(mix(vCol.rgb * light, fogCol, vK.w), min(a, 1.0));
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        gl_FragColor.rgb *= gl_FragColor.a;
+        return;
+      }
+      vec4 ws = vec4(0.0);
+      if (vD.x > 0.0) {
+        ws = wispSmoke();
+        if (vD.x > 0.99) {
+          if (ws.a < 0.004) discard;
+          gl_FragColor = vec4(mix(ws.rgb, fogCol, vK.w), ws.a);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+          gl_FragColor.rgb *= gl_FragColor.a;
+          return;
+        }
+      }
       float rim = 1.0 - smoothstep(0.8, 1.0, length(vQ));
-      if (rim <= 0.0) discard;
+      if (rim <= 0.0 && vD.x <= 0.0) discard;
       vec4 t = texture2D(map, vUv);
       t.a *= rim;
       if (vC.w > 0.5) {
@@ -166,7 +266,7 @@
         float wear = vK.x * (0.75 - det * 0.45);
         float a = clamp((t.a - wear) / max(0.45, 1.0 - wear), 0.0, 1.0);
         a = a * (0.8 + det * 0.3) * vCol.a * smoothstep(0.0, 1.0, vH);
-        if (a < 0.006) discard;
+        if (a < 0.006 && ws.a < 0.004) discard;
         // Softer normals keep the billows from looking embossed.
         vec4 soft = texture2D(map, vUv, 2.0);
         vec2 n2 = mix(soft.rg, t.rg, 0.3) * 2.0 - 1.0;
@@ -187,9 +287,16 @@
           fire = mix(fire, vec3(3.4, 2.3, 1.0), smoothstep(1.2, 1.6, h));
           col = col * (1.0 - smoothstep(0.1, 0.5, h) * 0.85) + fire;
         }
+        if (vD.x > 0.0) {
+          // The fireball frays into wisps as it cools.
+          float a0 = min(a, 1.0) * (1.0 - vD.x), a1 = ws.a * vD.x;
+          a = a0 + a1;
+          col = (col * a0 + ws.rgb * a1) / max(a, 1e-4);
+        }
         gl_FragColor = vec4(mix(col, fogCol, vK.w), min(a, 1.0));
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
+        gl_FragColor.rgb *= gl_FragColor.a;
         return;
       }
       // Thin away from the wispy edges inward as the puff ages.
@@ -215,6 +322,7 @@
       gl_FragColor = vec4(mix(col, fogCol, vK.w), min(a, 1.0));
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
+      gl_FragColor.rgb *= gl_FragColor.a;
     }`;
 
   const SPARK_VERT = `
@@ -277,9 +385,11 @@
   }
 
   function cloudPool(THREE, group, max) {
-    const { geo, arr, send } = quadGeo(THREE, { iPos: 3, iCol: 4, iA: 4, iB: 4, iC: 4 }, max);
+    const { geo, arr, send } = quadGeo(THREE, { iPos: 3, iCol: 4, iA: 4, iB: 4, iC: 4, iD: 4 }, max);
     const U = {
       map: { value: cloudTexture(THREE) },
+      wisps: { value: (D.FPAssets && D.FPAssets.tex.smoke_wisps) || null },
+      flames: { value: (D.FPAssets && D.FPAssets.tex.fire_flames) || null },
       fogCol: { value: new THREE.Color() },
       fogDen: { value: 0 },
       pull: { value: 0 },
@@ -288,11 +398,14 @@
       sunCol: { value: new THREE.Vector3(0.6, 0.5, 0.4) },
       ambCol: { value: new THREE.Vector3(0.55, 0.58, 0.62) },
     };
-    meshOf(THREE, group, geo, new THREE.ShaderMaterial({ uniforms: U, vertexShader: CLOUD_VERT, fragmentShader: CLOUD_FRAG, transparent: true, depthWrite: false }), 2);
+    meshOf(THREE, group, geo, new THREE.ShaderMaterial({ uniforms: U, vertexShader: CLOUD_VERT, fragmentShader: CLOUD_FRAG, transparent: true, depthWrite: false,
+      blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor }), 2);
     const list = [];
+    const order = [];
     return {
       U,
       list,
+      flames: [],
       spawn(p) {
         if (list.length >= max) return;
         p.age = -(p.wait || 0);
@@ -300,6 +413,7 @@
         p.spin = rnd(p.spin != null ? p.spin : 0.5);
         p.tex = Math.floor(Math.random() * 4);
         p.key = 0;
+        if (U.wisps.value && (p.o || p.wisp)) p.seed = Math.abs(p.rot * 13.37 + p.x * 0.618 + p.z * 0.382) % 1;
         list.push(p);
       },
       update(dt, cam) {
@@ -320,16 +434,42 @@
           p.x += (p.vx + windV.x * blow) * dt;
           p.y += p.vy * dt;
           p.z += (p.vz + windV.z * blow) * dt;
+          if (p.seed != null && p.drift) {
+            // Cooled smoke wanders apart on slow eddies.
+            const e = p.drift * Math.min(1, p.age / 1.5), ph = p.seed * 40 + p.age * 0.7;
+            p.x += Math.sin(ph) * e * dt;
+            p.z += Math.cos(ph * 1.3) * e * dt;
+            p.y += Math.sin(ph * 0.8 + 2) * e * 0.5 * dt;
+            if (p.lean && p.age > 0.6) {
+              const l = Math.min(1, (p.age - 0.6) * 1.2) * dt;
+              p.x += p.lean[0] * l;
+              p.y += p.lean[1] * l;
+              p.z += p.lean[2] * l;
+            }
+          }
           p.rot += p.spin * dt;
           p.key = (p.x - cam.x) ** 2 + (p.y - cam.y) ** 2 + (p.z - cam.z) ** 2;
         }
         list.length = n;
-        list.sort((a, b) => b.key - a.key);
-        const { iPos, iCol, iA, iB, iC } = arr;
+        order.length = 0;
+        for (let i = 0; i < n; i++) if (list[i].age >= 0) order.push(list[i]);
+        for (let i = 0; i < this.flames.length && order.length < max; i++) order.push(this.flames[i]);
+        order.sort((a, b) => b.key - a.key);
+        const { iPos, iCol, iA, iB, iC, iD } = arr;
         let m = 0;
-        for (let i = 0; i < n; i++) {
-          const p = list[i];
-          if (p.age < 0) continue;
+        for (let i = 0; i < order.length; i++) {
+          const p = order[i];
+          if (p.flame) {
+            const j = m * 4;
+            iPos[m * 3] = p.x; iPos[m * 3 + 1] = p.y; iPos[m * 3 + 2] = p.z;
+            iA[j] = p.w; iA[j + 1] = p.f; iA[j + 2] = p.kind; iA[j + 3] = p.h;
+            iB[j] = p.lx; iB[j + 1] = p.lz; iB[j + 2] = p.str; iB[j + 3] = p.veil;
+            iCol[j] = p.heat; iCol[j + 1] = p.cover; iCol[j + 2] = p.seed; iCol[j + 3] = p.a;
+            iC[j] = p.pull; iC[j + 1] = p.vf; iC[j + 3] = 0;
+            iD[j] = -1;
+            m++;
+            continue;
+          }
           const t = p.age / p.life;
           const c0 = p.c0, c1 = p.c1 || c0;
           iPos[m * 3] = p.x;
@@ -357,6 +497,20 @@
           } else {
             iB[m * 4 + 1] = p.heat ? p.heat * Math.max(0, 1 - p.age / p.burn) ** 1.5 : 0;
             iC[m * 4 + 3] = 0;
+          }
+          if (p.seed != null) {
+            // Hold the fireball whole while it burns, then let it fray.
+            const hot = p.heat ? Math.max(0, 1 - p.age / p.burn) : 0;
+            const k = p.heat ? clamp01((0.62 - hot) / 0.45) : 1;
+            iD[m * 4] = k * k * (3 - 2 * k);
+            iD[m * 4 + 1] = (p.seed * 640 + p.age * 7) % 64;
+            iD[m * 4 + 2] = p.wide || 0.85 + ((p.seed * 31.7) % 1) * 0.4;
+            iD[m * 4 + 3] = p.seed;
+            iCol[m * 4 + 3] *= 1 + (p.gain || 0.25) * iD[m * 4];
+          } else iD[m * 4] = 0;
+          if (p.spray) {
+            iA[m * 4 + 1] = p.spray;
+            iC[m * 4] = p.vx; iC[m * 4 + 1] = p.vy; iC[m * 4 + 2] = p.vz; iC[m * 4 + 3] = -1 - p.rot / TAU;
           }
           iB[m * 4 + 2] = p.solid ? 0.3 : 1;
           iB[m * 4 + 3] = p.tall || 1;
@@ -437,6 +591,16 @@
           p.z += p.vz * dt;
           const t = p.age / p.life;
           const c0 = p.c0, c1 = p.c1 || c0;
+          if (p.ember != null) {
+            // Embers swirl in the draught and wink as they tumble.
+            const e = p.ember + p.age * 3;
+            p.vx += (Math.sin(e) * 3 + (windV.x * 0.6 - p.vx) * 0.5) * dt;
+            p.vz += (Math.cos(e * 1.3) * 3 + (windV.z * 0.6 - p.vz) * 0.5) * dt;
+            p.vy *= Math.exp(-0.5 * dt);
+            const wink = 0.65 + 0.35 * Math.sin(e * 4.1);
+            put(p.x, p.y, p.z, c0[0] + (c1[0] - c0[0]) * t, c0[1] + (c1[1] - c0[1]) * t, c0[2] + (c1[2] - c0[2]) * t, p.a * wink * Math.min(1, (1 - t) * 1.8), p.s0 + (p.s1 - p.s0) * t, p.vx, p.vy, p.vz, p.st);
+            continue;
+          }
           put(p.x, p.y, p.z, c0[0] + (c1[0] - c0[0]) * t, c0[1] + (c1[1] - c0[1]) * t, c0[2] + (c1[2] - c0[2]) * t, p.a * (1 - t), p.s0 + (p.s1 - p.s0) * t, p.vx, p.vy, p.vz, p.st != null ? p.st : 0.03);
         }
         list.length = n;
@@ -724,7 +888,7 @@
   const SOOT = [0.035, 0.031, 0.028];
   const SOOT2 = [0.17, 0.165, 0.16];
   const CHAR = [0.07, 0.062, 0.056];
-  const ASH = [0.24, 0.225, 0.21];
+  const FRAY = [0.19, 0.178, 0.168];
   const GREY = [0.3, 0.29, 0.28];
   const GREY2 = [0.42, 0.4, 0.38];
   const CORDITE = [0.5, 0.47, 0.44];
@@ -735,9 +899,24 @@ const DUST = [0.75, 0.52, 0.32];
   // Dust-derived colors that follow the mood.
   const SHADE = { dust2: [0.86, 0.9, 0.95], clump: [0.62, 0.6, 0.6], earth: [0.2, 0.2, 0.2], burnt: [0.42, 0.46, 0.52], bright: [1.12, 1.12, 1.12], grain: [0.8, 0.8, 0.8], dark: [0.5, 0.5, 0.52] };
   const C = {};
+  // What each kind of ground gives off under a track, as a tint on plain sand dust.
+  const GROUNDS = {
+    sand: { dust: [1, 1, 1], grain: [0.88, 0.85, 0.83] },
+    spice: { dust: [0.98, 0.56, 0.42], grain: [0.95, 0.4, 0.26] },
+    soil: { dust: [0.72, 0.6, 0.5], grain: [0.6, 0.46, 0.36] },
+    pebbles: { dust: [0.84, 0.8, 0.76], grain: [0.75, 0.68, 0.62] },
+    bedrock: { dust: [0.82, 0.88, 1.0], grain: [0.75, 0.8, 0.9] },
+  };
+  const GC = {};
   function tone() {
     for (const k in SHADE) C[k] = DUST.map((v, i) => v * SHADE[k][i]);
+    for (const k in GROUNDS) {
+      const tint = (c, t) => c.map((v, i) => v * t[i]);
+      const G = GROUNDS[k];
+      GC[k] = { bright: tint(C.bright, G.dust), dust: tint(DUST, G.dust), dust2: tint(C.dust2, G.dust), grain: tint(DUST, G.grain) };
+    }
   }
+  const groundCol = (kind) => GC[kind] || GC.sand;
   tone();
 
   D.FPEffects = {
@@ -771,6 +950,9 @@ const DUST = [0.75, 0.52, 0.32];
       };
       const cloud = (x, y, z, o) => puff(smoke, x, y, z, o);
       const spark = (x, y, z, o) => puff(glow, x, y, z, Object.assign({ c0: FIRE, c1: EMBER, a: 1 }, o));
+
+      const fires = D.FPWreckFire && smoke.U.flames.value && smoke.U.wisps.value ? D.FPWreckFire.create(THREE, { spark, wind: windV, K, budget }) : null;
+      if (fires) smoke.flames = fires.items;
 
       // ---------- lights ----------
       const lights = [];
@@ -839,11 +1021,34 @@ const DUST = [0.75, 0.52, 0.32];
         return b;
       }
 
+      /** Loose grains flung in an arc. They spread apart and thin out as they fall. */
+      function spray(x, y, z, vx, vz, n, top, k, G) {
+        for (let i = 0; i < n; i++) {
+          const f = rr(0.6, 1.3), up = top * rr(0.6, 1.05);
+          cloud(x + rnd(0.25), y + 0.25, z + rnd(0.25), {
+            vx: vx * f + rnd(0.8), vy: up, vz: vz * f + rnd(0.8), drag: 0.6, grav: 11, life: (up / 11) * 1.9 + 0.1,
+            s0: 0.22, s1: rr(0.55, 0.8) * k, a: 0.9 * k, c0: G.grain, c1: G.dust, spray: 0.09, fin: 0.04, g: y - 0.05,
+          });
+        }
+      }
+
       const tracers = [];
       const later = [];
       const trails = [];
       let smog = 0;
       let clock = 0;
+
+      /** Loose strands of smoke torn off a blast and carried away. */
+      function strands(x, y, z, g, n, reach, s, c0, c1, wait) {
+        if (!smoke.U.wisps.value) return;
+        for (let i = 0, m = count(n); i < m; i++) {
+          const a = Math.random() * TAU, ox = Math.cos(a), oz = Math.sin(a), v = rr(2, 6) * reach;
+          cloud(x + ox * s, y + rr(0, 2.5) * s, z + oz * s, {
+            vx: ox * v, vy: rr(1.5, 6) * reach, vz: oz * v, drag: 1.6, rise: rr(0.6, 1.8), life: rr(3, 5.5), s0: 1.2 * s, s1: rr(3, 5.5) * s, grow: 2,
+            a: rr(0.3, 0.5), c0, c1, o: [ox, rr(-0.3, 0.8), oz], fin: 0.5, wait: wait + Math.random() * 0.4, drift: 1.6, blow: rr(0.5, 0.8), wide: rr(0.7, 1.5), spin: 0.5, g,
+          });
+        }
+      }
 
       /** Dirt and earth thrown into the air by a shell. */
       function burst(x, g, z, s, onHull) {
@@ -858,7 +1063,7 @@ const DUST = [0.75, 0.52, 0.32];
           const ox = Math.cos(a) * r, oz = Math.sin(a) * r, oy = i < 2 ? 0 : rr(-0.2, 0.9);
           cloud(x + ox * 0.5 * s, y + 0.9 * s + oy * 0.4, z + oz * 0.5 * s, {
             vx: ox * 6 * s, vy: (rr(4, 8) + oy * 5) * lift, vz: oz * 6 * s, drag: 4, rise: 1.5, life: rr(1.8, 3), s0: 1.0 * s, s1: rr(3, 4.2) * s, grow: 9, a: 0.9,
-            c0: CHAR, c1: C.burnt, o: [ox, oy, oz], heat: (onHull ? 1.4 : 1.25) * (1.15 - r * 0.4), burn: rr(0.35, 0.55) * (onHull ? 1.4 : 1), fin: 0.015, spin: 1.5, g,
+            c0: CHAR, c1: C.burnt, o: [ox, oy, oz], heat: (onHull ? 1.4 : 1.25) * (1.15 - r * 0.4), burn: rr(0.35, 0.55) * (onHull ? 1.4 : 1), fin: 0.015, spin: 1.5, drift: 1, g,
           });
         }
         spark(x, y + 1.2, z, { life: 0.09, s0: (2.2 * s) / (K.on ? 2.5 : 1), s1: (3 * s) / (K.on ? 2.5 : 1), a: 0.3, st: 0 });
@@ -874,8 +1079,15 @@ const DUST = [0.75, 0.52, 0.32];
           const k = out / (8 * lift);
           cloud(x + ox * 0.4, y + 0.8, z + oz * 0.4, {
             vx: vx * 1.1, vy: up * 1.15, vz: vz * 1.1, drag: 3.2, rise: 1.2, life: rr(2.8, 4.5), s0: 0.9 * s, s1: rr(3.8, 5.8) * s, grow: 5, a: 0.62,
-            c0: K.on ? C.dark : C.earth, c1: C.burnt, o: [ox * k, rr(0, 0.8), oz * k], solid: true, fin: 0.05, wait: 0.03 + i * 0.012, spin: 0.8, g,
+            c0: K.on ? C.dark : C.earth, c1: C.burnt, o: [ox * k, rr(0, 0.8), oz * k], solid: true, fin: 0.05, wait: 0.03 + i * 0.012, spin: 0.8, drift: 0.8, wide: rr(0.7, 0.95), g,
           });
+          if (smoke.U.wisps.value && budget() > 0.5) {
+            // The stem of each jet, so the earth hangs in a streak from the crater.
+            cloud(x + ox * 0.3, y + 0.5, z + oz * 0.3, {
+              vx: vx * 0.6, vy: up * 0.6, vz: vz * 0.6, drag: 3.2, rise: 0.8, life: rr(2.2, 3.6), s0: 0.8 * s, s1: rr(3, 4.4) * s, grow: 5, a: 0.55,
+              c0: K.on ? C.dark : C.earth, c1: C.burnt, o: [ox * k, -0.3, oz * k], solid: true, fin: 0.05, wait: 0.03, spin: 0.5, wide: 0.75, g,
+            });
+          }
           if (!onHull) {
             for (let j = 0, m = count(3); j < m; j++) {
               const f = rr(0.6, 1.1);
@@ -890,17 +1102,18 @@ const DUST = [0.75, 0.52, 0.32];
         for (let i = 0, n = count(onHull ? 9 : 6 * s); i < n; i++) {
           const a = Math.random() * TAU, h = i / n, r = rr(0.4, 1);
           const ox = Math.cos(a) * r, oz = Math.sin(a) * r;
-          cloud(x + ox * 0.8, y + 1 + h * 2.5 * s, z + oz * 0.8, {
-            vx: ox * (onHull ? 4.5 : 2.5) * s, vy: (3 + h * (onHull ? 6 : 9)) * lift, vz: oz * (onHull ? 4.5 : 2.5) * s, drag: 2, rise: 1.6, life: rr(4, 6.5), s0: 1.6 * s, s1: rr(5, 7.5) * s, grow: 3, a: 0.5,
-            c0: onHull ? CHAR : C.dark.map((v) => v * (K.on ? 0.9 : 0.6)), c1: C.burnt, o: [ox, h * 1.6 - 0.7, oz], wait: 0.08 + i * 0.03, fin: 0.2, spin: 0.6, g,
+          cloud(x + ox * 0.8, y + 0.6 + h * 2.5 * s, z + oz * 0.8, {
+            vx: ox * (onHull ? 4.5 : 3.2) * s, vy: (1.5 + h * (onHull ? 7 : 10)) * lift * rr(0.8, 1.2), vz: oz * (onHull ? 4.5 : 3.2) * s, drag: 2, rise: rr(0.8, 2), life: rr(3.5, 6.5), s0: 1.6 * s, s1: rr(4.2, 7.5) * s, grow: 3, a: 0.55,
+            c0: onHull ? CHAR : C.dark.map((v) => v * (K.on ? 0.9 : 0.6)), c1: C.burnt, o: [ox, h * 1.6 - 0.7, oz], wait: 0.08 + i * 0.03, fin: 0.2, spin: 0.5, drift: 1.2, g: g - 0.8,
           });
         }
+        strands(x, y + 0.5, z, g - 0.8, 4 * s, lift, s * 0.9, onHull ? CHAR : C.dark, C.burnt, 0.2);
         // Dust surge rolling out along the ground.
         for (let i = 0, n = count(8 * s); i < n; i++) {
           const a = (i / n) * TAU + rnd(0.3), sp = rr(6, 11) * s;
           cloud(x + Math.cos(a), g + 0.6, z + Math.sin(a), {
             vx: Math.cos(a) * sp, vy: rr(0.3, 1.2), vz: Math.sin(a) * sp, drag: 2.2, life: rr(2.5, 4.5), s0: 1.5 * s, s1: rr(4, 6) * s, a: 0.36,
-            c0: C.dust2, c1: DUST, fin: 0.06, g: g - 0.6,
+            c0: C.dust2, c1: DUST, fin: 0.06, g: g - 0.6, wisp: true, wide: 1.5,
           });
         }
         if (distTo(x, z) < 140) {
@@ -920,13 +1133,14 @@ const DUST = [0.75, 0.52, 0.32];
         const fk = K.on ? 0.4 : K.air ? 0.7 : 1;
         spark(x, y + 0.5, z, { life: 0.1, s0: 3 * s * fk, s1: 4 * s * fk, a: 0.3, c0: FIRE, c1: EMBER, st: 0 });
         const sp = 0.5 + s * 0.5;
+        const first = smoke.list.length;
         // Hot heart of the fireball, the last part to cool.
         for (let i = 0, n = count(5 * s); i < n; i++) {
           const ox = rnd(0.45), oy = rnd(0.4), oz = rnd(0.45);
           cloud(x + ox * s, y + oy * s, z + oz * s, {
             vx: ox * 6 * sp, vy: (rr(4.5, 7) + oy * 4) * sp, vz: oz * 6 * sp, drag: 2.6, rise: 2.6,
-            life: rr(4, 6), s0: 1.8 * s, s1: rr(4.8, 6) * s, grow: 7, a: 0.95, c0: CHAR, c1: ASH,
-            o: [ox, oy, oz], heat: rr(1.25, 1.45), burn: rr(1.3, 1.8), fin: 0.02, spin: 1.2, g,
+            life: rr(4, 6), s0: 1.8 * s, s1: rr(4.8, 6) * s, grow: 7, a: 0.95, c0: CHAR, c1: FRAY,
+            o: [ox, oy, oz], heat: rr(1.25, 1.45), burn: rr(1.3, 1.8), fin: 0.02, spin: 1.2, drift: 1.2, g,
           });
         }
         // Rolling lobes around it that blacken into billowing smoke.
@@ -936,7 +1150,8 @@ const DUST = [0.75, 0.52, 0.32];
           const ox = Math.cos(a) * w, oz = Math.sin(a) * w, v = rr(7, 12.5) * sp;
           const p = cloud(x + ox * 0.8 * s, y + oy * 0.6 * s, z + oz * 0.8 * s, {
             vx: ox * v, vy: (5.5 + oy * 6) * sp + rnd(2), vz: oz * v, drag: 3, rise: rr(2.4, 3.8),
-            life: rr(4, 7), s0: rr(1.3, 2) * s, s1: rr(3.8, 5.8) * s, grow: 6, a: 0.9, c0: CHAR, c1: ASH,
+            life: rr(4, 7), s0: rr(1.3, 2) * s, s1: rr(3.8, 5.8) * s, grow: 6, a: 0.9, c0: CHAR, c1: FRAY,
+            drift: 1.4,
             o: [ox, oy, oz], heat: rr(0.8, 1.2), burn: rr(0.7, 1.4), fin: 0.03, wait: Math.random() * 0.12 * s, g,
           });
           p.spin = (i % 2 ? 1 : -1) * rr(0.4, 0.9);
@@ -946,7 +1161,7 @@ const DUST = [0.75, 0.52, 0.32];
           const a = Math.random() * TAU, ox = Math.cos(a) * 0.8, oz = Math.sin(a) * 0.8, oy = rr(0.4, 1);
           cloud(x + ox * s, y + oy * s, z + oz * s, {
             vx: ox * 14 * sp, vy: (7 + oy * 10) * sp, vz: oz * 14 * sp, drag: 3.4, rise: 3,
-            life: rr(3.5, 5.5), s0: 1.2 * s, s1: rr(3, 4.2) * s, grow: 6, a: 0.9, c0: CHAR, c1: ASH,
+            life: rr(3.5, 5.5), s0: 1.2 * s, s1: rr(3, 4.2) * s, grow: 6, a: 0.9, c0: CHAR, c1: FRAY, drift: 1.5,
             o: [ox, oy, oz], heat: 1.1, burn: rr(0.8, 1.2), fin: 0.03, spin: 1, wait: 0.05 + i * 0.06, g,
           });
         }
@@ -955,14 +1170,14 @@ const DUST = [0.75, 0.52, 0.32];
           const a = Math.random() * TAU, ox = Math.cos(a) * 0.7, oz = Math.sin(a) * 0.7;
           cloud(x + ox * 1.3 * s, g + 0.8 + 0.4 * s, z + oz * 1.3 * s, {
             vx: ox * 2, vy: rr(1, 4) * sp, vz: oz * 2, drag: 1.2, rise: 1.1,
-            life: rr(3.5, 5.5), s0: 1.6 * s, s1: rr(3.6, 5) * s, grow: 3, a: 0.8, c0: CHAR, c1: ASH,
+            life: rr(3.5, 5.5), s0: 1.6 * s, s1: rr(3.6, 5) * s, grow: 3, a: 0.8, c0: CHAR, c1: FRAY, wide: 0.8,
             o: [ox, -0.5, oz], heat: 0.95, burn: rr(0.8, 1.3), fin: 0.15, wait: 0.05 + (i / n) * 1.1, g: g - 0.8,
           });
         }
         for (let i = 0, n = count(10); i < n; i++) {
           const a = (i / n) * TAU, v = rr(7, 12) * s;
           cloud(x + Math.cos(a) * 1.5, g + 0.5, z + Math.sin(a) * 1.5, {
-            vx: Math.cos(a) * v, vy: 0.6, vz: Math.sin(a) * v, drag: 2.4, life: rr(2.5, 4), s0: 1.8 * s, s1: 6.5 * s, a: 0.26, c1: DUST, c0: C.dust2, g: g - 0.8,
+            vx: Math.cos(a) * v, vy: 0.6, vz: Math.sin(a) * v, drag: 2.4, life: rr(2.5, 4), s0: 1.8 * s, s1: 6.5 * s, a: 0.26, c1: DUST, c0: C.dust2, g: g - 0.8, wisp: true, wide: 1.5,
           });
         }
         for (let i = 0; i < 2; i++) if (trails.length < 60) trails.push({ x, y, z, vx: rnd(9), vy: rr(8, 13), vz: rnd(9), g, life: 1.3, acc: 0, s: 0.6, fire: true });
@@ -972,6 +1187,15 @@ const DUST = [0.75, 0.52, 0.32];
             bit({ x, y: y + 0.6, z, vx: rnd(9), vy: rr(6, 14), vz: rnd(9), s: rr(0.06, 0.2), flat: 0.25, life: rr(5, 9), ground: g }, 0.04, 0.035, 0.03);
           }
         }
+        // Once the fire is out each blast leans its own way and its lobes part.
+        const la = Math.random() * TAU, lx = Math.cos(la) * 1.2, lz = Math.sin(la) * 1.2;
+        for (let i = first; i < smoke.list.length; i++) {
+          const p = smoke.list[i];
+          if (!p.drift) continue;
+          p.lean = [lx + p.o[0] * 1.1, p.o[1] * 1.5 - 0.5 + rnd(0.7), lz + p.o[2] * 1.1];
+          p.drift *= rr(0.6, 1.4);
+        }
+        strands(x, y + 1.5 * s, z, g - 0.8, 7 * s, 1.3 * sp, s, CHAR, FRAY, 0.5);
         flash(x, y + 2.5, z, 220 * s, 0.7);
         scorch(x, z, 5 * s, 60);
         smog = Math.min(1, smog + 0.12 * s);
@@ -1077,7 +1301,7 @@ const DUST = [0.75, 0.52, 0.32];
          * Dust rolling off both tracks of a moving tank. (dx, dz) is its direction of
          * travel; (x, z) the hull centre.
          */
-        wake(x, y, z, dx, dz, len, half, speed, k) {
+        wake(x, y, z, dx, dz, len, half, speed, k, under) {
           if (Math.random() > budget()) return;
           const side = Math.random() < 0.5 ? -1 : 1;
           const rx = -dz, rz = dx; // right of travel
@@ -1088,7 +1312,7 @@ const DUST = [0.75, 0.52, 0.32];
           cloud(px, g + 0.6, pz, {
             vx: dx * carry + rx * side * rr(0.5, 1.5) + rnd(0.5), vy: rr(0.5, 1.4), vz: dz * carry + rz * side * rr(0.5, 1.5) + rnd(0.5),
             drag: 0.9, rise: 0.15, life: rr(3.5, 6.5), s0: 1.4 + len * 0.15, s1: (4 + len * 0.7) * rr(0.8, 1.3), a: 0.3 * k + 0.05,
-            c0: DUST, c1: C.dust2, fin: 0.25, spin: 0.35, g,
+            c0: under ? groundCol(under).dust : DUST, c1: under ? groundCol(under).dust2 : C.dust2, fin: 0.25, spin: 0.35, g,
           });
           smog = Math.min(1, smog + 0.0008 * k);
         },
@@ -1202,43 +1426,53 @@ const DUST = [0.75, 0.52, 0.32];
          * Dust thrown up where a track leaves the ground. (bx, bz) points back along the
          * way the hull came, (ox, oz) away from its side; `speed` is the track's pace.
          */
-        tread(x, y, z, bx, bz, ox, oz, speed, k, w) {
+        tread(x, y, z, bx, bz, ox, oz, speed, k, w, under) {
           if (Math.random() > budget() + 0.4) return;
+          const G = groundCol(under);
           const s = Math.min(1, 0.35 + k), size = 0.7 + w;
           const back = Math.min(4, 0.8 + speed * 0.3) * rr(0.6, 1.3), out = rr(0.2, 1.1);
           // A rolling puff that lifts off the end of the track and is left behind.
           cloud(x, y + 0.3, z, {
             vx: bx * back + ox * out, vy: rr(1.2, 2.8) * (0.5 + s * 0.7), vz: bz * back + oz * out,
             drag: 1.8, rise: 0.25, life: rr(1.2, 2.4), s0: rr(0.5, 0.8) * size, s1: rr(2.4, 3.8) * size * (0.7 + s * 0.4),
-            a: 0.2 + 0.3 * Math.min(1, k * 1.3), c0: C.bright, c1: C.dust2, fin: 0.12, spin: 0.9, g: y - 0.4,
+            a: 0.2 + 0.3 * Math.min(1, k * 1.3), c0: G.bright, c1: G.dust2, fin: 0.12, spin: 0.9, g: y - 0.4,
           });
+          if (under && under !== 'sand' && under !== 'spice') return;
           if (k < 0.45) return;
           // Heavier sand flung off the links falls back sooner.
           const fling = Math.min(5, 1.5 + speed * 0.35) * rr(0.7, 1.3);
           cloud(x, y + 0.2, z, {
             vx: bx * fling + ox * rr(-0.3, 0.8), vy: rr(2.5, 4.5) * (0.5 + s * 0.6), vz: bz * fling + oz * rr(-0.3, 0.8),
-            drag: 0.9, grav: 6, life: rr(0.6, 1.0), s0: 0.4 * size, s1: rr(1.1, 1.7) * size, a: 0.45 * s, c0: C.grain, c1: DUST, fin: 0.06, g: y - 0.4,
+            drag: 0.9, grav: 6, life: rr(0.6, 1.0), s0: 0.4 * size, s1: rr(1.1, 1.7) * size, a: 0.45 * s, c0: G.grain, c1: G.dust, fin: 0.06, g: y - 0.4,
           });
-          for (let i = 0; i < 2; i++) {
-            const f = fling * rr(0.6, 1.4), up = rr(3, 5.5);
-            cloud(x + rnd(0.25), y + 0.3, z + rnd(0.25), { vx: bx * f + ox * rnd(1), vy: up, vz: bz * f + oz * rnd(1), drag: 0.5, grav: 12, life: up / 6, s0: 0.14, s1: 0.09, a: 0.8, c0: C.clump, g: y - 0.5 });
-          }
+          spray(x, y, z, bx * fling + ox * 0.4, bz * fling + oz * 0.4, 2, 4.5, 0.8, G);
         },
 
-        /** An occasional heavier spray of sand from behind a track. */
-        sandKick(x, y, z, vx, vz, k) {
+        /** An occasional heavier spray of sand, or of spice, from behind a track. */
+        sandKick(x, y, z, vx, vz, k, under) {
+          const G = groundCol(under);
           const n = 3 + Math.floor(Math.random() * 2 * k + 1);
           for (let i = 0; i < n; i++) {
             cloud(x + rnd(0.25), y + 0.3, z + rnd(0.25), {
               vx: vx + rnd(1), vy: 3 + Math.random() * 3 * k, vz: vz + rnd(1),
-              drag: 1.0, grav: 5, life: 0.9 + Math.random() * 0.6, s0: 0.6, s1: 2.2 + k, a: 0.4, c0: C.bright, c1: DUST, fin: 0.08, g: y - 0.3,
+              drag: 1.0, grav: 5, life: 0.9 + Math.random() * 0.6, s0: 0.6, s1: 2.2 + k, a: 0.4, c0: G.bright, c1: G.dust, fin: 0.08, g: y - 0.3,
             });
           }
-          for (let i = 0; i < 6; i++) {
-            cloud(x + rnd(0.25), y + 0.3, z + rnd(0.25), {
-              vx: vx + rnd(1.5), vy: 4 + Math.random() * 3.5, vz: vz + rnd(1.5),
-              grav: 14, life: 0.9, s0: 0.18, s1: 0.12, a: 0.85, c0: C.clump, g: y - 0.5,
-            });
+          spray(x, y, z, vx, vz, 6, 4 + 2.5 * k, 1, G);
+        },
+
+        /** Crumbs of packed earth shaken off a track, with a little brown dust. */
+        dirt(x, y, z, vx, vz, k) {
+          const G = GC.soil;
+          cloud(x, y + 0.35, z, { vx, vy: 2.2, vz, drag: 1.2, life: 1.3, s0: 0.5, s1: 1.8 + k * 0.6, a: 0.35, c0: G.bright, c1: G.dust2, g: y - 0.2 });
+          spray(x, y, z, vx, vz, 2, 3.5, 0.8, G);
+          for (let i = 0, n = 2 + Math.floor(Math.random() * 3 * k + 1); i < n; i++) {
+            const l = rr(0.8, 1.15);
+            bit({
+              x: x + rnd(0.25), y: y + 0.25, z: z + rnd(0.25),
+              vx: vx * 0.8 + rnd(1), vy: 2.2 + Math.random() * 2.5 * k, vz: vz * 0.8 + rnd(1),
+              s: rr(0.014, 0.03), life: 0.9, ground: y, soft: true,
+            }, 0.24 * l, 0.13 * l, 0.05 * l);
           }
         },
 
@@ -1249,12 +1483,12 @@ const DUST = [0.75, 0.52, 0.32];
         pebbles(x, y, z, vx, vz, k, hull, onHit) {
           const n = 3 + Math.floor(Math.random() * 5 * k + 1);
           for (let i = 0; i < n; i++) {
-            const l = rr(0.12, 0.26);
+            const l = rr(0.7, 1.3);
             const b = bit({
               x: x + rnd(0.3), y: y + 0.3, z: z + rnd(0.3),
               vx: vx + rnd(1.5), vy: 3 + Math.random() * 4 * k, vz: vz + rnd(1.5),
               s: 0.018 + Math.random() * 0.022, life: 1.2, ground: y,
-            }, l, l * 0.72, l * 0.45);
+            }, 0.3 * l, 0.19 * l, 0.1 * l);
             if (hull && i < 2 && Math.random() < (i ? 0.12 : 0.5)) {
               // Flicked up off the track against the end of the hull.
               const t = rr(0.12, 0.25);
@@ -1266,7 +1500,7 @@ const DUST = [0.75, 0.52, 0.32];
               b.onHit = onHit;
             }
           }
-          cloud(x, y + 0.4, z, { vx, vy: 2.5, vz, drag: 1, life: 0.8, s0: 0.5, s1: 1.6, a: 0.25, g: y - 0.2 });
+          cloud(x, y + 0.4, z, { vx, vy: 2.5, vz, drag: 1, life: 0.8, s0: 0.5, s1: 1.6, a: 0.25, c0: GC.pebbles.dust, g: y - 0.2 });
         },
 
         sparks(x, y, z, n, sp) {
@@ -1380,6 +1614,7 @@ const DUST = [0.75, 0.52, 0.32];
         /** Rounds cooking off inside a burning wreck. */
         cookOff(x, y, z) {
           api.sparks(x, y, z, 14, 8);
+          if (fires) fires.flare(x, z);
           for (let i = 0; i < 4; i++) cloud(x, y, z, { vx: rnd(2), vy: rr(3, 6), vz: rnd(2), drag: 2, rise: 2, life: 3, s0: 1.2, s1: 5, a: 0.8, c0: SOOT, c1: SOOT2, heat: 1.8, burn: 0.7, fin: 0.03 });
           flash(x, y + 1, z, 120, 0.4);
         },
@@ -1418,19 +1653,32 @@ const DUST = [0.75, 0.52, 0.32];
          * One emission from a fire. k near 1 is a wreck fully ablaze; smaller values
          * are a damaged engine smoking.
          */
-        burn(x, y, z, k) {
+        burn(x, y, z, k, wreck) {
           k = k == null ? 0.4 : k;
+          // A wreck's fire burns out of its own openings; its smoke column is unchanged.
+          const fire = wreck && fires && distTo(x, z) < 160 ? fires.feed(wreck, k) : null;
+          if (fire) (x = fire.src.x), (y = fire.src.y), (z = fire.src.z);
           const g = groundAt(x, z, y - 2);
           const far = distTo(x, z);
           if (Math.random() < budget() * 1.2 + 0.1) {
             const big = k > 0.5;
-            cloud(x + rnd(0.5 * k + 0.2), y + (big ? 0.9 : 0), z + rnd(0.5 * k + 0.2), {
+            cloud(x + rnd(0.5 * k + 0.2), y + (big ? (fire ? 1.15 : 0.9) : 0), z + rnd(0.5 * k + 0.2), {
               vx: rnd(1.1) + Math.sin(clock * 0.7) * 0.6, vy: rr(2.5, 4) * (0.7 + k * 0.6), vz: rnd(1.1) + Math.cos(clock * 0.5) * 0.6, drag: 0.3, rise: 0.6 + 0.9 * k,
               life: big ? rr(7, 10) : rr(3.5, 5), s0: 0.9 + k * 0.9, s1: (4 + k * 13) * rr(0.8, 1.25), a: 0.36 + 0.3 * k,
-              c0: big ? SOOT : [0.09, 0.085, 0.08], c1: big ? SOOT2 : GREY, heat: big ? 0.75 : 0, burn: 0.9, spin: 0.3, fin: big ? 0.45 : 0.35, g,
+              c0: big ? SOOT : [0.09, 0.085, 0.08], c1: big ? SOOT2 : GREY, heat: big ? (fire ? 0.5 : 0.75) : 0, burn: fire ? 0.8 : 0.9, spin: 0.3, fin: big ? 0.45 : 0.35, g,
             });
           }
-          if (k > 0.42 && far < 160) {
+          if (fire) {
+            // Soot curling straight out of the openings ties the column to the hull.
+            const V = fire.vents[Math.random() < 0.6 ? 0 : 1 + Math.floor(Math.random() * 3)];
+            if (!K.on && far < 70 && V.now > 0.2 && Math.random() < budget()) {
+              const S = V;
+              cloud(S.at.x + S.nx * 0.35 + rnd(0.3), S.at.y + (S.v.side ? 0.7 : 1.0), S.at.z + S.nz * 0.35 + rnd(0.3), {
+                vx: S.nx * 0.8 + rnd(0.4), vy: rr(2.2, 3.2), vz: S.nz * 0.8 + rnd(0.4), drag: 0.6, rise: 1.6, life: rr(1.3, 2), s0: 0.7, s1: rr(2.6, 3.6), a: 0.5,
+                c0: SOOT, c1: SOOT, heat: 0.45, burn: 0.5, spin: 0.6, fin: 0.3, g,
+              });
+            }
+          } else if (k > 0.42 && far < 160) {
             for (let i = 0; i < (k > 0.5 ? 2 : 1); i++) {
               cloud(x + rnd(1.1 * k + 0.2), y + rnd(0.2), z + rnd(1.1 * k + 0.2), {
                 vx: rnd(0.4), vy: rr(2, 3.5), vz: rnd(0.4), drag: 0.5, life: rr(0.5, 0.9), s0: rr(1.1, 1.9) * (0.5 + k * 0.7), s1: 0.8 + k * 0.7,
@@ -1448,6 +1696,8 @@ const DUST = [0.75, 0.52, 0.32];
           if (s.life > 0.05 && !s.hold && s.peak > 50) return;
           s.l.position.set(x, y, z);
           s.peak = (K.on ? 150 : 22) * k * (0.8 + 0.12 * Math.sin(clock * 11) + 0.08 * Math.sin(clock * 17.3 + 1));
+          const fire = fires && !K.on && fires.glowAt(x, z);
+          if (fire) s.peak = 26 * k * (0.45 + 0.4 * Math.min(1.8, fire.light)) * (0.93 + 0.07 * Math.sin(clock * 9.1));
           s.life = s.max = 0.2;
           s.hold = true;
         },
@@ -1541,6 +1791,7 @@ const DUST = [0.75, 0.52, 0.32];
             glow.put(s.x, s.y, s.z, 4, 1.8, 0.6, 0.8, (K.on ? 1.8 : K.air ? 1.4 : 1) * (s.heavy ? 0.28 : 0.16), s.vx, s.vy, s.vz, 0.04);
             if ((s.heavy || K.on) && Math.random() < dt * (K.on ? 40 : 25)) cloud(s.x, s.y, s.z, { life: 1, s0: 0.3, s1: 1.3, a: 0.18, c0: GREY2, g: -1e4 });
           }
+          if (fires) fires.update(dt, cam);
           smoke.update(dt, cam);
           glow.update(dt);
 
@@ -1568,7 +1819,7 @@ const DUST = [0.75, 0.52, 0.32];
               b.rot += dt * 12;
               if (b.y < b.ground) {
                 b.y = b.ground;
-                b.vy *= -0.3;
+                b.vy *= b.soft ? 0 : -0.3;
                 b.vx *= 0.5;
                 b.vz *= 0.5;
                 if (b.vy < 1.2) b.rest = true;
@@ -1598,6 +1849,7 @@ const DUST = [0.75, 0.52, 0.32];
         },
 
         clear() {
+          if (fires) fires.clear();
           smoke.clear();
           glow.clear();
                     bits.length = trails.length = tracers.length = later.length = 0;

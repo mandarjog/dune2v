@@ -611,6 +611,7 @@
     init(three) {
       THREE = three;
       prepare();
+      if (D.FPIdle) D.FPIdle.init(three);
     },
 
     /** Read-only access for baking crowd poses. */
@@ -690,6 +691,7 @@
 
     /** Begin falling, letting the rifle drop to the ground. Returns how long the fall takes. */
     die(s) {
+      if (s.idle) D.FPIdle.release(s);
       D.FPSoldiers.play(s, DEATHS[(fallen += 1 + (Math.random() < 0.2 ? 1 : 0)) % DEATHS.length]);
       const a = s.actions[s.cur];
       a.setLoop(THREE.LoopOnce, 1);
