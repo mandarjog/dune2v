@@ -365,6 +365,7 @@
       cabin.hide = cabin.mesh.visible;
       cabin.mesh.visible = false;
       for (const v of worms.values()) v.falls.visible = false;
+      D.FPSoldiers.shade(false);
     };
     const restore = ao.restoreVisibility.bind(ao);
     ao.restoreVisibility = () => {
@@ -372,6 +373,7 @@
       cabin.mesh.visible = cabin.hide;
       backdrop.sky.visible = backdrop.horizon.visible = weather.group.visible = fx.group.visible = true;
       for (const v of worms.values()) v.falls.visible = true;
+      D.FPSoldiers.shade(true);
     };
     composer.addPass(ao);
     composer.addPass(new A.UnrealBloomPass(new THREE.Vector2(256, 256), 0.4, 0.45, 2.2));
@@ -1003,7 +1005,7 @@
     if (v.shadow === on || (cmd && v.u)) return;
     v.shadow = on;
     v.obj.traverse((o) => {
-      if (o.isMesh && o !== v.ring && o !== v.parts.contact) o.castShadow = on;
+      if (o.isMesh && o !== v.ring && o !== v.parts.contact && o.name !== 'soldierShade') o.castShadow = on;
     });
   }
 
@@ -1427,6 +1429,7 @@
       if (v.parts.soldiers.length) {
         const ss = v.parts.soldiers;
         for (let i = 1; i < ss.length; i++) ss[i].holder.visible = dist < 60;
+        D.FPSoldiers.plant(ss, v.obj, terrain, dist);
       }
       if (v.parts.soldiers.length && dist < 110) {
         v.animAcc = (v.animAcc || 0) + dt;

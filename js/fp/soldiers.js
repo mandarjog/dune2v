@@ -22,11 +22,11 @@
 
   const UNIFORM = {
     // Doughboy olive drab, M1917 helmet, Springfield.
-    usa: { cloth: '#6a6046', helmet: '#4e4a38', pack: '#645e48', boots: 0, kind: 'brodie', rifle: 1.1 },
+    usa: { cloth: '#6a6046', helmet: '#4e4a38', pack: '#645e48', web: '#7d7458', legs: [0.95, 0.88, 0.82], boots: 0, kind: 'brodie', rifle: 1.1 },
     // Feldgrau, Stahlhelm, tall boots, Gewehr 98.
-    ger: { cloth: '#5c6058', helmet: '#4b4e48', pack: '#5a4632', boots: 1, kind: 'stahl', rifle: 1.25 },
+    ger: { cloth: '#5c6058', helmet: '#4b4e48', pack: '#5a4632', web: '#3e2e22', legs: [0.86, 0.85, 0.9], boots: 1, kind: 'stahl', rifle: 1.25 },
     // Khaki serge, Brodie helmet, Lee-Enfield.
-    uk: { cloth: '#72624a', helmet: '#55524a', pack: '#726850', boots: 0, kind: 'brodie', rifle: 1.13 },
+    uk: { cloth: '#72624a', helmet: '#55524a', pack: '#726850', web: '#8c8468', legs: [0.92, 0.88, 0.86], boots: 0, kind: 'brodie', rifle: 1.13 },
   };
 
   // ---------- body ----------
@@ -51,7 +51,7 @@
     const I = src.index.array;
     for (let i = 0; i < I.length; i += 3) if (!isHelmet(I[i]) && !isHelmet(I[i + 1]) && !isHelmet(I[i + 2])) idx.push(I[i], I[i + 1], I[i + 2]);
     g.setIndex(idx);
-    // region: x = may be skin (face or hands), z = backpack, w = upper arm.
+    // region: x = may be skin (face or hands), y = openness to light, z = backpack, w = upper arm.
     const reg = new Float32Array(n * 4);
     const v = new THREE.Vector3();
     const si = g.attributes.skinIndex.array, sw = g.attributes.skinWeight.array;
@@ -75,38 +75,281 @@
     return g;
   }
 
-  function bodyMaterial(U, house) {
-    const m = new THREE.MeshStandardMaterial({ map: srcMat.map, normalMap: srcMat.normalMap, roughnessMap: srcMat.roughnessMap, roughness: 1.1, metalness: 0, side: THREE.DoubleSide });
-    const uni = { uCloth: { value: new THREE.Color(U.cloth) }, uPack: { value: new THREE.Color(U.pack) }, uBand: { value: house.clone().lerp(new THREE.Color('#6a5e4c'), 0.3) }, uBoots: { value: U.boots } };
+  // Each man in a squad wears one of these: [brightness, warmth, fade, dirt, skin tone, build].
+  const LOOKS = [
+    [0.86, -0.4, 0.1, 0.95, 0.72, 1.03],
+    [1.12, 0.5, 0.7, 0.45, 1.0, 0.97],
+    [0.97, 0.8, 0.3, 0.75, 0.86, 1.0],
+    [1.04, -0.8, 0.5, 0.6, 0.62, 1.04],
+    [0.92, 0.2, 0.85, 1.0, 0.92, 0.96],
+  ];
+  let made = 0;
+
+  /** Tileable wear: r broad mottling, g blotches, b wool grain, a creases. */
+  function wearTexture() {
+    const N = 256;
+    let seed = 1917;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const lattice = (fx, fy) => {
+      const L = new Float32Array(fx * fy).map(rnd);
+      return (x, y) => {
+        const u = (x / N) * fx, v = (y / N) * fy;
+        const i = Math.floor(u), j = Math.floor(v);
+        let a = u - i, b = v - j;
+        a = a * a * (3 - 2 * a); b = b * b * (3 - 2 * b);
+        const i0 = i % fx, i1 = (i + 1) % fx, j0 = (j % fy) * fx, j1 = ((j + 1) % fy) * fx;
+        return (L[j0 + i0] * (1 - a) + L[j0 + i1] * a) * (1 - b) + (L[j1 + i0] * (1 - a) + L[j1 + i1] * a) * b;
+      };
+    };
+    const fbm = (f, oct, sy) => {
+      const ls = [];
+      for (let o = 0; o < oct; o++) ls.push(lattice(f << o, (sy || f) << o));
+      const out = new Float32Array(N * N);
+      let lo = 9, hi = -9;
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+        let s = 0, w = 1;
+        for (const l of ls) (s += l(x, y) * w), (w *= 0.55);
+        out[y * N + x] = s; lo = Math.min(lo, s); hi = Math.max(hi, s);
+      }
+      return out.map((s) => Math.max(0, Math.min(1, ((s - lo) / (hi - lo) - 0.5) * 1.3 + 0.5)));
+    };
+    const ch = [fbm(4, 4), fbm(8, 4), fbm(64, 2), fbm(3, 3, 10)];
+    const d = new Uint8Array(N * N * 4);
+    for (let i = 0; i < N * N; i++) {
+      const x = i % N, y = (i / N) | 0;
+      const twill = ((x + y) & 3) < 2 ? 0.08 : -0.08;
+      d[i * 4] = ch[0][i] * 255;
+      d[i * 4 + 1] = ch[1][i] * 255;
+      d[i * 4 + 2] = Math.max(0, Math.min(1, ch[2][i] * 0.7 + rnd() * 0.3 + twill)) * 255;
+      d[i * 4 + 3] = ch[3][i] * 255;
+    }
+    const t = new THREE.DataTexture(d, N, N);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.magFilter = THREE.LinearFilter;
+    t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.generateMipmaps = true;
+    t.needsUpdate = true;
+    return t;
+  }
+
+  /** Rough self-occlusion of the body at rest, stored in region.y. */
+  function bakeOcclusion(g) {
+    const p = g.attributes.position.array, nr = g.attributes.normal.array, reg = g.attributes.region.array;
+    const I = g.index.array;
+    const C = 0.03, W = 40, H = 64;
+    const grid = new Uint8Array(W * H * W);
+    const cell = (x, y, z) => {
+      const i = Math.floor(x / C) + 20, j = Math.floor(y / C) + 2, k = Math.floor(z / C) + 20;
+      return i < 0 || j < 0 || k < 0 || i >= W || j >= H || k >= W ? -1 : (j * W + k) * W + i;
+    };
+    for (let t = 0; t < I.length; t += 3) {
+      const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
+      for (const [u, v] of [[0, 0], [0.5, 0], [0, 0.5], [0.5, 0.5], [0.33, 0.33]]) {
+        const w = 1 - u - v;
+        const q = cell(p[a] * w + p[b] * u + p[c] * v, p[a + 1] * w + p[b + 1] * u + p[c + 1] * v, p[a + 2] * w + p[b + 2] * u + p[c + 2] * v);
+        if (q >= 0) grid[q] = 1;
+      }
+    }
+    const dirs = [];
+    for (let i = 0; i < 14; i++) {
+      const y = 1 - (2 * (i + 0.5)) / 14, r = Math.sqrt(1 - y * y), a = i * 2.4;
+      dirs.push([Math.cos(a) * r, y, Math.sin(a) * r]);
+    }
+    const n = p.length / 3;
+    for (let i = 0; i < n; i++) {
+      const x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2];
+      const nx = nr[i * 3], ny = nr[i * 3 + 1], nz = nr[i * 3 + 2];
+      let occ = 0, tot = 0;
+      for (const d of dirs) {
+        const w = d[0] * nx + d[1] * ny + d[2] * nz;
+        if (w < 0.25) continue;
+        tot += w;
+        for (let s = 0.06; s < 0.2; s += 0.03) {
+          const q = cell(x + nx * 0.02 + d[0] * s, y + ny * 0.02 + d[1] * s, z + nz * 0.02 + d[2] * s);
+          if (q >= 0 && grid[q]) { occ += w * (1.2 - s * 3); break; }
+        }
+      }
+      reg[i * 4 + 1] = tot ? Math.max(0.35, 1 - (occ / tot) * 1.1) : 1;
+    }
+    // Smooth across neighbours.
+    const sum = new Float32Array(n), cnt = new Float32Array(n);
+    for (let t = 0; t < I.length; t += 3) for (let e = 0; e < 3; e++) {
+      const a = I[t + e], b = I[t + ((e + 1) % 3)];
+      sum[a] += reg[b * 4 + 1]; cnt[a]++;
+      sum[b] += reg[a * 4 + 1]; cnt[b]++;
+    }
+    for (let i = 0; i < n; i++) if (cnt[i]) reg[i * 4 + 1] = (reg[i * 4 + 1] + sum[i] / cnt[i]) / 2;
+  }
+
+  function bodyMaterial(U, house, look) {
+    const L = LOOKS[look || 0];
+    const m = new THREE.MeshStandardMaterial({ map: srcMat.map, normalMap: srcMat.normalMap, roughness: 1, metalness: 0, side: THREE.DoubleSide });
+    m.normalScale.set(1.5, 1.5);
+    const cloth = new THREE.Color(U.cloth);
+    cloth.r *= 1 + L[1] * 0.07; cloth.b *= 1 - L[1] * 0.1;
+    const grey = cloth.r * 0.3 + cloth.g * 0.59 + cloth.b * 0.11;
+    cloth.lerp(new THREE.Color(grey * 1.12, grey * 1.04, grey * 0.92), L[2] * 0.4).multiplyScalar(L[0]);
+    const uni = {
+      uCloth: { value: cloth },
+      uLegs: { value: cloth.clone().multiply(new THREE.Color(...U.legs)) },
+      uWeb: { value: new THREE.Color(U.web).multiplyScalar(0.9 + (L[0] - 0.9) * 0.6) },
+      uPack: { value: new THREE.Color(U.pack).multiplyScalar(1.04 - (L[0] - 1) * 0.5) },
+      uBand: { value: house.clone().lerp(new THREE.Color('#6a5e4c'), 0.45).multiplyScalar(0.72) },
+      uBoots: { value: U.boots },
+      uWear: { value: shared.wear },
+      uLook: { value: new THREE.Vector4(L[3], L[4], (look || 0) * 0.37, (look || 0) * 0.61) },
+    };
     m.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, uni);
       sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute vec4 region; varying vec4 vR; varying vec3 vRest;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvR = region; vRest = position;');
+        .replace('#include <common>', '#include <common>\nattribute vec4 region; varying vec4 vR; varying vec3 vRest; varying vec3 vRN;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvR = region; vRest = position; vRN = normal;');
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying vec4 vR; varying vec3 vRest; uniform vec3 uCloth; uniform vec3 uPack; uniform vec3 uBand; uniform float uBoots;')
+        .replace('#include <common>', '#include <common>\nvarying vec4 vR; varying vec3 vRest; varying vec3 vRN; uniform vec3 uCloth; uniform vec3 uLegs; uniform vec3 uWeb; uniform vec3 uPack; uniform vec3 uBand; uniform float uBoots; uniform sampler2D uWear; uniform vec4 uLook;')
         .replace(
           '#include <map_fragment>',
           `#include <map_fragment>
           vec3 c = diffuseColor.rgb;
           float lum = dot(c, vec3(0.3, 0.59, 0.11));
-          float skin = step(0.5, vR.x) * smoothstep(1.25, 1.6, c.r / max(c.g, 0.002));
+          float avg = dot(texture2D(map, vMapUv, 4.0).rgb, vec3(0.3, 0.59, 0.11));
+          float cav = clamp(lum / max(avg, 0.01), 0.6, 1.4);
+          float rg = c.r / max(c.g, 0.002);
+          float skin = step(0.5, vR.x) * smoothstep(1.25, 1.6, rg);
           skin = max(skin, step(0.5, vR.x) * step(vRest.y, 1.4));
-          vec3 tint = mix(uCloth, uPack, vR.z);
-          vec3 o = tint * 0.8 * pow(clamp(lum / 0.13, 0.2, 2.4), 1.25);
-          o = mix(o, c * 0.65, 0.12);
-          float boot = max(1.0 - step(0.1, vRest.y), uBoots * (1.0 - step(0.44, vRest.y)));
-          o = mix(o, vec3(0.05, 0.035, 0.025) * clamp(lum / 0.12, 0.6, 2.0) * mix(1.3, 0.6, uBoots), boot);
-          float band = step(0.5, vR.w) * step(0.22, vRest.x) * step(abs(vRest.y - 1.27), 0.03);
-          o = mix(o, uBand * clamp(lum / 0.13, 0.5, 1.6), band);
-          o = mix(o, mix(vec3(lum), c, 0.75) * vec3(0.72, 0.66, 0.62), skin);
-          // Earth on the legs.
-          float dirt = (1.0 - smoothstep(0.05, 0.7, vRest.y + (lum - 0.13) * 2.0)) * 0.55;
-          diffuseColor.rgb = mix(o, vec3(0.3, 0.22, 0.14), dirt);`
+          float y = vRest.y, ax = abs(vRest.x);
+          vec3 rn = normalize(vRN);
+          // Wear lies in the body's own frame so it moves with the limbs.
+          vec2 wq = vec2(vRest.x + vRest.z * 0.8, vRest.y + vRest.z * 0.45) + uLook.zw;
+          vec4 w1 = texture2D(uWear, wq * 1.3);
+          vec4 w2 = texture2D(uWear, wq * 4.1 + 0.5);
+          float grain = texture2D(uWear, vMapUv * 9.0).b - 0.5;
+          float crease = w2.a - 0.5;
+
+          float shade = 0.9 * pow(clamp(lum / 0.13, 0.2, 2.4), 1.25) * mix(1.0, cav, 0.55);
+          float legs = smoothstep(2.85, 3.15, c.g / max(c.b, 0.002)) * (1.0 - step(0.84, y)) * step(0.4, y);
+          vec3 tint = mix(mix(uCloth, uLegs, legs), uPack, vR.z);
+          // Sun-faded and sweat-darkened patches.
+          tint *= 0.88 + 0.24 * w1.r;
+          tint = mix(tint, vec3(dot(tint, vec3(0.33))) * 1.08, smoothstep(0.45, 0.9, w1.g) * 0.25);
+          vec3 o = tint * shade;
+          o = mix(o, c * 0.65, 0.08);
+          // Straps and belt stand out pale in the source paint.
+          float web = smoothstep(0.185, 0.225, lum) * step(0.85, y) * step(y, 1.46) * (1.0 - smoothstep(0.17, 0.21, ax)) * (1.0 - vR.z);
+          o = mix(o, uWeb * clamp(lum / 0.22, 0.7, 1.3) * cav, web * 0.75);
+          // Puttees.
+          float puttee = (1.0 - smoothstep(0.42, 0.46, y)) * (1.0 - uBoots);
+          o = mix(o, o * vec3(0.86, 0.84, 0.8), puttee);
+          o *= 1.0 + grain * 0.32 + crease * 0.22;
+          float boot = max(1.0 - step(0.12, y) * (1.0 - step(lum, 0.08) * step(y, 0.16)), uBoots * (1.0 - step(0.44, y)));
+          vec3 leather = vec3(0.05, 0.035, 0.025) * clamp(lum / 0.12, 0.9, 1.6) * mix(1.2, 0.62, uBoots);
+          leather *= (0.9 + 0.5 * w2.g) * mix(1.0, cav, 0.6);
+          o = mix(o, leather, boot);
+          float band = step(0.5, vR.w) * step(0.22, vRest.x) * (1.0 - smoothstep(0.024, 0.03, abs(y - 1.27) + (w2.g - 0.5) * 0.012));
+          o = mix(o, uBand * clamp(lum / 0.13, 0.5, 1.4) * (0.75 + 0.4 * w1.g + grain * 0.5), band);
+          // Weathered skin.
+          float face = step(1.4, y);
+          vec3 sk = mix(vec3(lum), c, 0.62) * vec3(0.64, 0.53, 0.45) * (0.6 + 0.45 * uLook.y);
+          sk *= (0.9 + 0.2 * w2.r) * mix(1.0, cav, 0.8);
+          sk = mix(sk, sk * vec3(0.7, 0.62, 0.55), smoothstep(0.55, 0.8, w1.g) * uLook.x * 0.6);
+          o = mix(o, sk, skin);
+          // Earth caked on the legs and knees, dust settled on the shoulders.
+          float dk = uLook.x;
+          float blot = (w1.g - 0.5) * 0.3 + (w2.r - 0.5) * 0.2 + (lum - 0.15) * 1.0;
+          float dirt = (1.0 - smoothstep(-0.15, 0.4 + 0.4 * dk, y + blot)) * (0.45 + 0.3 * dk) * (1.0 - 0.25 * uBoots);
+          float knee = (1.0 - smoothstep(0.04, 0.14, abs(y - 0.5) + blot * 0.2)) * smoothstep(0.1, 0.7, rn.z) * dk * 0.45;
+          float settle = smoothstep(0.35, 0.9, rn.y) * smoothstep(0.2, 0.8, w2.r) * (0.12 + 0.22 * dk);
+          float film = smoothstep(0.45, 0.95, w1.r * 0.6 + w2.r * 0.45) * 0.2 * dk;
+          dirt = clamp(max(max(dirt, knee), max(settle, film)), 0.0, 0.8) * (1.0 - skin * 0.85) * (1.0 - band * 0.5);
+          vec3 earth = vec3(0.27, 0.2, 0.13) * (0.85 + 0.3 * w2.b) * mix(1.0, cav, 0.8) * mix(0.8, 1.1, clamp(lum / 0.16, 0.0, 1.0));
+          // Grime gathers in the folds.
+          o *= mix(0.82, 1.0, smoothstep(0.6, 0.95, cav));
+          diffuseColor.rgb = mix(o, earth, dirt);
+          float sAO = vR.y * mix(0.75, 1.0, smoothstep(0.0, 0.35, y));
+          sAO *= 1.0 - 0.3 * face * smoothstep(1.52, 1.6, y);
+          float wool = (1.0 - skin) * (1.0 - boot);`
         )
-        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(mix(roughnessFactor, 0.6, boot * uBoots), 0.5, 1.0);');
+        .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+          roughnessFactor = mix(0.97, mix(0.55, 0.8, w2.g), boot);
+          roughnessFactor = mix(roughnessFactor, 0.72 + w2.g * 0.15, skin);
+          roughnessFactor = mix(roughnessFactor, 1.0, dirt);`)
+        .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+          normal = normalize(normal + vec3(grain, crease * 0.6 + (w2.b - 0.5) * 0.5, 0.0) * 0.35 * wool);`)
+        .replace('#include <aomap_fragment>', `#include <aomap_fragment>
+          float spec = mix(0.8, 0.3, max(wool, dirt));
+          reflectedLight.indirectDiffuse *= mix(1.0, sAO, 0.8);
+          reflectedLight.directDiffuse *= mix(1.0, sAO, 0.45);
+          reflectedLight.indirectSpecular *= sAO * spec;
+          reflectedLight.directSpecular *= spec;
+          // Soft nap of wool at grazing angles.
+          float nap = 1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+          reflectedLight.directDiffuse *= 1.0 + nap * nap * 0.35 * wool;`);
     };
     m.customProgramCacheKey = () => 'ww1-soldier';
+    return m;
+  }
+
+  /** Painted steel and wood: mottled, scuffed and dusty. */
+  function kitMaterial(helm) {
+    const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: helm ? 0.8 : 0.6, metalness: 0, side: THREE.DoubleSide });
+    m.onBeforeCompile = (sh) => {
+      sh.uniforms.uWear = { value: shared.wear };
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vK;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvK = position;');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vK; uniform sampler2D uWear;')
+        .replace('#include <color_fragment>', '#include <color_fragment>\n' + (helm ? `
+          vec2 kq = vec2(vK.x + vK.y * 0.6, vK.z - vK.y * 0.7);
+          vec4 k1 = texture2D(uWear, kq * 3.0);
+          vec4 k2 = texture2D(uWear, kq * 11.0);
+          float shell = step(0.035, diffuseColor.g);
+          float kDust = smoothstep(0.08, 0.19, vK.y + (k1.g - 0.5) * 0.12) * (0.15 + 0.25 * k2.r) * shell;
+          float kChip = smoothstep(0.72, 0.8, k2.g * 0.6 + k2.b * 0.45) * shell;
+          diffuseColor.rgb *= 0.85 + 0.35 * k1.r + (k2.b - 0.5) * 0.4;
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.09, 0.06, 0.04), kChip * 0.6);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.24, 0.18, 0.12), kDust);
+          float kR = mix(0.85, 0.62 + 0.3 * k1.g, shell);
+          kR = mix(kR, 1.0, kDust);
+          float kS = mix(0.3, 0.75, shell) * (1.0 - kDust);` : `
+          float steel = step(diffuseColor.r, diffuseColor.g * 1.3);
+          vec4 k1 = texture2D(uWear, vec2(vK.z * 0.8, (vK.x + vK.y) * 9.0));
+          vec4 k2 = texture2D(uWear, vec2(vK.z * 5.0, (vK.x - vK.y) * 5.0));
+          diffuseColor.rgb *= mix(0.6 + 0.9 * k1.g, 0.8 + 0.6 * k2.g, steel);
+          float kDust = smoothstep(0.5, 0.8, k2.r) * 0.25;
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.2, 0.15, 0.1), kDust);
+          float kR = mix(0.6, 0.45 + 0.2 * k2.g, steel);
+          float kS = 0.8;`))
+        .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = kR;')
+        .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectSpecular *= kS; reflectedLight.directSpecular *= kS;');
+    };
+    m.customProgramCacheKey = () => (helm ? 'ww1-helmet' : 'ww1-rifle');
+    return m;
+  }
+
+  /** Soft shade on the ground under a man's feet. */
+  function contactBlob() {
+    if (!shared.blob) {
+      const N = 64, d = new Uint8Array(N * N * 4);
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+        const r = Math.hypot(x - 31.5, y - 31.5) / 31.5;
+        const a = Math.max(0, 1 - r);
+        const q = Math.min(1, a * 1.2);
+        d[(y * N + x) * 4 + 3] = 165 * q * q * (3 - 2 * q);
+      }
+      const t = new THREE.DataTexture(d, N, N);
+      t.magFilter = t.minFilter = THREE.LinearFilter;
+      t.needsUpdate = true;
+      shared.blob = {
+        mat: new THREE.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
+        geo: new THREE.PlaneGeometry(1.2, 1.45).rotateX(-Math.PI / 2),
+      };
+    }
+    const m = new THREE.Mesh(shared.blob.geo, shared.blob.mat);
+    m.name = 'soldierShade';
+    m.position.set(0, 0.04, -0.06);
+    m.renderOrder = 1;
+    m.rotation.order = 'YXZ';
+    m.raycast = () => {};
     return m;
   }
 
@@ -150,8 +393,15 @@
       }
       g.computeVertexNormals();
     }
-    const inner = new THREE.SphereGeometry(0.1, 12, 8).scale(0.9, 1, 1.05);
-    return painted([[g, c, 0, 0, 0.01], [inner, '#2a2018', 0, 0.07, 0.01], [new THREE.TorusGeometry(0.078, 0.005, 4, 10, Math.PI), '#2e2218', 0, 0.08, 0.02, 0, 0, Math.PI]]);
+    const inner = new THREE.SphereGeometry(0.1, 12, 8).scale(0.86, 1, 1.0);
+    // Tuck the lower front in so the face shows under the brim.
+    const ip = inner.attributes.position;
+    for (let i = 0; i < ip.count; i++) {
+      const y = ip.getY(i);
+      if (y < 0) ip.setXYZ(i, ip.getX(i), y * 0.75, ip.getZ(i) > 0 ? ip.getZ(i) * (1 + y * 6) : ip.getZ(i));
+    }
+    inner.computeVertexNormals();
+    return painted([[g, c, 0, 0, 0.01], [inner, '#3a2c22', 0, 0.07, 0.005], [new THREE.TorusGeometry(0.078, 0.005, 4, 10, Math.PI), '#2e2218', 0, 0.08, 0.02, 0, 0, Math.PI]]);
   }
 
   /** Rifle in asset space pointing +z, origin at the trigger hand. */
@@ -284,6 +534,8 @@
     shared.armBones = { hands: new Set([bones.indexOf('LeftHand'), bones.indexOf('RightHand')]), upper: bones.indexOf('LeftUpperArm') };
     srcMat = mesh.material;
     geo = prepareBody(mesh.geometry);
+    bakeOcclusion(geo);
+    shared.wear = wearTexture();
     mesh.geometry = geo;
     mesh.name = 'soldierBody';
     mesh.castShadow = true;
@@ -311,7 +563,8 @@
     clips.carry = carryStand(src['rifle-idle'], carry);
     for (const k of DEATHS) clips[k] = src[k];
 
-    shared.kit = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.15, side: THREE.DoubleSide });
+    shared.kit = kitMaterial(false);
+    shared.helm = kitMaterial(true);
   }
 
   /** Standing lower body with the arms carrying the rifle across the chest. */
@@ -323,7 +576,7 @@
   }
 
   function attach(model, bone, geometry, name) {
-    const m = new THREE.Mesh(geometry, shared.kit);
+    const m = new THREE.Mesh(geometry, name === 'helmet' ? shared.helm : shared.kit);
     m.name = name;
     m.castShadow = true;
     m.receiveShadow = true;
@@ -331,15 +584,19 @@
     return m;
   }
 
+  function lookMaterial(owner, look) {
+    const key = 'm:' + owner + ':' + look;
+    if (!shared[key]) shared[key] = bodyMaterial(UNIFORM[D.FPWW1.nationOf(owner)], new THREE.Color(D.Seats && D.Seats.color ? D.Seats.color(owner) : '#4a90d9'), look);
+    return shared[key];
+  }
+
   function template(owner, kind) {
     const key = owner + ':' + kind;
     if (templates.has(key)) return templates.get(key);
     const id = D.FPWW1.nationOf(owner);
     const U = UNIFORM[id];
-    const mkey = 'm:' + owner;
-    if (!shared[mkey]) shared[mkey] = bodyMaterial(U, new THREE.Color(D.Seats && D.Seats.color ? D.Seats.color(owner) : '#4a90d9'));
     const t = D.FPAssets.SkeletonUtils.clone(base);
-    t.getObjectByName('soldierBody').material = shared[mkey];
+    t.getObjectByName('soldierBody').material = lookMaterial(owner, 0);
     attach(t, 'Head', (shared['h:' + id] = shared['h:' + id] || helmet(U)), 'helmet');
     const rkey = 'r:' + id + kind;
     const r = attach(t, 'RightHand', (shared[rkey] = shared[rkey] || rifle(U, kind)), 'rifle');
@@ -372,8 +629,12 @@
       for (const k in clips) actions[k] = mixer.clipAction(clips[k]);
       const s = { holder, model, mixer, actions, cur: null, rifle: model.getObjectByName('rifle'), still: Math.random() * 6, heavy: kind === 'trooper' };
       // No two men stand quite alike.
-      holder.scale.setScalar(0.96 + Math.random() * 0.08);
+      const look = made++ % LOOKS.length;
+      model.getObjectByName('soldierBody').material = lookMaterial(owner, look);
+      const tall = 0.96 + Math.random() * 0.08, wide = tall * LOOKS[look][5];
+      holder.scale.set(wide, tall, wide);
       holder.rotation.y = (Math.random() - 0.5) * 0.16;
+      holder.add((s.shade = contactBlob()));
       D.FPSoldiers.play(s, 'carry');
       mixer.update(Math.random() * 2);
       return s;
@@ -401,6 +662,32 @@
       s.mixer.update(dt);
     },
 
+    /** Show or hide the shade under every man's feet. */
+    shade(on) {
+      if (shared.blob) shared.blob.mat.visible = on;
+    },
+
+    /** Stand each man of a squad on the ground beneath him. */
+    plant(ss, root, terrain, dist) {
+      const yaw = root.rotation.y, c = Math.cos(yaw), sn = Math.sin(yaw);
+      const near = dist < 70;
+      const at = ss[0].at || (ss[0].at = {});
+      if (dist > 110) { for (const s of ss) s.shade.visible = false; at.x = null; return; }
+      if (at.x === root.position.x && at.z === root.position.z && at.yaw === yaw && at.near === near) return;
+      at.x = root.position.x; at.z = root.position.z; at.yaw = yaw; at.near = near;
+      for (const s of ss) {
+        s.shade.visible = near;
+        const h = s.holder.position;
+        const x = root.position.x + h.x * c + h.z * sn, z = root.position.z - h.x * sn + h.z * c;
+        const g = terrain.heightAt(x, z);
+        h.y = g - root.position.y - 0.02;
+        if (!s.shade.visible) continue;
+        const a = yaw + s.holder.rotation.y, ca = Math.cos(a), sa = Math.sin(a);
+        s.shade.rotation.z = Math.atan2(terrain.heightAt(x + ca * 0.5, z - sa * 0.5) - g, 0.5);
+        s.shade.rotation.x = -Math.atan2(terrain.heightAt(x + sa * 0.5, z + ca * 0.5) - g, 0.5);
+      }
+    },
+
     /** Begin falling, letting the rifle drop to the ground. Returns how long the fall takes. */
     die(s) {
       D.FPSoldiers.play(s, DEATHS[(fallen += 1 + (Math.random() < 0.2 ? 1 : 0)) % DEATHS.length]);
@@ -410,6 +697,8 @@
       s.mixer.timeScale = 1.2 + Math.random() * 0.3;
       a.time = s.cur === 'death-a' ? 1.3 : 0.2; // skip the pause before the knees give way
       s.holder.rotation.y += (Math.random() - 0.5) * 0.5;
+      s.shade.visible = false;
+      s.holder.position.y = 0;
       s.holder.add(s.rifle);
       s.rifle.position.set(0.45, 0.03, -0.2);
       s.rifle.rotation.set(0, 2.6 + Math.random(), Math.PI / 2, 'YXZ');
