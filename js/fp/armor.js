@@ -440,8 +440,12 @@
            reflectedLight.indirectDiffuse *= kO * kFill; reflectedLight.indirectSpecular *= kO * kGl; reflectedLight.directSpecular *= kGl;`);
         return;
       }
+      // Batched tanks of the command view carry their own weathering in the instance color.
+      const far = !!scheme.side;
+      const F = (a, b) => (far ? a : b);
       sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute vec4 surf; attribute float occ; varying vec4 vS; varying float vOcc; varying vec3 vP; varying vec3 vN;')
+        .replace('#include <common>', '#include <common>\nattribute vec4 surf; attribute float occ; varying vec4 vS; varying float vOcc; varying vec3 vP; varying vec3 vN;' + F(' varying vec3 vW;', ''))
+        .replace('#include <color_vertex>', F('vColor = vec3(color.rgb); vW = instanceColor;', '#include <color_vertex>'))
         .replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
@@ -454,21 +458,26 @@
           varying vec4 vS; varying float vOcc; varying vec3 vP; varying vec3 vN;
           uniform sampler2D tOcc; uniform sampler2D tDet; uniform vec3 camoA; uniform vec3 camoB; uniform float camoK; uniform float camoLine; uniform float burnt; uniform vec3 sideCol; uniform vec4 sideBand;
           ${NOISE}
-          float kR = 0.8; float kM = 0.0; float kN = 1.0; float kO = 1.0;`
+          float kR = 0.8; float kM = 0.0; float kN = 1.0; float kO = 1.0;${F(' varying vec3 vW;', '')}`
         )
         .replace('#include <map_fragment>', '')
         .replace(
           '#include <color_fragment>',
-          `#include <color_fragment>
+          `${F('diffuseColor.rgb *= vColor.rgb;', '#include <color_fragment>')}
           float kind = floor(vS.x + 0.5);
           vec3 col = diffuseColor.rgb;
           vec2 uv = vMapUv;
           vec3 det = texture2D(tDet, uv * 1.7).rgb - 0.5;
-          vec3 det2 = texture2D(tDet, uv.yx * 0.43 + 0.31).rgb - 0.5;
+          vec3 det2 = texture2D(tDet, uv.yx * 0.43 + 0.31${F(' + vW.xy', '')}).rgb - 0.5;
           vec3 N0 = normalize(vN);
           float height = vS.z;
           float wear = 0.0;
           float dusty = 1.0;
+          ${F(`// vW: x shifts the weathering and sets the shade, y how dusty, z how worn.
+          vec2 wp = vec2(vP.z + vP.x * 0.8, height + vP.x * 0.6) + vW.xy * 7.0;
+          float broad = textureLod(tDet, wp * 0.09, 4.5).r - 0.5;
+          float mid = textureLod(tDet, wp * 0.24 + 0.5, 3.5).r - 0.5;
+          float mark = 0.0;`, '')}
           if (kind < 1.5 || kind == 7.0) {
             // Painted steel.
             vec3 tx = texture2D(map, uv).rgb;
@@ -477,25 +486,41 @@
             float grime = kind < 0.5 ? tx.g : clamp(det2.r * 1.6 + 0.1, 0.0, 1.0);
             float chip = kind < 0.5 ? tx.b : clamp((det.r + det2.r) * 2.2 - 0.25, 0.0, 1.0) * (kind == 7.0 ? 0.55 : 1.0);
             if (camoK > 0.0 && vS.w > 0.0) {
-              vec3 q = vec3(vP.x + vP.z * 0.37, height, vP.z - vP.x * 0.21) * camoK;
+              vec3 q = vec3(vP.x + vP.z * 0.37, height, vP.z - vP.x * 0.21) * camoK${F(' + vW.xzy * 11.0', '')};
               float n1 = kn(q) * 0.7 + kn(q * 2.6 + 4.0) * 0.3;
               float n2 = kn(q * 1.2 + 17.0) * 0.7 + kn(q * 3.0 + 9.0) * 0.3;
               float e = camoLine > 0.5 ? 0.006 : 0.05;
+              ${F('e = max(e, min(fwidth(n1), 0.12));', '')}
               float a1 = smoothstep(0.52 - e, 0.52 + e, n1);
               float a2 = smoothstep(0.56 - e, 0.56 + e, n2);
               col = mix(col, camoA, a1);
               col = mix(col, camoB, a2 * (1.0 - a1));
               float ln = max(1.0 - smoothstep(0.006, 0.014, abs(n1 - 0.52)), (1.0 - smoothstep(0.006, 0.014, abs(n2 - 0.56))) * (1.0 - a1));
-              col *= 1.0 - ln * camoLine * 0.7;
+              col *= 1.0 - ln * camoLine * ${F('0.7 * (1.0 - smoothstep(0.01, 0.06, fwidth(n1)))', '0.7')};
             }
             if (sideBand.w > 0.0) {
               // Recognition paint: a wash over the plate and a broad band across the deck.
               float lumC = dot(col, vec3(0.333));
-              col = mix(col, sideCol * (0.5 + lumC * 2.5), sideBand.w);
+              ${F(`// Each tank left the works its own shade and has faded in its own way.
+              if (kind < 6.5) {
+                col = max(mix(vec3(lumC), col, 1.15), 0.0);
+                col *= mix(vec3(1.08, 1.0, 0.9), vec3(0.93, 1.0, 1.07), fract(vW.x * 7.3)) * (0.84 + 0.32 * vW.x);
+                col *= mix(0.86, 1.14, clamp(0.5 + broad * 4.0 + mid * 2.0, 0.0, 1.0));
+              }
+              float lumW = dot(col, vec3(0.333));
+              col = mix(col, sideCol * (0.4 + lumW * 3.4), sideBand.w * 0.95);
+              float ragged = mid * 0.8 + det2.r * 0.4;
+              float band = (1.0 - smoothstep(sideBand.y, sideBand.y + 0.1, abs(vP.z - sideBand.x) + ragged)) * smoothstep(-0.1, 0.5, N0.y + 0.15) * step(sideBand.z, height);
+              // Brushed on over the plate, so its seams and shading show through.
+              float cover = band * clamp(0.9 - vW.z * 0.12 + broad * 1.2, 0.7, 0.94);
+              col = mix(col, sideCol * (0.95 + lumC * 2.0) * (1.0 + mid * 1.2), cover);
+              mark = band;
+              dusty = mix(0.6, 0.2, band);
+              det2.r *= 1.0 - band * 0.4;`, `col = mix(col, sideCol * (0.5 + lumC * 2.5), sideBand.w);
               float band = (1.0 - smoothstep(sideBand.y, sideBand.y + 0.08, abs(vP.z - sideBand.x))) * smoothstep(-0.1, 0.5, N0.y + 0.15) * step(sideBand.z, height);
               col = mix(col, sideCol * 1.35, band * 0.85);
               dusty = 0.45 * (1.0 - band);
-              det2.r *= 1.0 - band * 0.7;
+              det2.r *= 1.0 - band * 0.7;`)}
             }
             col *= 1.0 + pv * 1.1 + det2.r * 0.5;
             float side = 1.0 - abs(N0.y);
@@ -509,6 +534,7 @@
             kO = oc.r;
             col *= mix(0.45, 1.0, oc.r);
             kN = kind < 0.5 ? 1.3 : 0.0;
+            ${F('kM *= 0.5; kR = max(kR, 0.55);', '')}
           } else if (kind < 3.5) {
             // Bare steel and track links, part burnished and part rust.
             float v = det.r + det2.r * 0.8;
@@ -518,6 +544,8 @@
             kR = mix(0.45, 0.85, rust) + det.r * 0.5;
             kN = 0.0;
             if (kind > 2.5) dusty = 1.25;
+            ${F(`// Dark running gear sets off the painted hull.
+            if (kind > 2.5) { col = mix(col, vec3(dot(col, vec3(0.333))), 0.5) * 0.7; kM = 0.3; kR = 0.7; dusty = 0.6; }`, '')}
           } else if (kind < 4.5) {
             col *= 1.0 + det.g * 1.6 + det2.r * 0.5; kR = 0.85; kN = 0.0;
           } else if (kind < 5.5) {
@@ -531,8 +559,12 @@
           float n3 = det2.r * 2.5 + det.r * 1.5;
           float low = 1.0 - smoothstep(0.0, 1.7, height + n3 * 0.9);
           float up = smoothstep(0.3, 1.0, N0.y);
-          float dust = clamp((low * 0.62 + up * 0.26) * (0.75 + n3) * dusty, 0.0, 0.78);
-          col = mix(col, vec3(0.36, 0.26, 0.16) * (1.0 + det.r * 0.8), dust);
+          ${F(`float cake = 1.0 - smoothstep(0.2, 1.0 + vW.y * 0.9, height + n3 * 0.6 + broad * 2.0);
+          float drift = up * clamp(0.02 + vW.y * 0.3 + broad * 3.0 + mid * 2.0, 0.0, 0.6);
+          float dust = clamp(max(cake * (0.4 + vW.y * 0.3), drift) * dusty, 0.0, 0.75);
+          col = mix(col, mix(vec3(0.2, 0.14, 0.085), vec3(0.36, 0.26, 0.16), clamp(up + height * 0.3, 0.0, 1.0)) * (1.0 + det.r * 0.8), dust);`,
+          `float dust = clamp((low * 0.62 + up * 0.26) * (0.75 + n3) * dusty, 0.0, 0.78);
+          col = mix(col, vec3(0.36, 0.26, 0.16) * (1.0 + det.r * 0.8), dust);`)}
           kR = mix(kR, 1.0, dust);
           kM *= 1.0 - dust;
           if (burnt > 0.5) {
@@ -542,8 +574,15 @@
             col = kind > 3.5 && kind < 6.5 ? vec3(0.015) : mix(ch, col * 0.5, smoothstep(0.68, 0.8, 1.0 - b1) * 0.7) * mix(0.6, 1.0, kO);
             kR = 0.85; kM = 0.15;
           }
-          kO *= vOcc;
-          diffuseColor.rgb = col * mix(0.55, 1.0, vOcc);`
+          ${F(`float ao = clamp(vOcc, 0.0, 1.0);
+          kO *= ao * ao;
+          // Decks catch the sky and the lower hull sinks into shade, so the form reads from afar.
+          // Seen from the air the paint is quieter and the form shading gentler.
+          float near = 1.0 - smoothstep(0.15, 0.35, sideBand.w);
+          float form = mix(mix(0.62, 0.8, near), 1.1, smoothstep(0.0, 2.6, height)) * mix(mix(0.86, 0.97, near), 1.1, smoothstep(-0.2, 0.9, N0.y));
+          diffuseColor.rgb = max(col, 0.0) * mix(0.4, 1.0, ao) * mix(form, 1.0, mark * 0.5);`,
+          `kO *= vOcc;
+          diffuseColor.rgb = col * mix(0.55, 1.0, vOcc);`)}`
         )
         .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(kR, 0.2, 1.0);')
         .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = kM;')
@@ -557,10 +596,14 @@
         .replace(
           '#include <aomap_fragment>',
           `reflectedLight.indirectDiffuse *= kO;
-           reflectedLight.indirectSpecular *= kO;`
+           reflectedLight.indirectSpecular *= kO;` + F(`
+           #if NUM_DIR_LIGHTS > 0
+           vec3 kSun = directionalLights[0].color;
+           reflectedLight.indirectDiffuse *= mix(1.0, 1.15, smoothstep(0.45, 1.0, kSun.b / max(kSun.r, 0.001)));
+           #endif`, '')
         );
     };
-    m.customProgramCacheKey = () => (scheme.run ? 'ww1-armor-run' : 'ww1-armor') + (ground ? '-ground' : '');
+    m.customProgramCacheKey = () => (scheme.run ? 'ww1-armor-run' : 'ww1-armor') + (ground ? '-ground' : '') + (scheme.side ? '-far' : '');
     return m;
   }
 

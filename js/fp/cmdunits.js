@@ -15,7 +15,10 @@
 
   const sideColor = (owner) => new THREE.Color(D.Seats && D.Seats.color ? D.Seats.color(owner) : '#4a90d9');
 
-  function batch(geo, mat, shadow, colored) {
+  const hash = (id, k) => Math.abs(Math.sin(id * 12.9898 + k * 78.233) * 43758.5453) % 1;
+
+  /** `looks`: each instance also carries a vec4 of its own, in a geometry used by this batch alone. */
+  function batch(geo, mat, shadow, colored, looks) {
     const B = { n: 0, cap: 64, mesh: null };
     const make = (cap) => {
       const old = B.mesh;
@@ -27,6 +30,11 @@
       if (colored) {
         m.setColorAt(0, new THREE.Color(1, 1, 1));
         m.instanceColor.setUsage(THREE.DynamicDrawUsage);
+      }
+      if (looks) {
+        const a = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4).setUsage(THREE.DynamicDrawUsage);
+        if (old) (a.array.set(geo.attributes.look.array), geo.dispose());
+        geo.setAttribute('look', a);
       }
       if (old) {
         m.instanceMatrix.array.set(old.instanceMatrix.array);
@@ -41,9 +49,10 @@
       group.add(m);
     };
     make(B.cap);
-    B.add = (m4, col, dim) => {
+    B.add = (m4, col, dim, look) => {
       if (B.n >= B.cap) make(B.cap * 2);
       B.mesh.setMatrixAt(B.n, m4);
+      if (looks) geo.attributes.look.setXYZW(B.n, look[0], look[1], look[2], look[3]);
       if (colored) {
         const a = B.mesh.instanceColor.array, k = dim == null ? 1 : dim;
         a[B.n * 3] = col.r * k; a[B.n * 3 + 1] = col.g * k; a[B.n * 3 + 2] = col.b * k;
@@ -62,6 +71,12 @@
           m.instanceColor.clearUpdateRanges();
           m.instanceColor.addUpdateRange(0, B.n * 3);
           m.instanceColor.needsUpdate = true;
+        }
+        if (looks) {
+          const a = geo.attributes.look;
+          a.clearUpdateRanges();
+          a.addUpdateRange(0, B.n * 4);
+          a.needsUpdate = true;
         }
       }
       B.n = 0;
@@ -108,6 +123,8 @@
     const bb = hull.boundingBox;
     const scheme = info.scheme;
     const K = { info: Object.assign({}, info), parts: [], tree: new THREE.Group(), col };
+    // Footprint of the shade under the hull, in the model's own meters.
+    K.shade = [(bb.max.x - bb.min.x) * 1.45 + 1.6, (bb.max.z - bb.min.z) * 1.2 + 1.8, (bb.min.z + bb.max.z) / 2];
     delete K.info.scheme;
     const mat = (band) => {
       const m = D.FPArmor.material(Object.assign({}, scheme, { side: { col, band } }));
@@ -115,7 +132,7 @@
       paint(paints[paints.length - 1]);
       return m;
     };
-    K.parts.push({ path: [], batch: batch(hull, mat([(bb.min.z + bb.max.z) / 2 + info.len * 0.14, info.len * 0.1, info.height * 0.4, 0.4]), true), geo: hull });
+    K.parts.push({ path: [], batch: batch(hull, mat([(bb.min.z + bb.max.z) / 2 + info.len * 0.14, info.len * 0.115, info.height * 0.4, 0.4]), true, true), geo: hull });
     src.children.forEach((c) => {
       if (!(c.name === 'turret' || c.name === 'mount')) return;
       const t = c.clone(true);
@@ -125,7 +142,7 @@
       K.tree.add(t);
       if (!c.userData.arc) {
         const g = mergeUnder(c, null);
-        if (g) K.parts.push({ path: [K.tree.children.length - 1], batch: batch(g, mat([0.2, 0.8, 0, 0.42]), true), geo: g });
+        if (g) K.parts.push({ path: [K.tree.children.length - 1], batch: batch(g, mat([0.2, 0.8, 0, 0.42]), true, true), geo: g });
       }
     });
     // Found only once a flight comes close enough to see them.
@@ -181,32 +198,57 @@
       I.push(a, b, c);
     }
     // Nation is a minor difference at this distance; use one figure shape per draw and let color carry the side.
+    const NRM = geo.attributes.normal;
     const tag = rep.map((v) => {
       const y = P.getY(v);
-      // r: shade role. 0 cloth, 1 skin, 2 pack, 3 boots, 4 side
+      // r: shade role. 0 cloth, 1 skin, 2 pack, 3 boots, 4 side, 5 belt, 6 legs, 7 puttees
       if (REG.getX(v) > 0.5 && (y < 1.4 || P.getZ(v) > 0.04)) return [1, 0];
-      if (y < 0.22) return [3, 0];
-      if (REG.getZ(v) > 0.5) return [2, 0.0];
-      if (y > 1.32 && y < 1.46) return [0, 0.75];
-      if (Math.abs(y - 1.05) < 0.05) return [5, 0];
+      if (y < 0.16) return [3, 0];
+      if (REG.getZ(v) > 0.5 && y > 0.9 && y < 1.5 && Math.abs(P.getX(v)) < 0.2) return [2, 0.0];
+      if (y > 1.33 && y < 1.46) return [0, 0.75];
+      if (Math.abs(y - 1.04) < 0.045 && Math.abs(P.getX(v)) < 0.2) return [5, 0];
+      if (y < 0.45) return [7, 0];
+      if (y < 0.95 && REG.getW(v) < 0.5) return [6, 0];
       return [0, 0];
     });
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide });
     mat.onBeforeCompile = (sh) => {
       sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute float team;')
+        .replace('#include <common>', '#include <common>\nattribute float team; attribute vec4 look; varying float vOpen;')
         .replace('#include <color_vertex>', `#include <color_vertex>
-          vColor.rgb = mix(color.rgb, instanceColor.rgb * (0.7 + color.g * 3.0), team);`);
-      sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * 0.12;');
+          // look: rgb is this man's own shade of cloth, a how much earth is on his legs.
+          vec3 cloth = color.rgb * look.rgb;
+          cloth = mix(cloth, vec3(0.2, 0.15, 0.1), look.a * (1.0 - smoothstep(0.0, 0.7, position.y)) * 0.5);
+          vOpen = mix(0.55, 1.0, smoothstep(0.0, 1.5, position.y));
+          vColor.rgb = mix(cloth, instanceColor.rgb * (0.55 + color.g * 3.2), team);`);
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying float vOpen;')
+        .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * 0.05;')
+        .replace('#include <aomap_fragment>', `#include <aomap_fragment>
+          reflectedLight.indirectDiffuse *= vOpen * 1.25;
+          reflectedLight.directDiffuse *= mix(0.75, 1.1, vOpen);
+          reflectedLight.indirectSpecular *= 0.3 * vOpen;
+          reflectedLight.directSpecular *= 0.4;`);
     };
     mat.customProgramCacheKey = () => 'cmd-soldier';
 
-    const clips = { carry: ['carry', 1, 0.2], run: ['rifle-run', 10], fire: ['rifle-fire', 3], die: ['death-d', 6] };
+    const clips = { carry: ['carry', 1, 0.2], ready: ['rifle-idle', 1, 0.5], ease: ['carry', 1, 0.8], run: ['rifle-run', 10], fire: ['rifle-fire', 3], die: ['death-d', 6] };
     const C = { dur: {}, sets: {} };
     for (const id in rigs) {
       const R = rigs[id];
       const U = R.uniform;
-      const role = [U.cloth, '#8a6448', U.pack, '#201810', '#444444', '#3a2f22'].map((c) => new THREE.Color(c).multiplyScalar(1.25));
+      const lift = (c, k) => new THREE.Color(c).multiplyScalar(k == null ? 1.3 : k);
+      const legs = lift(U.cloth).multiply(new THREE.Color(U.legs[0], U.legs[1], U.legs[2])).multiplyScalar(0.78);
+      const boots = lift('#201810');
+      const role = [lift(U.cloth), lift('#8a6448', 1.1), lift(U.pack, 1.05), boots, lift('#444444'), lift(U.boots ? U.web : '#3a2f22'), legs, U.boots ? boots.clone().multiplyScalar(1.3) : legs.clone().lerp(lift('#8a8068'), 0.45)];
+      // Shade of each vertex: the body's own folds and a falloff toward the ground.
+      const shade = rep.map((v) => {
+        const y = P.getY(v), open = REG.getY(v) || 1;
+        let k = 0.45 + 0.65 * open;
+        k *= 0.8 + 0.3 * Math.max(0, Math.min(1, y / 1.5));
+        if (y > 1.5) k *= 0.75; // under the brim
+        return k;
+      });
       const holder = new THREE.Group();
       holder.add(R.model);
       const body = R.model.getObjectByName('soldierBody'), helm = R.model.getObjectByName('helmet'), rifle = R.model.getObjectByName('rifle');
@@ -215,7 +257,10 @@
       // Low kit geometry in the same bone frames.
       const hg = new THREE.SphereGeometry(0.13, 8, 4, 0, Math.PI * 2, 0, Math.PI / 2).scale(1.1, U.kind === 'brodie' ? 1.0 : 1.2, 1.15).translate(0, 0.04, 0.01).toNonIndexed();
       const brim = new THREE.CylinderGeometry(0.17, 0.19, 0.03, 8).scale(1, 1, 1.15).translate(0, U.kind === 'brodie' ? 0.06 : 0.02, 0.01).toNonIndexed();
-      const rg = new THREE.BoxGeometry(0.06, 0.08, 1.25).translate(0, 0.05, 0.3).toNonIndexed();
+      const rg = new THREE.BoxGeometry(0.065, 0.085, 0.75).translate(0, 0.045, 0.05).toNonIndexed();
+      const bg = new THREE.BoxGeometry(0.04, 0.05, 0.52).translate(0, 0.06, 0.67).toNonIndexed();
+      const wood = new THREE.Color('#4a3222'), iron = new THREE.Color('#2a2928');
+      const hc = new THREE.Color(U.helmet).multiplyScalar(1.3);
       for (const name in clips) {
         const [clip, n, fixed] = clips[name];
         const c = R.clips[clip];
@@ -227,30 +272,40 @@
         for (let f = 0; f < n; f++) {
           a.time = fixed != null ? fixed * c.duration : name === 'die' ? start + ((c.duration - start - 0.05) * f) / (n - 1) : (c.duration * f) / n;
           mixer.update(0);
+          if (name === 'ease') {
+            // A looser stance: weight shifted, chest turned and head looking aside.
+            const turn = (n, x, y, z) => { const b = R.model.getObjectByName(n); if (b) b.quaternion.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z))); };
+            turn('Spine', 0.06, -0.15, 0.05); turn('Chest', -0.1, -0.2, 0); turn('Head', 0, 0.6, 0);
+          }
           holder.updateMatrixWorld(true);
           body.skeleton.update();
-          const pos = [], col = [], team = [], idx = I.slice();
-          const v = new THREE.Vector3();
+          const pos = [], col = [], team = [], idx = I.slice(), nor = [];
+          const v = new THREE.Vector3(), w = new THREE.Vector3();
           rep.forEach((src, i) => {
             v.fromBufferAttribute(P, src);
+            w.fromBufferAttribute(NRM, src).multiplyScalar(0.05).add(v);
             body.applyBoneTransform(src, v);
+            body.applyBoneTransform(src, w);
             v.applyMatrix4(body.matrixWorld);
+            w.applyMatrix4(body.matrixWorld).sub(v).normalize();
             pos.push(v.x, v.y, v.z);
+            nor.push(w.x, w.y, w.z);
             const [r, t] = tag[i];
-            const cc = role[r];
-            col.push(cc.r, cc.g, cc.b);
+            const cc = role[r], k = shade[i];
+            col.push(cc.r * k, cc.g * k, cc.b * k);
             team.push(t);
           });
           const kit = (g, m, base, t) => {
-            const o = pos.length / 3, p = g.attributes.position;
+            const o = pos.length / 3, p = g.attributes.position, q = g.attributes.normal;
             for (let i = 0; i < p.count; i++) {
               v.fromBufferAttribute(p, i).applyMatrix4(m);
-              pos.push(v.x, v.y, v.z); col.push(base.r, base.g, base.b); team.push(t); idx.push(o + i);
+              w.fromBufferAttribute(q, i).transformDirection(m);
+              pos.push(v.x, v.y, v.z); nor.push(w.x, w.y, w.z); col.push(base.r, base.g, base.b); team.push(t); idx.push(o + i);
             }
           };
-          const hc = new THREE.Color(U.helmet).multiplyScalar(1.3);
-          if (name === 'die' && f > 1) kit(rg, new THREE.Matrix4().makeRotationY(0.6).setPosition(0.5, 0.05, 0), new THREE.Color('#3b2a1e'), 0);
-          else kit(rg, rifle.matrixWorld, new THREE.Color('#3b2a1e'), 0);
+          const held = name === 'die' && f > 1 ? new THREE.Matrix4().makeRotationY(0.6).setPosition(0.5, 0.05, 0) : rifle.matrixWorld;
+          kit(rg, held, wood, 0);
+          kit(bg, held, iron, 0);
           kit(hg, helm.matrixWorld, hc, 0.55);
           kit(brim, helm.matrixWorld, hc, 0.2);
           const g = new THREE.BufferGeometry();
@@ -261,8 +316,16 @@
           // Plump the limbs so the figure holds together at a few pixels.
           g.computeVertexNormals();
           const gp = g.attributes.position, gnm = g.attributes.normal;
-          for (let i = 0; i < rep.length; i++) gp.setXYZ(i, gp.getX(i) + gnm.getX(i) * 0.025, gp.getY(i) + gnm.getY(i) * 0.02, gp.getZ(i) + gnm.getZ(i) * 0.025);
-          const b = batch(g, mat, true, true);
+          for (let i = 0; i < rep.length; i++) {
+            gp.setXYZ(i, gp.getX(i) + gnm.getX(i) * 0.022, gp.getY(i) + gnm.getY(i) * 0.02, gp.getZ(i) + gnm.getZ(i) * 0.022);
+            // Keep the smooth normals of the full figure, turned to agree with the winding.
+            v.fromBufferAttribute(gnm, i);
+            w.fromArray(nor, i * 3);
+            if (w.dot(v) < 0) w.negate();
+            w.lerp(v, 0.3).normalize().toArray(nor, i * 3);
+          }
+          g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+          const b = batch(g, mat, true, true, true);
           set[name].push(b);
         }
         a.stop();
@@ -275,19 +338,27 @@
   }
 
   // ---------- shared decals and flags ----------
-  function decals() {
+  /** Soft shade on the ground: a dense core where the unit stands and a wide, faint skirt. */
+  function shadeDecal(geo, boxy, core, opacity) {
     const S = 64, d = new Uint8Array(S * S * 4);
     for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
       const u = (x + 0.5) / S * 2 - 1, v = (y + 0.5) / S * 2 - 1;
-      const r = Math.hypot(u, v), b = mix2(Math.max(Math.abs(u), Math.abs(v)), r);
+      const r = Math.hypot(u, v), b = Math.max(Math.abs(u), Math.abs(v)) * boxy + r * (1 - boxy);
       const o = (y * S + x) * 4;
+      const t = Math.max(0, Math.min(1, (1 - b) / (1 - core)));
       d[o] = d[o + 1] = d[o + 2] = 255;
-      d[o + 3] = 255 * Math.max(0, Math.min(1, (1 - b) * 2.2));
+      d[o + 3] = 255 * Math.pow(t, 1.3) * (0.6 + 0.4 * t) * Math.min(1, t * 3);
     }
     const t = new THREE.DataTexture(d, S, S); t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true;
-    const geo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
-    const blob = batch(geo, new THREE.MeshBasicMaterial({ map: t, color: 0x000000, transparent: true, opacity: 0.7, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 }), false);
+    const blob = batch(geo, new THREE.MeshBasicMaterial({ map: t, color: 0x000000, transparent: true, opacity, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 }), false);
     blob.mesh.renderOrder = 0;
+    return blob;
+  }
+
+  function decals() {
+    const geo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+    const blob = shadeDecal(geo, 0.5, 0.45, 0.9);
+    const foot = shadeDecal(geo, 0, 0.25, 0.8);
 
     // Pennant: a broad swallow-tailed streamer, tilted toward the viewer.
     const g = new THREE.PlaneGeometry(1, 1, 6, 1);
@@ -310,9 +381,8 @@
     };
     fm.customProgramCacheKey = () => 'cmd-flag';
     const flag = batch(g, fm, false, true);
-    return { blob, flag, U };
+    return { blob, foot, flag, U };
   }
-  const mix2 = (a, b) => a * 0.55 + b * 0.45;
 
   let tmp, tmp2, tilt, wreckMat = null;
   const wrecks = new Map();
@@ -322,6 +392,7 @@
     return (6.4 + (info.len - 4.2) * 1.12) / info.len;
   }
   const MAN = 4.3;
+  let made = 0;
 
   D.CmdUnits = {
     MAN,
@@ -349,7 +420,8 @@
     setAir(eye) {
       air = eye || null;
       paints.forEach(paint);
-      drawn.blob.mesh.material.opacity = air ? 0.55 : 0.7;
+      drawn.blob.mesh.material.opacity = air ? 0.75 : 0.9;
+      drawn.foot.mesh.material.opacity = air ? 0.65 : 0.8;
     },
 
     /** A stand-in with the same parts view.js expects. */
@@ -369,7 +441,15 @@
       const n = type === 'saboteur' ? 1 : type === 'trooper' ? 2 : 3;
       const spots = n === 1 ? [[0, 0]] : n === 2 ? [[-0.6, -0.2], [0.6, 0.3]] : [[-0.75, 0.25], [0.05, -0.55], [0.75, 0.4]];
       o.soldiers = [];
-      const men = spots.map(([x, z], i) => ({ x, z, t: Math.random() * 3, yaw: (Math.random() - 0.5) * 0.25, k: 0.95 + Math.random() * 0.1, delay: i * 0.25 }));
+      const first = Math.floor(made++ % 3);
+      const men = spots.map(([x, z], i) => {
+        const t = Math.random() * 3, id = t * 1000;
+        const yaw = (Math.random() - 0.5) * 0.6;
+        const lit = 0.82 + hash(id, 1) * 0.36, warm = (hash(id, 2) - 0.5) * 0.2;
+        const look = [lit * (1 + warm), lit, lit * (1 - warm), 0.2 + hash(id, 3) * 0.8];
+        const stand = ['carry', 'ready', 'ease'][(first + i) % 3];
+        return { x, z, t, yaw, k: 0.95 + Math.random() * 0.1, delay: i * 0.25, look, stand };
+      });
       o.men = men;
       const m = new THREE.Object3D(); m.name = 'muzzle'; const M = air ? AIR_MAN : MAN;
       m.position.set(spots[0][0] * M, 1.4 * M * 0.9, (spots[0][1] - 1) * M); o.add(m);
@@ -441,12 +521,16 @@
     if (air && C.K && !v.fallen) o.scale.setScalar(C.s * reach(o.position, 400, 1.45));
     o.updateMatrixWorld(true);
     if (C.K) {
-      C.K.parts.forEach((p, i) => (C.wreck ? C.burnt[i] : p.batch).add(p.path.length ? o.children[p.path[0]].matrixWorld : o.matrixWorld));
+      if (!C.wear) {
+        const id = v.u ? v.u.id : ++made;
+        C.wear = new THREE.Color(hash(id, 1), hash(id, 4), hash(id, 3));
+      }
+      C.K.parts.forEach((p, i) => (C.wreck ? C.burnt[i] : p.batch).add(p.path.length ? o.children[p.path[0]].matrixWorld : o.matrixWorld, C.wear));
       if (air && !C.wreck && v.u && air.distanceTo(o.position) < 70) {
         for (const s of C.K.marks()) numbers.add(s.host ? o.children[C.K.parts[s.host].path[0]].matrixWorld : o.matrixWorld, s, v.u.id, air);
       }
-      const own = air ? C.K.info : v.info;
-      tmp.makeScale(own.half * 2 + 2.2, 1, own.len + 2.4).setPosition(0, 0.25, 0).premultiply(o.matrixWorld);
+      const own = C.K.shade;
+      tmp.makeScale(own[0], 1, own[1]).setPosition(0, 0.25, own[2]).premultiply(o.matrixWorld);
       if (!v.aloft) drawn.blob.add(tmp);
       if (air) {
         if (!C.wreck && v.flag != null) {
@@ -484,8 +568,8 @@
       const k = C.s * m.k * grow;
       tmp2.makeRotationY(yaw + m.yaw).scale(V3(k));
       tmp.multiplyMatrices(air || (name === 'die' && f > 3) ? ID : tilt, tmp2).setPosition(x, o.position.y, z);
-      list[f].add(tmp, C.col, name === 'die' ? 0.5 : air ? 0.9 : 1.1);
-      if (name !== 'die' && !v.aloft) drawn.blob.add(tmp.makeScale(k * 0.7, 1, k * 0.7).setPosition(x, o.position.y + 0.3, z));
+      (name === 'carry' ? C.set[m.stand][0] : list[f]).add(tmp, C.col, name === 'die' ? 0.5 : air ? 0.9 : 1.1, m.look);
+      if (name !== 'die' && !v.aloft) drawn.foot.add(tmp.makeScale(k * 1.2, 1, k * 1.2).setPosition(x, o.position.y + 0.3, z));
     }
   }
   function V3(k) {
