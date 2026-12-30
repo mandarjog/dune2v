@@ -647,23 +647,30 @@
 
   // ---------- a site ----------
 
-  function open(b, v, over) {
+  function open(b, v, over, dist) {
     const obj = v.obj, P = planOf(obj, b.type);
     if (!P) return null;
     const S = { P, v, obj, home: obj.parent, cutters: [], dark: [], spots: [], p: -1, level: 0, built: 0.1, wait: 0, emit: 0.2, lent: false };
     if (over) { S.over = true; S.b = b; S.P = above(P); S.members = S.P.members; }
     const byGeo = new Map(P.meshes.map((m) => [m.geo, m]));
+    const later = !over && D.FPBuildSite && !D.FPBuildSite.off ? [] : null;
     obj.traverse((o) => {
       if (!o.isMesh) return;
       if (o.material.isMeshBasicMaterial) { if (o.visible) S.dark.push(o); return; }
       const m = byGeo.get(o.geometry);
-      if (m) S.cutters.push(new Cutter(o, m));
+      if (m) later ? later.push([o, m]) : S.cutters.push(new Cutter(o, m));
     });
-    S.W = new Works(P.mat, over ? S.members.length * 36 + (P.flat ? 1200 : 9000) : P.members.length * 24 + 12000, Math.hypot(P.hx, P.hz, P.hi) + 4);
-    S.W.mesh.castShadow = v.shadow !== false;
-    obj.add(S.W.mesh);
+    if (later) S.later = later;
+    // Seen from the tank, js/fp/buildsite.js draws the site; this one stays for the tactical map.
+    if (later) { S.ground = D.FPBuildSite.open(THREE, b, v, S, dist); if (!S.ground) ready(S); }
+    if (S.ground) S.W = { mesh: { visible: false, get castShadow() { return v.shadow !== false; } }, g: { boundingSphere: { radius: Math.hypot(P.hx, P.hz, P.hi) + 4 }, dispose() {} } };
+    else {
+      S.W = new Works(P.mat, over ? S.members.length * 36 + (P.flat ? 1200 : 9000) : P.members.length * 24 + 12000, Math.hypot(P.hx, P.hz, P.hi) + 4);
+      S.W.mesh.castShadow = v.shadow !== false;
+      obj.add(S.W.mesh);
+    }
     // The command map borrows the model for a moment and draws it its own way.
-    S.onAdd = () => { if (S.aloft) undress(S); lend(S, obj.parent !== S.home); };
+    S.onAdd = () => { if (S.aloft) undress(S); else if (S.ground && !S.plainly && !S.lent && obj.parent === S.home) S.ground.show(true); lend(S, obj.parent !== S.home); };
     obj.addEventListener('added', S.onAdd);
     v.site = S;
     sites.add(S);
@@ -671,19 +678,21 @@
     return S;
   }
 
+  function ready(S) { if (S.later) { for (const [o, m] of S.later) S.cutters.push(new Cutter(o, m)); S.later = null; } }
   function show(S, on) {
+    if (S.ground && !S.plainly) { if (on && !S.over) { S.ground.show(true); return; } S.ground.show(false); }
     for (const C of S.cutters) C.o.geometry = on ? C.g : C.src;
     for (const o of S.dark) o.visible = !on;
     S.W.mesh.visible = on;
   }
   function lend(S, on) { if (S.lent !== on) { S.lent = on; show(S, !on); } }
 
-  function dispose(S) { for (const C of S.cutters) C.g.dispose(); S.W.g.dispose(); if (S.aloft) S.aloft.g.dispose(); }
+  function dispose(S) { if (S.pair) swap(S, false), S.pair[1].g.dispose(); if (S.ground) S.ground.free(); for (const C of S.cutters) C.g.dispose(); S.W.g.dispose(); if (S.aloft) S.aloft.g.dispose(); }
   function forget(S) { S.obj.removeEventListener('added', S.onAdd); sites.delete(S); S.v.site = null; }
   function close(S) {
     forget(S);
     show(S, false);
-    S.obj.remove(S.W.mesh);
+    if (!S.ground) S.obj.remove(S.W.mesh);
     if (S.aloft) S.obj.remove(S.aloft.mesh);
     dispose(S);
   }
@@ -728,12 +737,17 @@
     if (b.buildProgress >= 1) { if (S) close(S); return false; }
     if (S === undefined || S === null) {
       THREE = three;
-      try { S = open(b, v); } catch (e) { console.warn('site skipped', e); S = null; }
+      try { S = open(b, v, false, dist); } catch (e) { console.warn('site skipped', e); S = null; }
       if (!S) { v.site = false; return false; }
     }
     if (!S) return false;
     const p = clamp(b.buildProgress, 0, 1);
     S.wait -= dt;
+    if (S.ground && !S.plainly) {
+      if (S.p < 0 || (p !== S.p && S.wait <= 0)) { S.p = p; S.built = clamp(0.1 + 0.89 * (p / S.P.end), 0.1, 0.99); S.wait = dist < 90 ? 0.05 : dist < 200 ? 0.15 : 0.5; }
+      S.ground.step(p, dt, dist, fx);
+      return true;
+    }
     if (S.p < 0 || (p !== S.p && S.wait <= 0)) {
       const t0 = performance.now();
       build(S, p);
@@ -945,6 +959,8 @@
     const S = v.site;
     if (!S) return;
     lend(S, false);
+    ready(S);
+    if (S.ground && !S.plainly) { S.ground.show(false); S.over = true; show(S, true); S.over = false; if (S.P.flat) for (const C of S.cutters) C.cut(levelAt(S.P, S.p)); }
     if (S.over || S.P.flat) return;
     if (!S.aloft) {
       S.aloftMembers = heavy(S.P);
@@ -961,7 +977,7 @@
     S.aloft.mesh.castShadow = S.W.mesh.castShadow;
     S.aloft.mesh.visible = true; S.W.mesh.visible = false;
   }
-  function undress(S) { S.aloft.mesh.visible = false; S.W.mesh.visible = !S.lent; }
+  function undress(S) { S.aloft.mesh.visible = false; S.W.mesh.visible = !S.lent; if (S.ground && !S.plainly && !S.lent) S.ground.show(true); }
 
   let allowance = 0;
   /** Once a frame, before buildings are synced: finished sites hand their models back. */
@@ -1000,23 +1016,33 @@
     return true;
   }
 
+  /** For comparison: draw a tank-view site the plain way (true) or as js/fp/buildsite.js does. */
+  function swap(S, plainly) {
+    if (!S.ground || !!S.plainly === plainly) return;
+    if (!S.pair) { const P = S.P; S.pair = [S.W, new Works(P.mat, P.members.length * 24 + 12000, S.W.g.boundingSphere.radius)]; S.pair[1].mesh.castShadow = S.v.shadow !== false; }
+    S.ground.show(false); ready(S);
+    S.plainly = plainly;
+    if (plainly) { S.held = S.ground; S.ground = null; S.W = S.pair[1]; S.obj.add(S.W.mesh); show(S, true); build(S, S.p); S.ground = S.held; }
+    else { S.obj.remove(S.W.mesh); S.W = S.pair[0]; show(S, false); S.ground.show(true); }
+  }
+
   D.FPSite = {
     sync, levelAt, overhead, frame, aloft,
     /** How far up a building stands, as a share of its height. */
     share: (v) => (v.site && !v.site.lent ? v.site.built : v.obj.scale.y),
-    clear() { for (const S of Array.from(sites)) close(S); },
+    clear() { for (const S of Array.from(sites)) close(S); if (D.FPBuildSite) D.FPBuildSite.clear(); },
     /** Show the whole model (true) or the site again (false). */
     lend(v, on) { if (v.site) lend(v.site, on); },
     /** Hand a half-built site over to fall as it stands. */
     release(v) {
       const S = v.site;
       if (!S) return null;
-      lend(S, false); if (S.aloft) undress(S); forget(S);
+      lend(S, false); if (S.aloft) undress(S); forget(S); if (S.ground) S.ground.fall();
       return { dispose: () => { dispose(S); if (v.rubble) v.rubble.dispose(); } };
     },
     drop(v) { if (v.site) close(v.site); },
     stats: () => ({ count: sites.size, cutMs: cuts ? spent / cuts : 0, cuts }),
     /** What js/fp/airsite.js builds on. */
-    kit: { planOf: (three, obj, type) => ((THREE = three), planOf(obj, type)), partsOf, whenAt, send },
+    kit: { swap, planOf: (three, obj, type) => ((THREE = three), planOf(obj, type)), partsOf, whenAt, send },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

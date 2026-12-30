@@ -649,6 +649,8 @@
 
   const api = {
     PARS, PAINT, DAMAGE, TRIM, init, uniforms, worn, guard,
+    /** An undamaged state that wears only a number, for js/fp/buildsite.js. */
+    stencil(spots, value) { if (!NONE) return null; const R = { W: state() }; api.number({ worn: R }, spots, value); return R.W; },
 
     /** Tie a building's view to its record and bring the damage up to date. */
     sync(game, b, v, dt) {

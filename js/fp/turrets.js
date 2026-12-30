@@ -201,5 +201,8 @@
     return { x: Math.cos(v.aim) * c, y: Math.sin(e), z: Math.sin(v.aim) * c };
   }
 
-  D.FPTurrets = { sync, hold, waits, bore, due, elevation, recoil, patience, traverse, GUN, HEAVY };
+  /** A turret just built starts from where its head was set down, and turns from there. */
+  function settle(v, b) { const gun = v.parts.gun; if (!v.lay && gun && gun.userData.lay) { v.lay = create(v, b); v.aim = D.FPFrame.facingFromYaw(v.parts.turret.rotation.y); } }
+
+  D.FPTurrets = { sync, settle, hold, waits, bore, due, elevation, recoil, patience, traverse, GUN, HEAVY };
 })(typeof window !== 'undefined' ? window : globalThis);

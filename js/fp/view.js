@@ -2107,6 +2107,7 @@
 
   function syncBuildings(dt) {
     const live = new Set();
+    if (!cmd && !st.flight && D.FPBuildSite) D.FPBuildSite.begin(game, st, camera);
     for (const b of game.buildings) {
       live.add(b.id);
       const v = buildingView(b);

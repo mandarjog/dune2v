@@ -461,6 +461,7 @@
         // Unlit materials keep the program of the view they were first drawn in unless told.
         kept.scorch.material.needsUpdate = true;
         first.add(kept.scorch);
+        if (S.ground && S.buildings && D.FPBuildSite) { const s = D.FPBuildSite.probe(THREE); if (s) first.add(s); }
         const flags = S.ground && jobScene.children.find((o) => o.name === 'pennants');
         if (flags && flags.isInstancedMesh && !flags.visible) first.add(kept.flag || (kept.flag = one(flags)));
         const v = S.unit;

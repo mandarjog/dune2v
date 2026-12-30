@@ -241,6 +241,7 @@
     }
     g.computeBoundingSphere();
     g.computeBoundingBox();
+    g.userData.kept = kept; // where the fittings begin, for js/fp/buildsite.js
     if (n1 > nc && kept + nc > 0) {
       // The same buffers, stopping short of the thin rods laid last.
       const far = new THREE.BufferGeometry();
@@ -984,6 +985,25 @@
       } catch (e) { ahead = null; return true; } // sync() tries again and reports it
     },
     forget() { ahead = null; },
+    /** The fittings `b` will wear, null if none, undefined while `ms` more work leaves them unfinished. */
+    ahead(three, b, ms) {
+      if (api.off || b.type === 'concrete') return null;
+      const L = D.FPModels.layout && D.FPModels.layout(D.FPModels.building(b.type, b.owner, b.tileW, b.tileH));
+      if (!L) return null;
+      const k = (b.id * 7 + 1) % VARIANTS;
+      let list = made.get(L);
+      if (!list || !list[k]) {
+        if (ahead && (ahead.L !== L || ahead.k !== k) && ms < 1e6) {
+          // Finish what is under way rather than start over.
+          const t0 = performance.now(), J = ahead;
+          try { for (;;) { const s = J.job.next(); if (s.done) { made.get(J.L)[J.k] = s.value; ahead = null; break; } if (performance.now() - t0 > ms) return undefined; } } catch (e) { ahead = null; }
+          return undefined;
+        }
+        if (!api.prepare(three, b, 0, ms)) return undefined;
+        list = made.get(L);
+      }
+      return list && list[k] && list[k].verts ? list[k] : null;
+    },
     /** Dress a finished building seen from the ground. Call after its scars are bound. */
     sync(three, b, v, dist, game) {
       const S = v.dress;
