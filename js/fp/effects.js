@@ -199,6 +199,7 @@
   const FUEL = D.FPWreckFire && D.FPBlastFire && D.FPFuelFire ? D.FPFuelFire : null;
   const AIR = D.FPBlastFire && D.FPAirFire ? D.FPAirFire : null;
   const PLUME = FUEL && D.FPPlume ? D.FPPlume : null;
+  const WAKE = PLUME && AIR && D.AirDust ? D.AirDust : null;
 
   const CLOUD_VERT = `
     attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iA; attribute vec4 iB; attribute vec4 iC; attribute vec4 iD;
@@ -206,7 +207,7 @@
     varying vec4 vCol; varying vec2 vUv; varying vec3 vSun; varying float vUp; varying float vH;
     varying vec4 vK; varying float vAhead; varying vec2 vQ; varying vec4 vC; varying vec4 vT;
     varying vec4 vD; varying vec2 vR;${D.FPBlastFire ? D.FPBlastFire.DECL_V : ''}
-    void main() {${PLUME ? PLUME.VERT : ''}${AIR ? AIR.VERT : ''}${FUEL ? FUEL.VERT : ''}${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
+    void main() {${WAKE ? WAKE.VERT : ''}${PLUME ? PLUME.VERT : ''}${AIR ? AIR.VERT : ''}${FUEL ? FUEL.VERT : ''}${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
       vCol = iCol;
       float size = iA.x, c = cos(iA.y), s = sin(iA.y);
       vec4 mv = viewMatrix * vec4(iPos.x, iPos.y + lift, iPos.z, 1.0);
@@ -279,7 +280,7 @@
       vec2 cell = vec2(mod(f, 8.0), 7.0 - floor(f / 8.0));
       return textureGrad(wisps, (clamp(q + 0.5, 0.02, 0.98) + cell) / 8.0, dx, dy).rgb;
     }
-${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS : ''}${FUEL ? FUEL.PARS : ''}${PLUME ? PLUME.PARS : ''}
+${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS : ''}${FUEL ? FUEL.PARS : ''}${PLUME ? PLUME.PARS : ''}${WAKE ? WAKE.PARS : ''}
     /** Cooled blast smoke: torn, drifting wisps that fray further as they age. */
     vec4 wispSmoke() {
       vec2 q = vR * 0.92;
@@ -304,7 +305,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       if (vK.y > 0.0) col += vec3(0.9, 0.16, 0.02) * smoothstep(0.15, 0.6, vK.y * (0.4 + den)) * 0.7;
       return vec4(col, min(a, 1.0));
     }
-    void main() {${PLUME ? PLUME.FRAG : ''}${AIR ? AIR.FRAG : ''}${FUEL ? FUEL.FRAG : ''}${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
+    void main() {${WAKE ? WAKE.FRAG : ''}${PLUME ? PLUME.FRAG : ''}${AIR ? AIR.FRAG : ''}${FUEL ? FUEL.FRAG : ''}${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
       if (vC.w < 0.0) {
         float r2 = dot(vQ, vQ);
         if (r2 >= 1.0) discard;
@@ -568,7 +569,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       blastOn: { value: 1 },
       fuelOn: { value: 1 },
       airOn: { value: 1 },
-      plumeTex: { value: null }, plumeFire: { value: null },
+      plumeTex: { value: null }, plumeFire: { value: null }, dustTex: { value: null },
     };
     meshOf(THREE, group, geo, new THREE.ShaderMaterial({ uniforms: U, vertexShader: CLOUD_VERT, fragmentShader: CLOUD_FRAG, transparent: true, depthWrite: false,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor }), 2);
@@ -645,7 +646,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
         const aloft = !!AIR && !!K.air && !K.on && !!U.blast.value && !!U.wisps.value && U.airOn.value > 0;
         for (let i = 0; i < n; i++) if (list[i].age >= 0) {
           const p = list[i];
-          if (p.lane && p.lane !== (this.gun && (this.near || K.air) && !K.on ? 2 : 1) && !(p.tank && this.oldTank)) continue;
+          if (p.lane && p.lane !== (this.gun && (this.near || K.air) && !K.on ? 2 : 1) && !(p.tank && this.oldTank) && !(p.woke && this.oldWake)) continue;
           order[shown] = p; keys[shown] = aloft ? AIR.key(p) : p.key;
           // The hottest lobes show through the ones around them.
           if (front && p.lobe > 0 && p.hub[4] && p.age < p.burn * p.hub[3]) {
@@ -666,6 +667,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
           const r = rank[i];
           if (r >= puffs) {
             const p = order[r];
+            if (p.dust) { WAKE.put(p, m++, arr); continue; }
             if (p.plume) { PLUME.put(p, m++, arr); continue; }
             if (p.fuel) { FUEL.put(p, m++, arr); continue; }
             const j = m * 4;
@@ -1831,6 +1833,7 @@ const DUST = [0.75, 0.52, 0.32];
       // js/fp/plume.js: smoke and fire from damaged tanks.
       const plume = PLUME && gunfire && fires ? PLUME.create({ wind: windV, budget, out: smoke.flames }) : null;
       let airPlume = null; // js/fp/airhurt.js
+      let airDust = null; // js/fp/airdust.js
       const plumeOn = () => !!plume && !PLUME.off && !!PLUME.tex && breachOn();
 
       // ---------- lights ----------
@@ -2634,6 +2637,7 @@ const DUST = [0.75, 0.52, 0.32];
          * travel; (x, z) the hull centre.
          */
         wake(x, y, z, dx, dz, len, half, speed, k, under) {
+          if (airDust && !lane && api.airDust()) { const n0 = smoke.list.length; forInset(() => plain.wake(x, y, z, dx, dz, len, half, speed, k, under)); for (let i = n0; i < smoke.list.length; i++) smoke.list[i].woke = true; return; }
           if (Math.random() > budget()) return;
           const side = Math.random() < 0.5 ? -1 : 1;
           const rx = -dz, rz = dx; // right of travel
@@ -2716,6 +2720,14 @@ const DUST = [0.75, 0.52, 0.32];
 
         /** Keep a damaged tank's plume going in js/fp/plume.js. */
         plume(W, v, k) { return plumeOn() && plume.feed(W, v, k); },
+        /** js/fp/airdust.js: dust trails seen from the ornithopter, drawn among the smoke. */
+        airDust(host) {
+          if (host === undefined) return !!airDust && airGunOn() && airDust.on();
+          if (!WAKE || !plume || !airGuns) return false;
+          airDust = host;
+          if (host) { host.wind = windV; host.budget = budget; }
+          return true;
+        },
         /** js/fp/airhurt.js: plumes seen from the ornithopter, drawn among the smoke. */
         airPlume(host) {
           if (host === undefined) return !!plume && airGunOn() && !!PLUME.tex;
@@ -3381,6 +3393,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (breach) { if (breachOn()) breach.update(dt, cam); else if (breach.busy) breach.clear(); }
           if (plume) { if (plumeOn()) { smoke.U.plumeTex.value = PLUME.tex; smoke.U.plumeFire.value = PLUME.fireTex; if (plume.busy) plume.update(dt, cam); } else if (plume.busy) plume.clear(); }
           if (airPlume && K.air && !K.on && api.airPlume()) { smoke.U.plumeTex.value = PLUME.tex; smoke.U.plumeFire.value = PLUME.fireTex; smoke.oldTank = !!airPlume.old; airPlume.update(dt, cam, smoke.flames); }
+          if (airDust && K.air && !K.on && api.airDust()) { smoke.U.dustTex.value = WAKE.tex; airDust.update(dt, cam, smoke.flames); smoke.oldWake = !!airDust.old; }
           smoke.update(dt, cam);
           glow.update(dt);
 
@@ -3460,6 +3473,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (breach) breach.clear();
           if (plume) plume.clear();
           if (airPlume) airPlume.clear();
+          if (airDust) airDust.clear();
           if (arms) arms.clear();
           if (airGuns) airGuns.clear();
           smog = 0;
@@ -3475,7 +3489,7 @@ const DUST = [0.75, 0.52, 0.32];
       };
       const shells = new Map();
       const plain = { muzzle: api.muzzle, impact: api.impact };
-      plain.wallHit = api.wallHit; plain.burn = api.burn; plain.fume = api.fume;
+      plain.wallHit = api.wallHit; plain.burn = api.burn; plain.fume = api.fume; plain.wake = api.wake;
       return api;
     },
   };
