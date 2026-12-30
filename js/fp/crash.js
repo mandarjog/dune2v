@@ -93,6 +93,71 @@
       this.list = [];
       this.cells = new Map();
       this.time = 0;
+      this.hulks = []; // drawn wrecks, as bodies other drawn hulls stop against
+    }
+
+    /** Keep one body for each wreck standing near the commander. */
+    wrecks() {
+      const W = this.game.wrecks && this.game.wrecks.list;
+      if (!W || !W.length) { this.hulks.length = 0; return; }
+      const old = this.hulks, out = [];
+      for (const w of W) {
+        const r = w.key, v = r && r.v;
+        if (!v || !v.u || Math.abs(w.x - this.me.x) > SOLID + 3 || Math.abs(w.y - this.me.y) > SOLID + 3) continue;
+        let h = old.find((q) => q.wreck === w);
+        if (!h) {
+          h = D.FPDrive.body(v.u.type);
+          h.fixed = false; h.wreck = w;
+          h.x = h.lx = w.x * M; h.z = h.lz = w.y * M;
+          h.heading = v.hull != null ? v.hull : v.drive ? v.drive.heading : v.u.facing || 0;
+          face(h.box, h.heading);
+          h.c = h.box.c; h.n = h.box.s;
+        }
+        out.push(h);
+      }
+      this.hulks = out;
+    }
+
+    /**
+     * A hull about to be drawn for the first time on ground another hull takes up
+     * is set down on the nearest free spot instead.
+     */
+    settleIn(u, s) {
+      const near = [];
+      const me = this.me;
+      const add = (type, x, z, h) => {
+        if (Math.abs(x - s.x) > 22 || Math.abs(z - s.z) > 22) return;
+        const b = box(type, 1); face(b, h);
+        near.push({ b, x, z });
+      };
+      add(me.type, me.x * M, me.y * M, me.facing || 0);
+      for (const h of this.hulks) add(h.type, h.x, h.z, h.heading);
+      for (const o of this.game.units) {
+        if (o === u || o === me || o.hp <= 0 || Math.abs(o.x - u.x) > 3 || Math.abs(o.y - u.y) > 3 || !isVehicle(o)) continue;
+        const h = this.drawn.get(o);
+        if (h) add(o.type, h.x, h.z, h.heading);
+        else add(o.type, o.x * M, o.y * M, o.facing || 0);
+      }
+      if (!near.length) return;
+      const A = box(u.type, 1); face(A, s.heading);
+      const sunk = (x, z) => { let d = 0; for (const q of near) d = Math.max(d, sink(A, x, z, q.b, q.x, q.z)); return d; };
+      const now = sunk(s.x, s.z);
+      if (now <= 0.3) return;
+      let best = null, least = now - 0.3;
+      for (let ring = 1; ring <= 10; ring += 1) {
+        for (let i = 0; i < 16; i++) {
+          // Straight back or ahead first, then further round.
+          const off = ((i + 1) >> 1) * (i % 2 ? 1 : -1) * (Math.PI / 8);
+          const a = s.heading + Math.PI + off, x = s.x + Math.cos(a) * ring, z = s.z + Math.sin(a) * ring;
+          const d = sunk(x, z);
+          if (d >= least && d > 0) continue;
+          if (!this.open(s.x / M, s.z / M, x / M, z / M) || !walkable(this.map, x / M, z / M)) continue;
+          best = { x, z }; least = d;
+          if (d <= 0) break;
+        }
+        if (best && least <= 0) break;
+      }
+      if (best) { s.x = s.lx = best.x; s.z = s.lz = best.z; }
     }
 
     body(u) {
@@ -377,7 +442,10 @@
         if (h.held > 1 || moving || now > ROAM + 0.3) this.draw(b, leash, h.held > 1 ? 2 * dt : Infinity);
         if (h.held) u._noProgressSec = 0;
       }
-      if (h.held) this.settle(b, h.held);
+      // A detour round a wreck is no reason to give up a distant goal.
+      if (h.rounding && h.held >= 1.5 && u.order && u.order.x != null && (u.order.type === 'move' || u.order.type === 'attack-move')) {
+        if (Math.hypot(u.order.x - u.x, u.order.y - u.y) < 1.8) b.done = u.order;
+      } else if (h.held) this.settle(b, h.held);
       if (h.held > 1.2 && !b.done && this.time > (b.planAt || 0)) (b.planAt = this.time + 3), this.reroute(b);
     }
 
@@ -406,6 +474,11 @@
         if (o === b || Math.abs(o.x - b.x) > 6 || Math.abs(o.y - b.y) > 6) continue;
         if (Math.hypot(o.vx, o.vy) > 0.2 && !(o.shown && o.shown.held > 1)) continue;
         cs.push({ x: o.x, y: o.y, r: (o.l + o.w) * 0.5 + (b.l + b.w) * 0.45 });
+      }
+      if (b.shown) for (const h of this.hulks) {
+        const x = h.x / M, y = h.z / M;
+        if (Math.abs(x - b.x) > 6 || Math.abs(y - b.y) > 6) continue;
+        cs.push({ x, y, r: (h.box.l + h.box.w) * 0.05 + (b.l + b.w) * 0.45 });
       }
       if (!cs.length) return;
       let j = 0;
@@ -642,6 +715,8 @@
       b.x = x; b.z = z; b.heading = heading; b.speed = me.pilot.speed * M;
       hulls.push(b);
       crowd.update(hulls);
+      f.wrecks();
+      crowd.hulks = f.hulks;
       for (const [u, h] of f.drawn) if (u.hp <= 0 || u.pilot || !h.seen) f.drawn.delete(u); else h.seen = false;
       return b;
     },
@@ -649,7 +724,8 @@
     /** Ready one drawn hull and its options for this frame. False when it is too far off to matter. */
     bind(game, me, u, s, o, crowd) {
       const f = fieldFor(game, me);
-      if (Math.abs(u.x - me.x) > SOLID || Math.abs(u.y - me.y) > SOLID) return (o.yieldTo = null), false;
+      if (Math.abs(u.x - me.x) > SOLID || Math.abs(u.y - me.y) > SOLID) return (o.yieldTo = null), (s.settled = true), false;
+      if (!s.unit && !s.settled && !s.rank) (s.settled = true), f.settleIn(u, s);
       s.unit = u; s.type = u.type; s.seen = true;
       f.drawn.set(u, s);
       o.crowd = crowd;

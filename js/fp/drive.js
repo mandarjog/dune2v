@@ -58,6 +58,8 @@
     s.by = s.way = null;
     s.tries = 0;
     s.out = s.rest = s.scan = s.scan2 = s.keepT = 0;
+    s.through = null;
+    s.rounding = false;
   }
 
   /** The wrecks a hull still has to respect; one it overlaps when first seen is let be until left. */
@@ -350,6 +352,15 @@
     return cap;
   }
 
+  /** Whether wreck h fills a gap with no open ground to either side of it. */
+  function plugged(s, h, free) {
+    if (!free) return false;
+    const l = Math.hypot(h.x - s.x, h.z - s.z) || 1, nx = -(h.z - s.z) / l, nz = (h.x - s.x) / l;
+    const r = h.box.l + s.box.w + 1;
+    for (const k of [r, r + 4]) if (free(h.x + nx * k, h.z + nz * k) || free(h.x - nx * k, h.z - nz * k)) return false;
+    return true;
+  }
+
   function unstick(s, b, dt) {
     s.free = 0; s.by = b; s.jam += dt;
     const W = s.way;
@@ -357,7 +368,10 @@
     W.stuck = (W.stuck || 0) + dt;
     if (W.stuck < 0.6) return;
     W.stuck = 0;
-    if (!W.backed && (s.rest || 0) <= 0 && s.jam > 1.8) (W.backed = true), (W.back = 2.5), (W.t = 0), (s.rest = 8);
+    if (b.wreck) {
+      // Wrecks do not move off; look for another way rather than back and fill.
+      if ((W.tries = (W.tries || 0) + 1) > 3) (s.way = null), s.tries++, (s.scan = 0.5);
+    } else if (!W.backed && (s.rest || 0) <= 0 && s.jam > 1.8) (W.backed = true), (W.back = 2.5), (W.t = 0), (s.rest = 8);
     else if (W.backed || (s.rest || 0) > 0 || Math.abs(b.speed) > 1.5) (s.way = null), s.tries++, (s.scan = 0.5);
   }
 
@@ -366,6 +380,7 @@
     let count = 0;
     return {
       hit: opts && opts.hit,
+      hulks: null, // wrecks that stand in the way of solid hulls
       /** Index this frame's hulls. */
       update(list) {
         cells.clear();
@@ -395,6 +410,12 @@
               if (q !== s && Math.abs(q.x - s.x) < 16 && Math.abs(q.z - s.z) < 16) out.push(q);
             }
           }
+        }
+        const H = this.hulks;
+        if (H && H.length && s.box) for (const q of H) {
+          if (Math.abs(q.x - s.x) >= 16 || Math.abs(q.z - s.z) >= 16) continue;
+          if (q === s.through) continue;
+          out.push(q);
         }
         return out;
       },
@@ -496,6 +517,8 @@
       }
     }
 
+    // Among solid hulls a wreck is one more hull in the way, even where the simulated unit was let through.
+    const hulks = o.crowd && o.crowd.hit && o.crowd.hulks && o.crowd.hulks.length ? o.crowd.hulks : null;
     const wrecks = o.wrecks && o.wrecks.length ? wrecksFor(s, o.wrecks) : null;
     if (!wrecks && s.wrecks) s.wrecks = null;
     const dist = Math.hypot(gx - s.x, gz - s.z);
@@ -509,7 +532,7 @@
       else if (o.mustPass && s.held > 10) (s.squeeze = 5), (s.held = s.jam = 0), (s.way = s.by = null);
       // Hulls left pressed together ease apart.
       if (busy && Math.abs(s.speed) < 0.5) for (const b of s.near) {
-        if (!b.box) continue;
+        if (!b.box || b.wreck) continue;
         const deep = D.Crash.sink(s.box, s.x, s.z, b.box, b.x, b.z);
         if (deep <= 0.15) continue;
         const k = Math.min(deep, 0.8 * dt), x = s.x - D.Crash.hit.nx * k, z = s.z - D.Crash.hit.ny * k;
@@ -517,6 +540,14 @@
         break;
       }
       if (s.by && !s.near.includes(s.by)) (s.by = null), (s.jam = 0);
+      // Held up long by a wreck with no way round: go through rather than stay for good.
+      if (s.through && Math.hypot(s.through.x - s.x, s.through.z - s.z) > 14) s.through = null;
+      else if (!s.through && s.held > 4 && s.unit) {
+        const h = s.by && s.by.wreck ? s.by : s.way && s.way.b && s.way.b.wreck ? s.way.b : null;
+        if (h && (s.held > 15 || (h.wreck.pass && h.wreck.pass.has(s.unit) && (s.held > 12 || plugged(s, h, o.free))))) (s.through = h), (s.held = s.jam = 0), (s.way = s.by = null);
+      }
+      const on = s.by || (s.way && s.way.b);
+      if (on) s.rounding = !!on.wreck; else if (!s.held) s.rounding = false;
       if (s.jam > 0 || s.way) s.held += dt;
       else if ((s.free += dt) > 1.5) (s.held = 0), (s.tries = 0);
     }
@@ -791,7 +822,7 @@
                 s.way = wayRound(s, b, s.x + ux * far, s.z + uz * far, o);
                 if (!s.way && s.jam > 2) {
                   if (arriving || s.tries > 2) { if (arriving) done = true; else s.tries = 0; }
-                  if (!done && (s.rest || 0) <= 0) { s.tries++; s.rest = 6; s.way = { x: s.x, z: s.z, t: 0, back: 3.5, b, only: true }; }
+                  if (!done && (s.rest || 0) <= 0 && !b.wreck) { s.tries++; s.rest = 6; s.way = { x: s.x, z: s.z, t: 0, back: 3.5, b, only: true }; }
                 }
               }
             }
@@ -950,7 +981,7 @@
     const wall = wrecks && s.speed !== 0 && wrecks.find((w) => {
       const now = Math.hypot(w.x - s.x, w.z - s.z);
       const next = Math.hypot(w.x - nx, w.z - nz);
-      return next < w.r * 0.85 && next < now;
+      return next < w.r * 0.85 && next < now && !(hulks && hulks.some((h) => h.wreck === w.id));
     });
     const met = hard && busy && s.speed !== 0 ? press(s, nx, nz, s.heading, TOUCH) : null;
     if (met) {
