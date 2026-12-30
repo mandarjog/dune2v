@@ -1557,12 +1557,14 @@
         spiceSig = -1;
         soak(0);
         if (D.FPFooting && D.FPFooting.renew) D.FPFooting.renew(out);
+        if (D.FPYard) D.FPYard.renew(out);
         if (D.FPScatter && D.FPScatter.renew) D.FPScatter.renew();
         return true;
       }
 
       const out = { group, mesh, heightAt, surfaceAt, spiceAt, refreshSpice, clearStones, soak };
       renewers.set(out, { map, renew });
+      if (D.FPYard) D.FPYard.install(THREE, out);
       return out;
     },
   };

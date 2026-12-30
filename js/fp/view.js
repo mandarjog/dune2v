@@ -1429,7 +1429,7 @@
   /** What lies under a track at a world point. */
   function underfoot(x, z) {
     const tile = groundKind({ x: F().toMapX(x), y: F().toMapY(z) });
-    return tile === 'rock' ? terrain.surfaceAt(x, z) : tile;
+    return tile === 'rock' ? (D.FPYard && !cmd ? D.FPYard.under(terrain.surfaceAt(x, z), x, z) : terrain.surfaceAt(x, z)) : tile;
   }
 
   /** What a track throws up there: the ground underfoot, with spice told apart from plain sand. */
@@ -2128,6 +2128,7 @@
     }
     if (!cmd) numbers.end();
     if (!cmd && D.FPFooting) D.FPFooting.sync(THREE, game, terrain, buildings);
+    if (!cmd && !st.flight && D.FPYard) D.FPYard.sync(THREE, game, terrain, buildings, dt, camera.position);
     for (const [id, v] of buildings) {
       if (!live.has(id)) {
         if (!cmd && !st.flight && D.FPRuins && st.time - st.enteredAt >= 0.1 && D.FPRuins.fall(THREE, game, v, terrain, fx, camera.position, true)) {

@@ -73,7 +73,7 @@
           const S = L[n];
           if (S.mark === mark) continue;
           S.mark = mark;
-          if (Math.abs(S.x - x) > R + S.r || Math.abs(S.z - z) > R + S.r || gone(S)) continue;
+          if (Math.abs(S.x - x) > R + S.r || Math.abs(S.z - z) > R + S.r || gone(S) || (F.swept && F.swept(S))) continue;
           out.push(S);
         }
       }
@@ -334,7 +334,7 @@
           for (let i = 0; i < P.length; i += 3) for (let a = 0; a < 3; a++) B[i + a] = m[k + a] * P[i] + m[k + 4 + a] * P[i + 1] + m[k + 8 + a] * P[i + 2] + m[k + 12 + a];
           const hl = Math.hypot(m[k], m[k + 2]) || 1;
           const S = fit(B, 0, P.length, terrain.heightAt(m[k + 12], m[k + 14]), K.low * 0.5, m[k] / hl, m[k + 2] / hl);
-          if (S && S.h >= K.low) { S.k = k; M.list.push(F.add(S)); }
+          if (S && S.h >= K.low) { S.k = k; if (seat) S.at = [m[k + 12], m[k + 14], seat.array[n * 4 + 3] * 1.1]; M.list.push(F.add(S)); }
         }
       } else if (seat && seat.itemSize === 4) {
         // Boulders along the cliffs share one mesh; each run of one size and seed is one boulder.
@@ -365,12 +365,15 @@
         const c = Sc.scatterCell(G, i, j, bs.length ? shut : null);
         for (let q = 0; q < c.length; q += Sc.STRIDE) {
           const r = c[q + 3], h = r * c[q + 6];
-          if (h >= K.low) F.add(stone(c[q], c[q + 2], r * 0.95, r * c[q + 5] * 0.95, Math.cos(c[q + 4]), Math.sin(c[q + 4]), h));
+          if (h >= K.low) F.add(stone(c[q], c[q + 2], r * 0.95, r * c[q + 5] * 0.95, Math.cos(c[q + 4]), Math.sin(c[q + 4]), h)).at = [c[q], c[q + 2], r];
         }
       };
     }
     /** Follow stones cleared for buildings. False when the whole set must be read again. */
+    let sweptV = -1;
+    if (D.FPYard) F.swept = (S) => !!S.at && D.FPYard.cleared(S.at[0], S.at[1], S.at[2], terrain);
     F.check = () => {
+      if (D.FPYard && sweptV !== D.FPYard.stones) { sweptV = D.FPYard.stones; F.version++; }
       let n = 0;
       for (const o of terrain.group.children) if (o.name === 'boulders' && o.isInstancedMesh) { if (!meshes[n] || meshes[n].o !== o) return false; n++; }
       if (n !== meshes.length) return false;

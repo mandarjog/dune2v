@@ -221,7 +221,7 @@
   function create(THREE, terrain) {
     const read = reader(terrain);
     if (!read) return null;
-    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), material(THREE, terrain.mesh.material));
+    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), material(THREE, D.FPYard ? D.FPYard.material(terrain) : terrain.mesh.material));
     mesh.name = 'footing';
     mesh.receiveShadow = true;
     mesh.castShadow = false;
@@ -293,6 +293,7 @@
         for (let r = 0; r < R - 1; r++) idx.push(a + r, a + r + 1, b + r, b + r, a + r + 1, b + r + 1);
       }
       geo.setIndex(idx);
+      if (D.FPYard) D.FPYard.carry(terrain, geo);
       const mesh = new T.Mesh(geo, F.mesh.material);
       mesh.receiveShadow = true; mesh.frustumCulled = false; mesh.renderOrder = -1;
       F.mesh.parent.add(mesh);

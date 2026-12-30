@@ -424,7 +424,9 @@
     const touches = (e, b) => Math.abs((e.cx + 0.5) * CELL - b[0]) < b[2] + CELL && Math.abs((e.cz + 0.5) * CELL - b[1]) < b[3] + CELL;
 
     /** Gathers the stones in reach; with a heading, only those that can be in view. */
+    let yardV = -1;
     function gather(x, z, fx, fz, half) {
+      const yard = D.FPYard && D.FPYard.state ? D.FPYard : null;
       const cosH = Math.cos(half), sinH = Math.sin(half);
       let n = 0;
       if (scan) {
@@ -433,6 +435,7 @@
           const dx = laidData[i] - x, dz = laidData[i + 2] - z, dist = Math.hypot(dx, dz);
           if (dist > Math.min(240, Math.max(70, laidData[i + 3] * 420)) * scan.stretch() + STEP) continue;
           if (half < 3.1 && Math.abs(dz * fx - dx * fz) * cosH - (dx * fx + dz * fz) * sinH > STEP + 2) continue;
+          if (yard && yard.cleared(laidData[i], laidData[i + 2], laidData[i + 3])) continue;
           scan.put(laidData, i, dist, STEP);
         }
       }
@@ -454,6 +457,7 @@
         for (let i = 0; i < c.length; i += STRIDE) {
           const dx = c[i] - x, dz = c[i + 2] - z, dist = Math.hypot(dx, dz);
           if (dist > reachOf(c[i + 3]) + STEP) continue;
+          if (yard && yard.cleared(c[i], c[i + 2], c[i + 3])) continue;
           if (half < 3.1) {
             const along = dx * fx + dz * fz, side = Math.abs(dz * fx - dx * fz);
             if (side * cosH - along * sinH > STEP + 2) continue;
@@ -502,6 +506,7 @@
         const e = camera.matrixWorld.elements, fl = Math.hypot(e[8], e[10]);
         const fx = fl > 0.3 ? -e[8] / fl : 0, fz = fl > 0.3 ? -e[10] / fl : 0;
         if (scan && scan.lens(camera)) dirty = true;
+        if (D.FPYard && D.FPYard.stones !== yardV) { yardV = D.FPYard.stones; dirty = true; }
         if (dirty || !at || Math.hypot(p.x - at[0], p.z - at[1]) > STEP || ((fx || fz || at[2] || at[3]) && fx * at[2] + fz * at[3] < Math.cos(TURN))) {
           at = [p.x, p.z, fx, fz];
           const wide = Math.atan(Math.tan((Math.max(70, camera.fov || 70) * Math.PI) / 360) * (camera.aspect || 1.6));
