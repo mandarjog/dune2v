@@ -219,6 +219,201 @@
     return p;
   }
 
+  /** Whether the straight line between two points crosses only walkable tiles, without cutting corners. */
+  function clearLine(map, ax, ay, bx, by) {
+    let x = Math.floor(ax), y = Math.floor(ay);
+    const ex = Math.floor(bx), ey = Math.floor(by);
+    if (!D.Map.isWalkable(map, x, y)) return false;
+    const dx = bx - ax, dy = by - ay;
+    const sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
+    const stepX = dx ? Math.abs(1 / dx) : Infinity, stepY = dy ? Math.abs(1 / dy) : Infinity;
+    let tx = dx ? (sx > 0 ? x + 1 - ax : ax - x) * stepX : Infinity;
+    let ty = dy ? (sy > 0 ? y + 1 - ay : ay - y) * stepY : Infinity;
+    while (x !== ex || y !== ey) {
+      if (y === ey || (x !== ex && tx < ty)) {
+        x += sx;
+        tx += stepX;
+      } else if (x === ex || ty < tx) {
+        y += sy;
+        ty += stepY;
+      } else {
+        if (!D.Map.isWalkable(map, x + sx, y) || !D.Map.isWalkable(map, x, y + sy)) return false;
+        x += sx;
+        y += sy;
+        tx += stepX;
+        ty += stepY;
+      }
+      if (!D.Map.isWalkable(map, x, y)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * The way from `u` along its shared route, leaving it for `slot` as soon as
+   * the straight line is clear. Null when no such way is found.
+   */
+  function wayToSlot(map, u, route, slot) {
+    const at = (i) => (i < 0 ? u : route[i]);
+    const sees = (i) => clearLine(map, at(i).x, at(i).y, slot.x, slot.y);
+    let k = -1;
+    if (!sees(-1)) {
+      // The last stretch of the route that can see the slot.
+      k = route.length - 1;
+      while (k >= 0 && k >= route.length - 3 && !sees(k)) k--;
+      if (k < 0 || k < route.length - 3) return null;
+      while (k >= 3 && sees(k - 4)) k -= 4;
+      while (k >= 0 && sees(k - 1)) k--;
+    }
+    const way = route.slice(0, k + 1);
+    const a = at(k);
+    const steps = Math.max(1, Math.ceil(Math.hypot(slot.x - a.x, slot.y - a.y)));
+    for (let i = 1; i < steps; i++) way.push({ x: a.x + ((slot.x - a.x) * i) / steps, y: a.y + ((slot.y - a.y) * i) / steps });
+    way.push({ x: slot.x, y: slot.y });
+    return way;
+  }
+
+  /** Steps from each tile near (gx, gy) back toward it, for slots hidden behind buildings. */
+  function nearGoal(map, gx, gy, r) {
+    const size = 2 * r + 1, prev = new Int32Array(size * size).fill(-1);
+    const idx = (x, y) => (Math.abs(x - gx) > r || Math.abs(y - gy) > r ? -1 : (y - gy + r) * size + x - gx + r);
+    const q = [idx(gx, gy)];
+    prev[q[0]] = q[0];
+    for (let h = 0; h < q.length; h++) {
+      const x = (q[h] % size) + gx - r, y = Math.floor(q[h] / size) + gy - r;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const j = idx(x + dx, y + dy);
+          if (j < 0 || prev[j] >= 0 || !D.Path.canStep(map, x, y, x + dx, y + dy)) continue;
+          prev[j] = q[h];
+          q.push(j);
+        }
+      }
+    }
+    return (p) => {
+      let i = idx(Math.floor(p.x), Math.floor(p.y));
+      if (i < 0 || prev[i] < 0) return null;
+      const out = [];
+      for (;;) {
+        out.push({ x: (i % size) + gx - r + 0.5, y: Math.floor(i / size) + gy - r + 0.5 });
+        if (prev[i] === i) return out;
+        i = prev[i];
+      }
+    };
+  }
+
+  /**
+   * Pair units with slots so that the total squared distance is small: halve
+   * both sets along their longest spread until pairs remain, then swap pairs
+   * that gain from it. Returns the slot index for each unit.
+   */
+  function matchSlots(from, to) {
+    const n = from.length;
+    const out = new Int32Array(n);
+    const split = (A, B) => {
+      const k = A.length;
+      if (k === 1) {
+        out[A[0]] = B[0];
+        return;
+      }
+      let ax = 0, ay = 0, bx = 0, by = 0;
+      for (let i = 0; i < k; i++) {
+        ax += from[A[i]].x / k; ay += from[A[i]].y / k;
+        bx += to[B[i]].x / k; by += to[B[i]].y / k;
+      }
+      let xx = 0, yy = 0, xy = 0;
+      for (let i = 0; i < k; i++) {
+        const p = from[A[i]], q = to[B[i]];
+        xx += (p.x - ax) ** 2 + (q.x - bx) ** 2;
+        yy += (p.y - ay) ** 2 + (q.y - by) ** 2;
+        xy += (p.x - ax) * (p.y - ay) + (q.x - bx) * (q.y - by);
+      }
+      const ang = 0.5 * Math.atan2(2 * xy, xx - yy), c = Math.cos(ang), s = Math.sin(ang);
+      A.sort((i, j) => (from[i].x - from[j].x) * c + (from[i].y - from[j].y) * s || i - j);
+      B.sort((i, j) => (to[i].x - to[j].x) * c + (to[i].y - to[j].y) * s || i - j);
+      const h = k >> 1;
+      split(A.slice(0, h), B.slice(0, h));
+      split(A.slice(h), B.slice(h));
+    };
+    const all = Array.from({ length: n }, (_, i) => i);
+    split(all.slice(), all);
+    // The squared-distance gain of a swap is twice the dot product of the two offsets.
+    for (let pass = 0; pass < 6; pass++) {
+      let swapped = false;
+      for (let i = 0; i < n; i++) {
+        const p = from[i];
+        for (let j = i + 1; j < n; j++) {
+          const q = from[j], s = to[out[i]], t = to[out[j]];
+          if ((q.x - p.x) * (t.x - s.x) + (q.y - p.y) * (t.y - s.y) < -0.05) {
+            const w = out[i];
+            out[i] = out[j];
+            out[j] = w;
+            swapped = true;
+          }
+        }
+      }
+      if (!swapped) break;
+    }
+    return out;
+  }
+
+  /**
+   * Single player: hand out the places of the player's group move so that the
+   * front of the group takes the far side and left stays left, and let each
+   * unit head for its own place instead of filing through the clicked point.
+   */
+  function untangleGroup(game, units, order) {
+    if (game.multiplayer || game.replay || game._serverSim || game.spectator) return;
+    if (units.length < 2 || units.length > 400 || (order.type !== 'move' && order.type !== 'attack-move')) return;
+    if (!D.Path.resolveGoal || !D.Path.canStep) return;
+    // While the player drives, solid-hull traffic (D.Crash) deals out places itself.
+    if (game.units.some((u) => u.pilot && u.hp > 0)) return;
+    const me = D.Game && D.Game.me ? D.Game.me(game) : game.localOwner || 'player';
+    const map = game.map;
+    const goal = D.Path.resolveGoal(map, order.x, order.y);
+    if (!goal) return;
+    const cx = goal.gx + 0.5, cy = goal.gy + 0.5;
+    let back = null, radius = 0;
+    const group = [];
+    for (const u of units) {
+      if (u.owner !== me || !u.order || !u.path || !u.path.length) continue;
+      if (D.Combat && D.Combat.isImmobile && D.Combat.isImmobile(u)) continue;
+      const end = u.path[u.path.length - 1];
+      if (end.x !== u.order.x || end.y !== u.order.y) continue;
+      radius = Math.max(radius, Math.abs(end.x - cx), Math.abs(end.y - cy));
+      group.push({ u, route: u.path.slice(0, -1), slot: { x: end.x, y: end.y } });
+    }
+    const n = group.length;
+    if (n < 2) return;
+    const toGoal = (p) => (back || (back = nearGoal(map, goal.gx, goal.gy, Math.min(40, Math.ceil(radius) + 8))))(p);
+    // Slots nobody can walk to keep their old owners and routes.
+    const live = group.filter((g) => clearLine(map, cx, cy, g.slot.x, g.slot.y) || toGoal(g.slot));
+    const m = live.length;
+    if (m < 2) return;
+
+    // Squared distance keeps the group's shape and the longest trip short.
+    const pick = matchSlots(live.map((g) => g.u), live.map((g) => g.slot));
+    const ways = live.map((g, i) => {
+      const s = live[pick[i]].slot;
+      const way = wayToSlot(map, g.u, g.route, s);
+      if (way) return way;
+      const tail = toGoal(s);
+      const join = toGoal(g.route.length ? g.route[g.route.length - 1] : g.u);
+      if (!tail || !join) return null;
+      // Through the goal and out again, dropping the stretch walked twice.
+      let cut = 0;
+      while (cut < join.length - 1 && cut < tail.length - 1 && join[join.length - 2 - cut].x === tail[tail.length - 2 - cut].x && join[join.length - 2 - cut].y === tail[tail.length - 2 - cut].y) cut++;
+      return wayToSlot(map, g.u, g.route.concat(join.slice(0, join.length - cut), tail.slice(0, tail.length - cut - 1).reverse()), s);
+    });
+    // All or nothing, so that no two units are sent to one place.
+    if (ways.some((w) => !w)) return;
+    live.forEach((g, i) => {
+      const s = live[pick[i]].slot;
+      g.u.path = ways[i];
+      g.u.order.x = s.x;
+      g.u.order.y = s.y;
+    });
+  }
+
   /**
    * Soft separation for units that are not actively pathing.
    * - Never push units that still have a path (fights followPath / vibration).
@@ -1058,6 +1253,7 @@
           const empties = pointMovers.filter((u) => !u.path || !u.path.length);
           cascadePathUnits(game.map, empties, order.x, order.y);
         }
+        untangleGroup(game, pointMovers, order);
       }
 
       if (pathBatch && game && game.stats) {

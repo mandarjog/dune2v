@@ -703,7 +703,7 @@
       } else if (travelling) {
         speed = drive ? clamp(top + (along - 1) * 2.5, 0, limit) : Math.min(limit, stopping);
         if (detour && drive) speed = Math.min(limit, top * 1.3);
-        if (ahead && !o.loose && left < 20) speed = Math.min(speed, Math.sqrt(2 * brake * 0.6 * Math.max(0, along + left)) + 0.5);
+        if (ahead && !o.loose && left - (o.early || 0) < 20) speed = Math.min(speed, Math.sqrt(2 * brake * 0.6 * Math.max(0, along + left - (o.early || 0))) + 0.5);
         if (!ahead && !detour && drive) speed = Math.min(limit, Math.max(0, s.vx * d.x + s.vz * d.z) + Math.max(0, along - 0.5) * 2.5);
         // Hold course through a momentary break in the route.
         if (detour || (drive && reach > 2 && s.trip > 0.15)) want = s.heading + err;
@@ -1051,6 +1051,13 @@
       }
       if (!o.ahead) o.ahead = { x, z };
       o.left = len;
+      // The simulation ends a move a little before the last waypoint; brake for that spot.
+      const ord = u.order, end = path[path.length - 1];
+      o.early = 0;
+      if (!o.crowd && ord && (ord.type === 'move' || ord.type === 'attack-move') && end.x === ord.x && end.y === ord.y) {
+        const arrive = (D.config.path && D.config.path.arrivalDist != null ? D.config.path.arrivalDist + 0.35 : 0.5) * F.TILE;
+        o.early = Math.max(0, arrive - 1);
+      }
       return o;
     },
 
