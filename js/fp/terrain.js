@@ -105,7 +105,7 @@
     const mat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 });
     const W = D.FPRain;
     mat.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, W.wetU, pits, {
+      Object.assign(sh.uniforms, W.wetU, pits, D.FPShadows && D.FPShadows.hullU, {
         tSand: { value: T.dsand.diff },
         nSand: { value: T.dsand.nor },
         tGrain: { value: T.sand.diff },
@@ -134,6 +134,7 @@
         .replace(
           '#include <common>',
           `#include <common>
+          #define SUN_GROUND
           uniform sampler2D tSand, nSand, tGrain, nGrain, tGround, nGround, tRock, nRock, tBed, nBed, tCliff, nCliff;
           varying vec4 vLayers; varying vec3 vWPos; varying vec3 vWNrm; varying vec4 vApron;
           float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }

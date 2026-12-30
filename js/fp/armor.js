@@ -603,7 +603,11 @@
            vec3 kSun = directionalLights[0].color;
            kFill = mix(1.0, 1.9 * ao, smoothstep(0.45, 1.0, kSun.b / max(kSun.r, 0.001)));
            #endif
-           reflectedLight.indirectDiffuse *= kO * kFill; reflectedLight.indirectSpecular *= kO * kGl; reflectedLight.directSpecular *= kGl;`);
+           reflectedLight.indirectDiffuse *= kO * kFill; reflectedLight.indirectSpecular *= kO * kGl; reflectedLight.directSpecular *= kGl;
+           #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS == 2
+           // Dark paint takes up more of the light off the sand, most of it low on the hull.
+           reflectedLight.indirectDiffuse += material.diffuseColor * RECIPROCAL_PI * sunBounce * kO * 1.1 * mix(1.35, 0.7, smoothstep(0.3, 2.8, height));
+           #endif`);
         return;
       }
       // Batched tanks of the command view carry their own weathering in the instance color.

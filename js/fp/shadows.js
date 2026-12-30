@@ -2,7 +2,10 @@
 /**
  * A second, finer sun shadow map around the camera of the ground view.
  *
- * A dark helper light carries the extra map. It is in the scene only while a ground-view
+ * The same helper light carries the ground view's own lighting: shadows that soften with
+ * distance from their caster, sunlight bounced up off the sand, and shade beneath hulls.
+ *
+ * A helper light, which adds no direct light, carries the extra map. It is in the scene only while a ground-view
  * frame is drawn, and the shader changes apply only when two directional shadows exist,
  * so the command view, the flyover and the inset keep the stock single-shadow shaders.
  */
@@ -20,28 +23,115 @@
   const BOTH = '#if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS == 2';
   const look = (i) => `getShadow( directionalShadowMap[ ${i} ], directionalLightShadows[ ${i} ].shadowMapSize, directionalLightShadows[ ${i} ].shadowIntensity, directionalLightShadows[ ${i} ].shadowBias, directionalLightShadows[ ${i} ].shadowRadius, vDirectionalShadowCoord[ ${i} ] )`;
 
+  const f5 = (v) => v.toFixed(5);
+  const disk = (n, turn) => Array.from({ length: n }, (_, i) => {
+    const r = Math.sqrt((i + 0.5) / n), a = i * 2.39996323 + turn;
+    return `vec2(${f5(r * Math.cos(a))}, ${f5(r * Math.sin(a))})`;
+  }).join(', ');
+  const SEEK = 8, TAPS = 24, HULLS = 16;
+  const hullU = {
+    sunHullA: { value: new Float32Array(HULLS * 4) },
+    sunHullB: { value: new Float32Array(HULLS * 4) },
+    sunHullBox: { value: new Float32Array([1, 1, 0, 0]) },
+    sunHullN: { value: new Float32Array(1) },
+  };
+
+  // Contact-hardening shadows: the penumbra widens with the distance from caster to receiver.
+  // Taps sit in a fixed pattern in the light's frame, so the edge neither shimmers nor grains.
   const FILTER = `
 	#if NUM_DIR_LIGHT_SHADOWS == 2
-	float sunShadow() {
+	const float SUN_W = ${f5(2 * R)}, SUN_D = ${f5(RANGE)}, SUN_TX = ${f5(1 / SIZE)};
+	const vec2 sunSeek[${SEEK}] = vec2[${SEEK}](${Array.from({ length: SEEK }, (_, i) => { const a = (i / SEEK) * Math.PI * 2 + 0.3, r = i % 2 ? 0.55 : 1; return `vec2(${f5(r * Math.cos(a))}, ${f5(r * Math.sin(a))})`; }).join(', ')});
+	const vec2 sunDisk[${TAPS}] = vec2[${TAPS}](${disk(TAPS, 0.7)});
+	float sunDepth( vec2 uv ) { return unpackRGBAToDepth( textureLod( directionalShadowMap[ 1 ], uv, 0.0 ) ); }
+	float sunNear( vec2 slope ) {
+		vec3 c = vDirectionalShadowCoord[ 1 ].xyz;
+		c.z += directionalLightShadows[ 1 ].shadowBias;
+		// shadowIntensity of the helper light carries how fast the penumbra opens.
+		float open = directionalLightShadows[ 1 ].shadowIntensity;
+		float most = clamp( open * 10.0, 0.2, 0.24 ) / SUN_W;
+		float d0 = c.z - sunDepth( c.xy );
+		float sum = max( d0, 0.0 ), hits = step( 1e-7, d0 );
+		for ( int i = 0; i < ${SEEK}; i ++ ) {
+			vec2 o = sunSeek[ i ] * most;
+			float d = c.z + dot( slope, o ) - sunDepth( c.xy + o );
+			if ( d > 0.0 ) { sum += d; hits += 1.0; }
+		}
+		if ( hits == 0.0 ) return 1.0;
+		if ( hits > ${SEEK}.5 ) return 0.0;
+		float r = min( most, ( sum / hits ) * SUN_D * open / SUN_W );
+		if ( r < 1.6 * SUN_TX ) return ${look(1).replace('directionalLightShadows[ 1 ].shadowIntensity', '1.0')};
+		r = max( r, 1.6 * SUN_TX );
+		float z = c.z - r * SUN_W * 0.12 / SUN_D;
+		float lit = 0.0, tot = 0.0;
+		for ( int i = 0; i < ${TAPS}; i ++ ) {
+			vec2 o = sunDisk[ i ] * r;
+			float w = 1.0 - 0.85 * dot( sunDisk[ i ], sunDisk[ i ] );
+			lit += w * step( z + dot( slope, o ), sunDepth( c.xy + o ) );
+			tot += w;
+		}
+		return lit / tot;
+	}
+	float sunShadow( vec2 slope ) {
 		vec2 e = abs( vDirectionalShadowCoord[ 1 ].xy - 0.5 ) * 2.0;
 		float m = max( e.x, e.y );
 		float z = vDirectionalShadowCoord[ 1 ].z;
 		if ( z <= 0.0 || z >= 1.0 ) m = 1.0;
 		float wide = smoothstep( 0.72, 0.97, m );
-		float a = wide < 1.0 ? ${look(1)} : 1.0;
+		float a = wide < 1.0 ? sunNear( slope ) : 1.0;
 		if ( wide <= 0.0 ) return a;
 		return mix( a, ${look(0)}, wide );
 	}
+	// Shade the hulls of nearby tanks cast on the ground beneath them, whatever the sun does.
+	#ifdef SUN_GROUND
+	uniform vec4 sunHullA[ ${HULLS} ]; // center x, z and the hull's axis
+	uniform vec4 sunHullB[ ${HULLS} ]; // half width, half length, strength, reach squared
+	uniform vec4 sunHullBox; uniform float sunHullN;
+	float sunUnder( vec2 p ) {
+		if ( p.x < sunHullBox.x || p.y < sunHullBox.y || p.x > sunHullBox.z || p.y > sunHullBox.w ) return 0.0;
+		float open = 1.0;
+		for ( int i = 0; i < ${HULLS}; i ++ ) {
+			if ( float( i ) >= sunHullN ) break;
+			vec4 A = sunHullA[ i ], B = sunHullB[ i ];
+			vec2 o = p - A.xy;
+			if ( dot( o, o ) > B.w ) continue;
+			vec2 q = abs( vec2( dot( o, vec2( A.w, -A.z ) ), dot( o, A.zw ) ) ) - B.xy + 0.5;
+			float d = length( max( q, 0.0 ) ) + min( max( q.x, q.y ), 0.0 ) - 0.5;
+			float tight = 1.0 - smoothstep( -0.6, 1.3, d );
+			float broad = 1.0 - smoothstep( -0.3, 3.2, d );
+			open *= 1.0 - B.z * ( 0.52 * tight * tight + 0.34 * broad * broad );
+		}
+		return 1.0 - open;
+	}
+	#endif
 	#endif
 `;
 
   // Whatever hides the sun hides some sky too. With a low sun and a bright sky the cast
   // shadow alone is faint, so ground lying in it also loses a share of the sky light.
   const DEPTH = `${BOTH} && defined( RE_Direct ) && defined( RE_IndirectDiffuse )
-	irradiance *= 1.0 - sunShade;
+	vec3 sunKeep = 1.0 - sunShade * vec3( 1.12, 1.0, 0.82 );
+	irradiance *= sunKeep;
 	#if defined( RE_IndirectSpecular )
-	iblIrradiance *= 1.0 - sunShade;
+	iblIrradiance = iblIrradiance * sunKeep + sunBounce;
+	#else
+	irradiance += sunBounce;
 	#endif
+#endif
+`;
+  const UNDER = `
+#ifdef SUN_GROUND
+${BOTH} && defined( RE_Direct ) && defined( RE_IndirectDiffuse )
+	float sunHid = sunUnder( ( cameraPosition + ( vec4( geometryPosition, 0.0 ) * viewMatrix ).xyz ).xz );
+	if ( sunHid > 0.0 ) {
+		reflectedLight.indirectDiffuse *= 1.0 - sunHid;
+		reflectedLight.directDiffuse *= 1.0 - 0.45 * sunHid;
+		reflectedLight.directSpecular *= 1.0 - sunHid;
+		#if defined( RE_IndirectSpecular )
+		reflectedLight.indirectSpecular *= 1.0 - sunHid;
+		#endif
+	}
+#endif
 #endif
 `;
 
@@ -53,23 +143,50 @@
     if (start < 0 || end < start) return;
     const stock = C.lights_fragment_begin.slice(start, end);
     const ours = `float sunShade = 0.0;
+vec3 sunBounce = vec3( 0.0 );
 #if defined( RE_Direct )
 	DirectionalLight directionalLight = directionalLights[ 0 ];
 	getDirectionalLightInfo( directionalLight, directLight );
-	if ( directLight.visible && receiveShadow ) {
-		float lit = sunShadow();
-		directLight.color *= lit;
-		// shadowRadius of the helper light carries the strength.
-		if ( lit < 1.0 ) sunShade = ( 1.0 - lit ) * directionalLightShadows[ 1 ].shadowRadius
-			* smoothstep( 0.45, 0.8, inverseTransformDirection( geometryNormal, viewMatrix ).y )
-			* ( 1.0 - smoothstep( 45.0, 80.0, length( vViewPosition ) ) );
+	{
+		vec3 sN = inverseTransformDirection( geometryNormal, viewMatrix );
+		vec3 sG = inverseTransformDirection( nonPerturbedNormal, viewMatrix );
+		vec3 sL = inverseTransformDirection( directLight.direction, viewMatrix );
+		vec3 sX = normalize( cross( vec3( 0.0, 1.0, 0.0 ), sL ) ), sY = cross( sL, sX );
+		vec3 gL = vec3( dot( sG, sX ), dot( sG, sY ), dot( sG, sL ) );
+		float far = length( vViewPosition ), sunOn = max( dot( sN, sL ), 0.0 );
+		if ( directLight.visible && receiveShadow ) {
+			// The receiver's own tilt, so a wide filter does not find shadow in the surface itself.
+			vec2 slope = gL.xy / max( gL.z, 0.3 ) * ( SUN_W / SUN_D );
+			float lit = ( dot( sN, sL ) < -0.02 && sN.y < 0.45 ) ? 1.0 : sunShadow( slope );
+			directLight.color *= lit;
+			sunOn *= lit;
+			// shadowRadius of the helper light carries the strength.
+			if ( lit < 1.0 ) sunShade = ( 1.0 - lit ) * directionalLightShadows[ 1 ].shadowRadius
+				* smoothstep( 0.45, 0.8, sN.y )
+				* ( 1.0 - smoothstep( 45.0, 80.0, far ) );
+		}
+		// Sunlight thrown back up by the sand, onto hulls, walls and undersides.
+		// The helper light's color carries it.
+		float sees = clamp( 0.6 - 0.7 * sN.y, 0.0, 1.0 ) * ( 1.0 - smoothstep( 0.3, 0.75, sN.y ) );
+		vec3 back = directionalLights[ 1 ].color;
+		if ( sees > 0.0 && back.r > 0.0 ) {
+			vec2 toSun = normalize( sL.xz + 1e-5 );
+			// More comes off the open, sunlit ground on the sunny side; the far side still sees plenty around its shadow.
+			float k = mix( 0.85, 1.15, smoothstep( -0.9, 0.9, dot( sN.xz, toSun ) ) );
+			// Where the sun itself falls the eye has stopped down, and the bounce counts for less.
+			k *= 1.0 - 0.55 * smoothstep( 0.05, 0.6, sunOn );
+			#ifdef SUN_GROUND
+			k *= 0.35;
+			#endif
+			sunBounce = back * ( sees * k );
+		}
 	}
 	RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
 #endif
 `;
     C.lights_fragment_begin = C.lights_fragment_begin.slice(0, start) + `${BOTH}\n${ours}#else\n${stock}#endif\n` + C.lights_fragment_begin.slice(end);
     C.shadowmap_pars_fragment += FILTER;
-    C.lights_fragment_end = DEPTH + C.lights_fragment_end;
+    C.lights_fragment_end = DEPTH + C.lights_fragment_end + UNDER;
   }
 
   const CORE = 0.72; // inside this share of the near map the wide map is never read
@@ -186,6 +303,8 @@
 
   D.FPShadows = {
     TEXEL: (2 * R) / SIZE,
+    /** Uniforms of the shade beneath hulls, for the terrain material. */
+    hullU,
 
     /**
      * three.js draws every shadow caster with one depth material, and looks its program
@@ -240,7 +359,14 @@
         // Strongest under a low sun, and gone when storm or rain has dimmed it.
         const k = Math.max(0, Math.min(1, (dir.y - sin(low)) / (sin(high) - sin(low))));
         const full = low.sunIntensity + (high.sunIntensity - low.sunIntensity) * k;
-        sh.radius = (0.3 - 0.18 * k) * Math.max(0, Math.min(1, (sun.intensity / full - 0.25) / 0.6));
+        const clear = Math.max(0, Math.min(1, (sun.intensity / full - 0.25) / 0.6));
+        sh.radius = (0.36 - 0.2 * k) * clear;
+        // Meters of penumbra per meter from the caster: a hazy low sun, then a clouded one.
+        sh.intensity = 0.024 + 0.066 * k;
+        // Light off the sand: the sun's color, the sand's, and how squarely the sun strikes it.
+        const g = (2.4 - 1.8 * k) * sun.intensity * Math.max(dir.y, 0.3) * clear;
+        light.intensity = 1;
+        light.color.setRGB(sun.color.r * 0.6 * g, sun.color.g * 0.5 * g, sun.color.b * 0.4 * g);
         right.crossVectors(up, dir).normalize();
         top.crossVectors(dir, right);
         camera.getWorldDirection(fwd);
@@ -258,6 +384,51 @@
       };
 
       const cull = culler(THREE, sun, light);
+      const hulls = [], hidden = [], pool = [];
+      const REACH = 100, byDist = (p, q) => p.d - q.d;
+      /** Lay the shade of the nearest hulls into the ground, in place of their flat decals. */
+      function gatherHulls(k) {
+        hulls.length = 0;
+        const c = camera.position, kids = scene.children;
+        for (let i = 0; i < kids.length; i++) {
+          const o = kids[i], u = o.userData;
+          if (!o.visible || !u.grip || !u.tread) continue;
+          const d = Math.hypot(o.position.x - c.x, o.position.z - c.z);
+          if (d >= REACH) continue;
+          const h = pool[hulls.length] || (pool[hulls.length] = { o: null, d: 0 });
+          h.o = o; h.d = d;
+          hulls.push(h);
+        }
+        if (hulls.length > HULLS) hulls.sort(byDist);
+        // Fade out toward whichever limit applies, so no shade pops in or out.
+        const end = hulls.length > HULLS ? hulls[HULLS].d : REACH, n = Math.min(HULLS, hulls.length);
+        const A = hullU.sunHullA.value, B = hullU.sunHullB.value, box = hullU.sunHullBox.value;
+        box[0] = box[1] = 1e9; box[2] = box[3] = -1e9;
+        const strength = 0.9 + 0.1 * k;
+        for (let i = 0; i < n; i++) {
+          const { o, d } = hulls[i], u = o.userData;
+          o.updateWorldMatrix(true, false);
+          const m = o.matrixWorld.elements, s = Math.hypot(m[8], m[9], m[10]) || 1;
+          const l = Math.hypot(m[8], m[10]) || 1, ax = m[8] / l, az = m[10] / l;
+          const mid = ((u.grip[0] + u.grip[1]) / 2) * s;
+          const x = m[12] + ax * mid, z = m[14] + az * mid;
+          const hw = (Math.abs(u.tread) + u.treadW * 0.5) * s, hl = ((u.grip[1] - u.grip[0]) / 2 + 0.9) * s;
+          const reach = Math.hypot(hw, hl) + 3.2;
+          // A hull lifted off the ground or sinking into it leaves less shade.
+          const off = ground && ground.heightAt ? Math.abs(m[13] - ground.heightAt(m[12], m[14])) : 0;
+          const fade = Math.max(0, Math.min(1, (end - d) / 15)) * Math.max(0, Math.min(1, (3 - off) / 1.5));
+          A[i * 4] = x; A[i * 4 + 1] = z; A[i * 4 + 2] = ax; A[i * 4 + 3] = az;
+          B[i * 4] = hw; B[i * 4 + 1] = hl; B[i * 4 + 2] = strength * fade; B[i * 4 + 3] = reach * reach;
+          box[0] = Math.min(box[0], x - reach); box[1] = Math.min(box[1], z - reach);
+          box[2] = Math.max(box[2], x + reach); box[3] = Math.max(box[3], z + reach);
+          for (let j = o.children.length - 1; j >= 0; j--) {
+            const q = o.children[j];
+            if (q.name === 'contact') { if (q.visible) { q.visible = false; hidden.push(q); } break; }
+          }
+        }
+        for (let i = 0; i < hulls.length; i++) hulls[i].o = null;
+        hullU.sunHullN.value[0] = n;
+      }
       let hooked = false;
 
       return {
@@ -272,9 +443,15 @@
               return light.visible && s === scene && c === camera ? cull(stock, this, lights, s, c, ground) : stock.call(this, lights, s, c);
             };
           }
+          dir.subVectors(sun.position, sun.target.position).normalize();
+          gatherHulls(Math.max(0, Math.min(1, (dir.y - sin(low)) / (sin(high) - sin(low)))));
           light.visible = true;
           sh.needsUpdate = true;
-          try { composer.render(dt); } finally { light.visible = false; }
+          try { composer.render(dt); } finally {
+            light.visible = false;
+            for (let i = 0; i < hidden.length; i++) hidden[i].visible = true;
+            hidden.length = 0;
+          }
         },
       };
     },
