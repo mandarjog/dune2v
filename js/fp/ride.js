@@ -220,5 +220,106 @@
     return s;
   }
 
-  D.FPRide = { create, step, SURFACE };
+  // ---------- every other vehicle ----------
+
+  /**
+   * A cheap carriage for the vehicles the player only watches. `info` is a model's
+   * { len, grip: [frontZ, rearZ], tread }. The hull rests on a plane fitted under the
+   * run of its tracks and follows it on critically damped springs, so it never rocks.
+   */
+  function seat(info) {
+    const len = info.len || 7;
+    const g = info.grip || [-len * 0.35, len * 0.35];
+    return {
+      // Forward is -z on the model.
+      mid: -(g[0] + g[1]) / 2,
+      reach: Math.max(1.7, (g[1] - g[0]) / 2 - 0.1),
+      wide: Math.max(0.8, info.tread || len / 6),
+      fresh: true, rest: false, x: 0, z: 0, heading: 0, vx: 0, vz: 0, spin: 0,
+      at: [0, 0, 0], rate: [0, 0, 0], want: [0, 0, 0],
+      y: 0, pitch: 0, roll: 0,
+    };
+  }
+
+  /** Least-squares plane through four pairs of points under the tracks. */
+  function fit(s, heightAt, x, z, heading, o) {
+    const c = Math.cos(heading), sn = Math.sin(heading);
+    const rx = -sn * s.wide, rz = c * s.wide;
+    const d = (s.reach * 2) / 3;
+    let sum = 0, along = 0, across = 0;
+    for (let i = 0; i < 4; i++) {
+      const k = i - 1.5, a = s.mid + k * d, px = x + c * a, pz = z + sn * a;
+      const r = heightAt(px + rx, pz + rz), l = heightAt(px - rx, pz - rz);
+      sum += r + l;
+      along += k * (r + l);
+      across += r - l;
+    }
+    // Sum of squares of k over both tracks is 10.
+    const kp = along / (10 * d), kr = across / (8 * s.wide);
+    o[0] = sum / 8 - kp * s.mid;
+    o[1] = Math.atan(kp);
+    o[2] = Math.atan(kr * Math.cos(o[1]));
+  }
+
+  const goal = [0, 0, 0];
+
+  /** Advance a carriage to where its hull now stands. Returns s with y, pitch and roll. */
+  function carry(s, dt, x, z, heading, heightAt) {
+    const dx = x - s.x, dz = z - s.z;
+    if (s.fresh || dx * dx + dz * dz > TELEPORT * TELEPORT) {
+      fit(s, heightAt, x, z, heading, s.at);
+      for (let i = 0; i < 3; i++) (s.want[i] = s.at[i]), (s.rate[i] = 0);
+      s.fresh = s.rest = false;
+      s.vx = s.vz = s.spin = 0;
+    } else if (!(dt > 0)) return s;
+    else {
+      const turn = D.FPFrame.angleDiff(s.heading, heading);
+      const still = dx === 0 && dz === 0 && turn === 0;
+      if (still && s.rest) return s;
+      s.rest = false;
+      dt = Math.min(dt, 0.25);
+      // A sudden stop eases the look-ahead back instead of dropping it.
+      const kv = ease(12, dt);
+      s.vx += (dx / dt - s.vx) * kv;
+      s.vz += (dz / dt - s.vz) * kv;
+      s.spin += (turn / dt - s.spin) * kv;
+      const pace = Math.sqrt(s.vx * s.vx + s.vz * s.vz);
+      // Fast hulls are held closer, so the smoothing spans a bounded stretch of ground.
+      const w = Math.max(11, pace * 0.85);
+      // Look ahead by the springs' own lag.
+      const lead = 2 / w;
+      fit(s, heightAt, x + s.vx * lead, z + s.vz * lead, heading + s.spin * lead, goal);
+      const decay = Math.exp(-w * dt);
+      let left = 0;
+      for (let i = 0; i < 3; i++) {
+        // Exact step of a critically damped spring chasing a target that moved evenly over the frame.
+        const r = (goal[i] - s.want[i]) / dt;
+        const e = s.at[i] - s.want[i] + r * lead, ev = s.rate[i] - r, j = (ev + w * e) * dt;
+        s.at[i] = goal[i] - r * lead + (e + j) * decay;
+        s.rate[i] = r + (ev - w * j) * decay;
+        s.want[i] = goal[i];
+        left += Math.abs(goal[i] - s.at[i]) + Math.abs(s.rate[i]);
+      }
+      if (still && left < 2e-4 && pace < 0.01) {
+        for (let i = 0; i < 3; i++) (s.at[i] = goal[i]), (s.rate[i] = 0);
+        s.vx = s.vz = s.spin = 0;
+        s.rest = true;
+      }
+    }
+    s.x = x; s.z = z; s.heading = heading;
+    s.y = s.at[0]; s.pitch = s.at[1]; s.roll = s.at[2];
+    return s;
+  }
+
+  /** Seat a unit view's hull. `sag` is extra roll from a thrown track. */
+  function seatHull(v, dt, x, z, heightAt, sag) {
+    const s = carry(v.seat || (v.seat = seat(v.info)), dt, x, z, v.hull, heightAt);
+    v.tilt = s.pitch;
+    v.roll = s.roll;
+    v.obj.position.y = s.y;
+    v.obj.rotation.x = s.pitch;
+    v.obj.rotation.z = s.roll + sag;
+  }
+
+  D.FPRide = { create, step, SURFACE, seat, carry, seatHull };
 })(typeof window !== 'undefined' ? window : globalThis);

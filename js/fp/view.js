@@ -1947,7 +1947,8 @@
       if (!v.info.infantry && !cmd && !isMe && speed01 > 0.05) bob = Math.sin(v.walk * 1.7) * 0.03 * speed01;
       v.obj.position.set(x, y + bob, z);
       v.obj.rotation.y = F().yaw(v.hull);
-      if (!v.info.infantry && (dist < 160 || (cmd && cmd.air && dist < 1e5)) && !(cmd && v.still && speed01 < 0.01)) {
+      if (drive && me && !cmd && D.FPRide.seatHull) D.FPRide.seatHull(v, dt, x, z, terrain.heightAt, D.Combat.isImmobile(u) ? (u.id % 2 ? 0.06 : -0.06) : 0);
+      else if (!v.info.infantry && (dist < 160 || (cmd && cmd.air && dist < 1e5)) && !(cmd && v.still && speed01 < 0.01)) {
         const t = groundTilt(x, z, v.hull, v.info.len);
         const k = Math.min(1, dt * 8);
         v.tilt += (t.pitch - v.tilt) * k;

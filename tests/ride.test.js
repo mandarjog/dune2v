@@ -205,3 +205,68 @@ describe('FPRide', () => {
     assert.ok(Math.abs(r.s.ground.pitch - Math.atan(0.2)) < 1e-6);
   });
 });
+
+describe('other vehicles over uneven ground', () => {
+  const long = { len: 8.4, grip: [-3.6, 3.6], tread: 1.3 };
+  const short = { len: 4.2, grip: [-1.3, 1.8], tread: 0.85 };
+  /** Swells on the 2.5 m grid the terrain uses, read back linearly. */
+  const knot = (i) => 0.35 * Math.sin(i * 2.5 * 0.35) + 0.06 * Math.sin(i * 2.5 * 0.8 + 1);
+  const swells = (x) => { const f = x / 2.5, i = Math.floor(f); return knot(i) + (knot(i + 1) - knot(i)) * (f - i); };
+  const run = (info, speed, fps, secs, ground = swells) => {
+    const s = R.seat(info), dt = 1 / fps, out = [];
+    R.carry(s, dt, 0, 0, 0, ground);
+    for (let i = 1; i <= Math.round(secs * fps); i++) {
+      const x = i * dt * speed;
+      R.carry(s, dt, x, 0, 0, ground);
+      out.push({ x, y: s.y, pitch: s.pitch });
+    }
+    return { s, out };
+  };
+
+  it('sits on a slope from the first frame', () => {
+    const s = R.carry(R.seat(short), 1 / 60, 10, 5, 0, (x, z) => 0.1 * x + 0.05 * z);
+    assert.ok(Math.abs(s.y - 1.25) < 1e-6);
+    assert.ok(Math.abs(s.pitch - Math.atan(0.1)) < 1e-6);
+    assert.ok(s.roll > 0.04 && s.roll < 0.06);
+  });
+
+  it('keeps up with the ground at speed, forwards and in reverse', () => {
+    for (const [info, v] of [[long, 12], [short, 22], [long, -6]]) {
+      const { out } = run(info, v, 60, 6);
+      for (const o of out.slice(120)) {
+        const ideal = R.carry(R.seat(info), 0, o.x, 0, 0, swells);
+        assert.ok(Math.abs(o.pitch - ideal.pitch) < 0.035, 'pitch lags');
+        assert.ok(Math.abs(o.y - ideal.y) < 0.06, 'height lags');
+      }
+    }
+  });
+
+  it('rounds off the kinks of the height grid', () => {
+    const dt = 1 / 60, { out } = run(long, 12, 60, 6);
+    let raw = 0, now = 0;
+    for (let i = 120; i < out.length - 1; i++) {
+      const acc = (f) => Math.abs(f(out[i + 1]) - 2 * f(out[i]) + f(out[i - 1])) / dt / dt;
+      raw = Math.max(raw, acc((o) => swells(o.x)));
+      now = Math.max(now, acc((o) => o.y));
+    }
+    assert.ok(now < raw / 4, `${now} vs ${raw}`);
+  });
+
+  it('comes to rest without rocking after a sudden stop', () => {
+    const { s, out } = run(long, 12, 60, 2.3), x = out[out.length - 1].x;
+    const end = R.carry(R.seat(long), 0, x, 0, 0, swells).pitch;
+    let over = 0;
+    const side = Math.sign(s.pitch - end);
+    for (let i = 0; i < 180; i++) over = Math.max(over, -side * (R.carry(s, 1 / 60, x, 0, 0, swells).pitch - end));
+    assert.ok(over < 0.01, `overshoot ${over}`);
+    assert.ok(s.rest && Math.abs(s.pitch - end) < 1e-3);
+    let reads = 0;
+    R.carry(s, 1 / 60, x, 0, 0, (a) => (reads++, swells(a)));
+    assert.equal(reads, 0);
+  });
+
+  it('rides alike at 30 and 120 frames a second', () => {
+    const a = run(long, 12, 30, 4).s, b = run(long, 12, 120, 4).s;
+    assert.ok(Math.abs(a.y - b.y) < 0.01 && Math.abs(a.pitch - b.pitch) < 0.005);
+  });
+});
