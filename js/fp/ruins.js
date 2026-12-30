@@ -583,7 +583,9 @@
     // When a whole base goes up at once, only the first few fall in full.
     if (ruins.filter((r) => r.age < 0.5).length >= 3) return false;
     const body = obj.children.find((c) => c.name === 'body');
+    if (v.site) D.FPSite.lend(v, true);
     const P = body && planOf(body);
+    if (v.site) D.FPSite.lend(v, false);
     if (!P) return false;
     const t0 = performance.now();
     if (root && (game !== g || root.parent !== scene)) clear();
@@ -596,7 +598,7 @@
     for (const r of ruins) if (Math.abs(r.x - pos.x) < r.hx + P.hx - 0.5 && Math.abs(r.z - pos.z) < r.hz + P.hz - 0.5) retire(r, 1);
 
     const worn = body.children.find((c) => c.worn);
-    const built = clamp(obj.scale.y, 0.1, 1);
+    const built = v.site ? v.site.built : clamp(obj.scale.y, 0.1, 1);
     const ground = (x, z) => terrain.heightAt(x, z);
     const near = g.buildings.filter((b) => Math.abs((b.tileX + b.tileW / 2) * T - pos.x) < 40 && Math.abs((b.tileY + b.tileH / 2) * T - pos.z) < 40);
     const H = heap(P, pos.x, pos.y, pos.z, ground, v.id * 7 + 3, worn && worn.onBeforeRender, 0.35 + built * 0.65,
@@ -604,7 +606,7 @@
     if (worn) worn.worn.s.x = Math.max(worn.worn.s.x, 0.9);
     const R = rng(v.id + 11);
     const r = {
-      x: pos.x, y: pos.y, z: pos.z, hx: P.hx, hz: P.hz, top: P.top * built, obj, bits: v.rubble, grp: H.grp, W: H.W, fires: H.fires,
+      x: pos.x, y: pos.y, z: pos.z, hx: P.hx, hz: P.hz, top: P.top * built, obj, bits: v.site ? D.FPSite.release(v) : v.rubble, grp: H.grp, W: H.W, fires: H.fires,
       age: 0, left: LIFE, out: 0, sink: 0, emit: 0, puff: 0, dur: 1.6 + Math.min(P.top, 14) * 0.04,
       depth: H.tall + 4.5, parts: [], loose: [], shadow: true, ground, checked: -1, under: new Set(near.map((b) => b.id)),
     };

@@ -2113,6 +2113,12 @@ const DUST = [0.75, 0.52, 0.32];
           }
         },
 
+        /** A little dust stirred up where a building is going up. */
+        work(x, y, z, g, k) {
+          if (Math.random() > budget() + 0.3) return;
+          cloud(x + rnd(0.6), y, z + rnd(0.6), { vx: rnd(0.9), vy: rr(0.4, 1.0), vz: rnd(0.9), drag: 1.2, rise: 0.2, life: rr(2.6, 4), s0: 1.2 * k, s1: rr(3.6, 5.2) * k, a: 0.34, c0: GC.bedrock.bright, c1: C.dust2, fin: 0.4, spin: 0.5, g });
+        },
+
         /** A building giving way: fire bursts from its walls and dust rolls out from its foot. */
         collapse(x, y, z, hx, hz, top, dur) {
           const g = groundAt(x, z, y), k = Math.min(1.3, Math.max(0.6, (hx + hz) / 20));

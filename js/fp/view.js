@@ -1662,6 +1662,7 @@
     remains.length = 0;
     if (D.FPWrecks) D.FPWrecks.clear();
     if (D.FPRuins) D.FPRuins.clear();
+    if (D.FPSite) D.FPSite.clear();
     if (D.Crash) D.Crash.clear();
   }
 
@@ -2081,7 +2082,7 @@
       v.obj.visible = dist < (st.flight ? 800 : VIEW_DIST + 100) && D.Renderer.shouldDrawBuilding(game, b);
       if (!v.obj.visible) continue;
       setShadow(v, dist < SHADOW_DIST + 20);
-      v.obj.scale.y = Math.max(0.08, b.buildProgress);
+      v.obj.scale.y = !cmd && !st.flight && D.FPSite && (v.site || b.buildProgress < 1) && D.FPSite.sync(THREE, b, v, dt, dist, fx) ? 1 : Math.max(0.08, b.buildProgress);
       if (b.buildProgress >= 1 && v.parts.movers.length && (!game.power[b.owner] || game.power[b.owner].ratio >= 0.5)) D.FPModels.animate(v.parts, st.time + b.id * 1.7);
       const close = b.buildProgress >= 1 && numbered(b) && (cmd ? D.CmdUnits.near(v.obj) : dist < D.FPNumbers.FAR + 25);
       if (close) v.marks = v.marks || D.FPModels.numbers(b.type, b.owner, b.tileW, b.tileH);
@@ -2102,6 +2103,7 @@
           continue;
         }
         if (v.rubble) v.rubble.dispose();
+        if (v.site) D.FPSite.drop(v);
         scene.remove(v.obj);
         buildings.delete(id);
       }
