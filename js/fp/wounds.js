@@ -4,6 +4,8 @@
  * soot are drawn inside the armor shader of js/fp/armor.js, so no geometry is touched
  * and no shader is compiled on the first hit. A damaged tank gets its own copies of the
  * armor material, which carry where its strikes are. Smoke grows with the damage.
+ * The strikes are baked in assets/fp/ww1strike_arm.jpg: gouges, dished plate with blown
+ * rivets, small punched holes and, near destruction, one or two larger breaks.
  * Purely visual.
  */
 (function (global) {
@@ -13,114 +15,262 @@
   const HULL = 8; // of those, strikes from lost health
   const KEEP = 4; // painted numbers kept clear
   const SMOKE_FROM = 0.25;
+  // How far an opening reaches from its center, in strike radii, at its widest: gouge, dish, punch, break.
+  const REACH = [0.16, 0.16, 0.15, 0.23];
+  const BIG = 2; // larger breaks one tank may carry
   const SIDES = [[1, 0], [-1, 0], [0, -1], [0, 1]]; // outward x, z: right, left, front, rear
 
   const PARS = `
           uniform vec4 wdA[${SLOTS}]; uniform vec4 wdB[${SLOTS}]; uniform vec4 wdK[${KEEP}]; uniform vec4 wdS; uniform mat3 wdV;
-          vec3 wdGlow = vec3(0.0); vec3 wdTilt = vec3(0.0);
-          float wdN(vec2 p, float s) { return kn(vec3(p, s)); }`;
+          // Eight baked strikes: gouge, dished plate, four punched holes, two larger breaks.
+          // Upper half: opening (0.5 on its edge), paint stripped, soot. Lower half: tilt, fresh steel.
+          uniform sampler2D wdTex;
+          vec3 wdGlow = vec3(0.0); vec3 wdTilt = vec3(0.0); float wdLit = 1.0;
+          float wdH(float n) { return fract(sin(n * 91.345) * 47453.5453); }
+          vec3 wdAt(vec2 p, float c, float low, float lod) {
+            vec2 o = vec2(mod(c, 4.0), 3.0 - floor(c / 4.0) - low * 2.0);
+            return textureLod(wdTex, (o + clamp(p * 0.5 + 0.5, 0.015, 0.985)) * 0.25, lod).rgb;
+          }`;
 
   // wdS: x strikes in use, y how badly hurt, z how hot inside.
-  // wdA: center and radius. wdB: outward normal, w = 0..1 depth of the strike, 2..3 on the running gear.
+  // wdA: center and radius. wdB: outward normal, w = depth of the strike + 2 * (shape + 8 if mirrored), or 40 + depth on the running gear.
   const BODY = `
           if (wdS.x > 0.5 && kind != 6.0) {
-            float wdPx = length(fwidth(vP));
+            float wdPx = px;
             float wdKeep = 1.0;
             for (int i = 0; i < ${KEEP}; i++) {
               vec4 K = wdK[i];
               if (K.w <= 0.0) break;
               vec3 q = vP - K.xyz;
-              wdKeep = min(wdKeep, mix(0.25, 1.0, smoothstep(K.w * 0.8, K.w * 2.8, length(q * vec3(1.0, 1.7, 1.0)) + mid * 1.2 + det2.r)));
+              wdKeep = min(wdKeep, mix(0.25, 1.0, smoothstep(K.w * 0.8, K.w * 2.4, length(q * vec3(1.0, 1.7, 1.0)) + mid * 1.2 + det2.r)));
             }
             float isMark = kind == 7.0 ? 1.0 : 0.0;
             float plateK = kind < 1.5 ? 1.0 : 0.0;
-            float soot = 0.0, scald = 0.0, steel = 0.0, hole = 0.0, glow = 0.0, bare = 0.0;
-            vec3 tilt = vec3(0.0);
-            float rag = det.r * 0.5 + det2.r * 0.5 + mid * 1.2;
+            float k = wdKeep * mix(1.0, 0.35, isMark);
+            float metal = k * (1.0 - isMark) * (kind < 3.5 ? 1.0 : 0.3);
+            float hoK = smoothstep(0.2, 0.3, k) * (1.0 - isMark) * plateK;
+            vec3 wdEye = normalize(vViewPosition) * wdV;
+            vec3 wdSun = vec3(0.0, 1.0, 0.0);
+            #if NUM_DIR_LIGHTS > 0
+            wdSun = directionalLights[0].direction * wdV;
+            #endif
+            float soot = 0.0, strip = 0.0, bare = 0.0, hole = 0.0, near_ = 0.0, lit = 1.0, shade = 1.0, thruK = 0.0;
+            vec3 tilt = vec3(0.0), inC = vec3(0.0), glow = vec3(0.0);
+            float grain = md.b * 1.5 + det.r;
+            float afar = smoothstep(0.015, 0.06, wdPx); // scoured paint and bared steel hold up at fighting distance
             for (int i = 0; i < ${SLOTS}; i++) {
               if (float(i) >= wdS.x) break;
               vec4 A = wdA[i];
               vec3 q = (vP - A.xyz) / A.w;
-              if (dot(q, q) > 7.0) continue;
+              if (abs(q.x) > 1.5 || abs(q.z) > 1.5 || q.y > 2.6 || q.y < -1.4) continue;
               vec4 B = wdB[i];
-              float gear = step(1.5, B.w), deep = B.w - gear * 2.0;
+              float gear = step(39.0, B.w);
               float off = dot(q, B.xyz);
-              float reach = (1.0 - smoothstep(0.4 + gear * 0.4, 1.0 + gear * 0.4, abs(off))) * mix(smoothstep(-0.5, 0.1, dot(N0, B.xyz)), 1.0, gear * 0.7);
+              float face = dot(N0, B.xyz);
+              float reach = (1.0 - smoothstep(0.6 + gear * 0.2, 1.2 + gear * 0.2, abs(off))) * mix(smoothstep(-0.5, 0.1, face), 1.0, gear * 0.7);
               if (reach <= 0.0) continue;
-              vec3 T = normalize(cross(vec3(0.0, 1.0, 0.0), B.xyz));
-              vec3 U = cross(B.xyz, T);
-              vec2 p = vec2(dot(q, T), dot(q, U));
-              float r = length(p);
+              vec3 T = vec3(B.z, 0.0, -B.x);
+              vec2 p = vec2(dot(q, T), q.y);
+              float code = floor((B.w - gear * 40.0) * 0.5 + 0.01);
+              float deep = B.w - gear * 40.0 - code * 2.0;
+              float c = mod(code, 8.0), mir = code > 7.5 ? -1.0 : 1.0;
               float seed = fract(dot(A.xyz, vec3(3.17, 7.31, 5.13))) * 40.0;
-              float aa = clamp(wdPx / A.w, 0.008, 0.25);
-              vec2 dir = p / max(r, 1e-3);
-              float lobe = wdN(dir * 1.3, seed) - 0.5;
-              float rays = wdN(dir * 4.0 + r * 1.5, seed + 3.0) - 0.5;
-              rays *= 1.0 - smoothstep(0.08, 0.25, aa);
-              float mottle = wdN(p * 3.5, seed + 11.0) - 0.5;
-              // Soot thrown out by the burst, drawn upward where fire has breathed through.
-              float lift = deep * (0.9 + gear * 0.6);
-              vec2 ps = vec2(p.x * (1.0 - 0.2 * clamp(p.y, 0.0, 1.5)) * (1.0 - gear * 0.25), p.y > 0.0 ? p.y / (1.0 + lift) : p.y * 1.1);
-              float rs = length(ps) + lobe * 0.45 + rays * 0.3 + mottle * 0.35 + rag * 0.4;
-              float s = (1.0 - smoothstep(0.3, 1.1 + deep * 0.3, rs)) * reach;
-              soot = max(soot, s * (0.85 + 0.15 * deep) * mix(1.0, 0.75, gear));
-              // Paint scorched brown at the fringe.
-              scald = max(scald, (1.0 - smoothstep(0.8, 1.5 + deep * 0.2, rs)) * reach);
+              float aa = clamp(wdPx / A.w, 0.002, 0.25);
+              float lod = clamp(log2(aa * 128.0), 0.0, 4.0);
+              // Smoke that breathed out of the break climbs the plate above it.
+              float climb = smoothstep(0.35, 0.9, deep) * (1.0 - gear * 0.5);
+              if (climb > 0.0 && p.y > -0.2) {
+                float lean = (wdH(seed) - 0.5) * 0.25;
+                float wid = 0.2 + 0.18 * max(p.y, 0.0);
+                float run_ = textureLod(tWear, vec2(p.x * 0.3 + seed, p.y * 0.15 + seed * 0.3), 5.0).b - 0.3;
+                float wob = textureLod(tWear, p * 0.2 + seed * 0.17, 4.5).b - 0.5;
+                float pl = (1.0 - smoothstep(wid * 0.1, wid * 1.6, max(abs(p.x - lean * p.y) + wob * 0.4, 0.0))) * smoothstep(-0.2, 0.3, p.y) * (1.0 - smoothstep(0.7, 1.4, abs(p.x)));
+                pl *= 1.0 - smoothstep(0.3, 1.2 + climb * 1.0, p.y - (run_ - 0.2) * 0.5 + wob);
+                soot = max(soot, pl * climb * (0.7 + 0.2 * clamp(run_ * 2.0, 0.0, 1.0)) * reach * (1.0 - smoothstep(2.2, 2.6, p.y)));
+              }
+              vec2 pm = vec2(p.x * mir, p.y);
+              // Soot spreads wider than the break itself.
+              vec2 pso = pm * 0.85;
+              if (abs(pso.x) < 1.0 && abs(pso.y) < 1.0) soot = max(soot, min(1.0, wdAt(pso, c, 0.0, max(lod - 0.2, 0.0)).b * 1.05) * reach * mix(1.0, 0.8, gear));
+              if (abs(p.x) >= 1.0 || abs(p.y) >= 1.0) continue;
+              vec3 M = wdAt(pm, c, 0.0, lod);
+              vec3 L = wdAt(pm, c, 1.0, lod);
+              float flat_ = reach * smoothstep(0.3, 0.6, face) * (1.0 - smoothstep(0.35, 0.7, abs(off)));
               if (gear > 0.5) {
-                // Torn bright ends of broken links and gouged running gear.
-                float torn = smoothstep(0.05, 0.3, mottle + rays * 0.4) * (1.0 - smoothstep(0.3, 0.9, r)) * reach;
-                steel = max(steel, torn * 0.45);
+                bare = max(bare, L.b * reach * 0.5);
                 continue;
               }
-              float cr = mix(0.1, 0.17, deep);
-              float rc = r + lobe * 0.16 * (0.5 + deep) + mottle * 0.1 + rag * 0.04;
-              float face = reach * smoothstep(0.2, 0.6, dot(N0, B.xyz));
-              float core = (1.0 - smoothstep(cr - aa, cr + aa, rc)) * face;
-              // A broken rim of bared steel, and a halo of scoured, flaked paint.
-              float brk = smoothstep(-0.05, 0.3, mottle + lobe * 0.6 + rag * 0.4);
-              float lip = (1.0 - smoothstep(cr + 0.03, cr + 0.09 + aa, rc)) * face * (1.0 - core) * brk;
-              float scour = (1.0 - smoothstep(cr + 0.02, cr + 0.34, rc + mottle * 0.25 + rays * 0.3 + lobe * 0.15)) * face * (1.0 - core);
-              // Short splits running out from the deeper holes.
-              float split = (1.0 - smoothstep(0.0, 0.035 + aa * 0.5, abs(wdN(dir * 2.2 + r * 2.0, seed + 5.0) - 0.5))) * (1.0 - smoothstep(cr, cr + 0.25 * deep + 0.05, r + lobe * 0.2)) * face * smoothstep(0.3, 0.6, deep) * (1.0 - smoothstep(0.04, 0.12, aa));
-              hole = max(hole, split * 0.8);
-              hole = max(hole, core);
-              steel = max(steel, lip);
-              bare = max(bare, scour * (0.15 + 0.6 * brk));
-              // The plate is dished in around the strike.
-              vec3 out3 = T * dir.x + U * dir.y;
-              float dish = (1.0 - smoothstep(cr, cr + 0.4, r)) * (1.0 - core) * face;
-              tilt -= out3 * dish * 0.8;
-              float hot = wdS.z * smoothstep(0.6, 0.9, deep);
-              glow = max(glow, core * hot * smoothstep(cr * 0.95, 0.0, rc + p.y * 0.08 + mottle * 0.1));
+              strip = max(strip, M.g * reach * smoothstep(0.0, 0.4, face) * (1.0 + afar * 0.2));
+              bare = max(bare, L.b * flat_ * ((c < 0.5 ? 1.0 : 0.8) + afar * 0.5));
+              near_ = max(near_, (1.0 - smoothstep(0.2, 0.7, length(p))) * deep * flat_);
+              vec2 tl = (L.rg - 0.5) * 2.0 * vec2(mir, 1.0) * flat_ * (c < 0.5 ? 1.1 : 1.0);
+              tilt += T * tl.x + vec3(0.0, tl.y, 0.0);
+              // The rim of the dish keeps the sun off its near side.
+              float ln = dot(wdSun, B.xyz);
+              vec2 l2 = vec2(dot(wdSun, T), wdSun.y);
+              lit = min(lit, 1.0 - 0.5 * clamp(-dot(tl, l2) * 1.8, 0.0, 1.0) * smoothstep(0.0, 0.3, ln));
+              shade *= clamp(1.0 - length(tl) * 0.25, 0.75, 1.0);
+              // The opening widens a little at range, never past the reach its spot was chosen for.
+              float lim = c > 5.5 ? ${REACH[3]} : c > 1.5 ? ${REACH[2]} : ${REACH[1]};
+              float e = min(0.04 + aa * 2.0, 0.12), th = 0.5 - afar * 0.08;
+              float o = smoothstep(th - e, th + e, M.r) * (1.0 - smoothstep(lim - 0.02, lim, length(p))) * flat_;
+              if (o > hole) {
+                hole = o;
+                vec2 ray = -vec2(dot(wdEye, T), wdEye.y) / max(dot(wdEye, B.xyz), 0.4);
+                // Through the thickness of the plate: its broken edge shows all round, widest on the far side.
+                vec2 p2 = p + (ray + vec2(0.0, -0.3)) * 0.03 / A.w;
+                float back = wdAt(vec2(p2.x * mir, p2.y), c, 0.0, lod).r;
+                float thru = c < 1.5 ? 0.85 : smoothstep(th + 0.02, th + 0.07, min(back, M.r - 0.02));
+                float lipUp = clamp(0.5 - p.y / max(length(p), 1e-3) * 0.6, 0.0, 1.0);
+                vec3 wall = vec3(0.14, 0.13, 0.12) * max(0.5, 0.8 + grain) * (0.5 + 0.8 * lipUp);
+                // Behind it, the dim hull: a frame member close behind the plate and machinery further in.
+                vec2 m = (p + ray * 0.12 / A.w) * A.w;
+                float tw = wdH(seed + 1.0) < 0.5 ? 1.45 + (wdH(seed + 2.0) - 0.5) * 0.4 : (wdH(seed + 2.0) - 0.5) * 0.9;
+                float gx = dot(m, vec2(cos(tw), sin(tw))) - (wdH(seed + 3.0) - 0.5) * 0.1;
+                float rw = 0.004 + wdPx;
+                float rib = 1.0 - smoothstep(0.018, 0.018 + rw, abs(gx));
+                float bevel = clamp(gx / 0.018, -1.0, 1.0);
+                vec2 far_ = (p + ray * 0.6 / A.w) * A.w;
+                vec3 tx = textureLod(tWear, far_ * 1.3 + seed * 0.1, 1.0 + lod).rgb;
+                float pipe = 1.0 - smoothstep(0.02, 0.03 + wdPx, abs(fract((far_.y + far_.x * 0.4) / 0.2 + seed) - 0.5) * 0.2);
+                float pool = exp(-dot(far_ + vec2(0.0, 0.05), far_ + vec2(0.0, 0.05)) * 30.0);
+                vec3 inside = vec3(0.02, 0.0175, 0.015) * (0.4 + tx.b * 1.2 + tx.r * 0.6) * (0.8 + pool * 1.2);
+                inside = mix(inside, vec3(0.05, 0.042, 0.034) * (0.6 + tx.b), pipe * 0.7);
+                inside = mix(inside, vec3(0.08, 0.072, 0.064) * (0.5 + 0.8 * (bevel * 0.5 + 0.5)) * (0.7 + tx.r * 0.6), rib * 0.9);
+                inside *= mix(0.55, 1.0, smoothstep(th + 0.05, th + 0.3, back));
+                inC = mix(wall, inside, thru);
+                thruK = thru;
+                // A low, broken glow of embers deep inside the worst breaks.
+                float hot = wdS.z * smoothstep(0.75, 1.0, deep) * step(5.5, c);
+                float em = smoothstep(0.0, -0.15, far_.y / A.w) * smoothstep(0.3, 0.8, textureLod(tWear, far_ * 0.8 + seed * 0.1, 4.0).b);
+                glow = vec3(0.8, 0.16, 0.02) * em * em * hot * thru * (1.0 - rib) * 0.12;
+              }
             }
-            // A general film of soot high on a badly hurt hull, in patches.
-            float film = smoothstep(0.35, 0.95, wdS.y) * smoothstep(-0.02, 0.1, broad + mid * 0.6 + (height - 1.5) * 0.03) * 0.4;
-            float k = wdKeep * mix(1.0, 0.35, isMark);
-            float metal = k * (1.0 - isMark) * (kind < 3.5 ? 1.0 : 0.3);
-            col = mix(col, col * vec3(0.6, 0.42, 0.3), scald * 0.75 * k);
+            // Soot gathered high on a badly hurt hull, in rising streaks.
+            float film = 0.0;
+            if (wdS.y > 0.35) {
+              float st_ = textureLod(tWear, vec2(wp.x * 0.2, wp.y * 0.08), 4.0).b - 0.3;
+              film = smoothstep(0.35, 0.95, wdS.y) * smoothstep(-0.02, 0.1, broad + mid * 0.6 + (height - 1.5) * 0.04 + (st_ - 0.2) * 0.06) * 0.35;
+            }
+            // Paint blistered and browned around the burn, then stripped to scorched steel.
             float sk = clamp(max(soot, film), 0.0, 1.0) * k;
-            vec3 char_ = vec3(0.014, 0.0125, 0.012) * (1.0 + det.r * 1.5) + col * 0.05;
-            col = mix(col, char_, sk * 0.94);
-            kR = mix(kR, 0.95, sk); kM *= 1.0 - sk; kGl *= 1.0 - sk * 0.85;
-            float ba = bare * metal * plateK;
-            col = mix(col, mix(vec3(0.11, 0.1, 0.095), vec3(0.12, 0.065, 0.04), clamp(0.5 + mid * 4.0, 0.0, 1.0)) * (1.0 + det.r), ba * 0.75);
-            kR = mix(kR, 0.6, ba); kM = mix(kM, 0.3, ba); kGl = mix(kGl, 0.8, ba);
-            float st = steel * metal;
-            col = mix(col, vec3(0.15, 0.14, 0.13) * (1.0 + det.r), st * 0.7);
-            kR = mix(kR, 0.5, st); kM = mix(kM, 0.4, st); kGl = mix(kGl, 1.0, st);
-            float ho = hole * smoothstep(0.5, 1.0, k) * (1.0 - isMark);
-            col = mix(col, vec3(0.004, 0.0035, 0.0035), ho);
-            kR = mix(kR, 1.0, ho); kM *= 1.0 - ho; kGl *= 1.0 - ho; kO *= 1.0 - ho * 0.9; kN *= 1.0 - ho;
-            wdTilt = tilt * k;
-            wdGlow = vec3(0.9, 0.2, 0.03) * glow * glow * 0.6 * k * (1.0 - isMark);
+            col = mix(col, col * vec3(0.68, 0.56, 0.47), smoothstep(0.02, 0.5, soot) * 0.6 * k);
+            float sp = smoothstep(0.25 - kFar * 0.2, 0.75 + kFar * 0.2, strip) * metal * plateK;
+            vec3 scale_ = mix(vec3(0.095, 0.088, 0.082), vec3(0.105, 0.07, 0.05), clamp(0.4 + mid * 3.0 + det2.r * 2.0, 0.0, 1.0)) * max(0.4, 0.6 + wr.r * 0.8 + grain * 0.8);
+            col = mix(col, scale_ * (1.0 + afar * 0.35), sp * 0.8);
+            kR = mix(kR, 0.6, sp); kM = mix(kM, 0.25, sp); kSpec = mix(kSpec, 1.0, sp);
+            vec3 char_ = vec3(0.016, 0.014, 0.013) * max(0.3, 1.0 + det.r * 1.5 + md.b) + col * 0.06;
+            float skc = sk * mix(0.9, 0.6 - afar * 0.25, sp);
+            col = mix(col, char_, skc);
+            kR = mix(kR, 0.92, skc); kM *= 1.0 - skc; kGl *= 1.0 - skc * 0.7; kSpec = mix(kSpec, 0.7, skc);
+            // Seams sprung open near a heavy strike.
+            float sprung = smoothstep(0.35, 0.7, seam + (wr.r - 0.5) * 0.5) * smoothstep(0.2, 0.7, near_) * hoK * (1.0 - kFar);
+            col *= 1.0 - sprung * 0.75;
+            // Fresh steel where the shell scored the plate or broke it.
+            float st = clamp(bare, 0.0, 1.0) * metal * (1.0 - sk * 0.3);
+            col = mix(col, vec3(0.22, 0.21, 0.2) * max(0.5, 1.0 + grain * 0.8), st * 0.75);
+            kR = mix(kR, 0.5, st); kM = mix(kM, 0.45, st); kGl = mix(kGl, 1.0, st);
+            // Faces turned to the sky take more of its light, so the bent plate reads in shade too.
+            float bent = clamp(length(tilt), 0.0, 1.0) * k;
+            col *= clamp(1.0 + (tilt.y + (tilt.x + tilt.z) * 0.3) * k * 0.5, 0.6, 1.3);
+            kO *= mix(1.0, shade, k);
+            wdLit = mix(1.0, lit, k);
+            float ho = hole * hoK;
+            col = mix(col, inC, ho);
+            kR = mix(kR, 0.9, ho); kM *= 1.0 - ho; kGl *= 1.0 - ho * 0.9; kN *= 1.0 - max(ho, bent * 0.5); kSpec *= 1.0 - ho;
+            kBend *= 1.0 - ho;
+            wdLit *= 1.0 - ho * (0.4 + 0.4 * thruK); kO *= 1.0 - ho * thruK * 0.2;
+            wdTilt = tilt * k * (1.0 - ho) * (1.0 - isMark);
+            wdGlow = glow * ho;
           }`;
   const NORMAL = `
            if (wdS.x > 0.5) normal = normalize(normal + wdV * wdTilt);`;
+  const LIGHT = '\nreflectedLight.directDiffuse *= wdLit; reflectedLight.directSpecular *= wdLit;';
   // wdG: side, z, half length and top of the stretch of track blown away.
   const VPARS = '\nuniform vec4 wdG;';
   const VBODY = `
            if (wdG.z > 0.0 && run.w > 0.5 && run.w < 1.5 && position.x * wdG.x > 0.0 && runTo.y < wdG.w && abs(runTo.x - wdG.y) < wdG.z) transformed = vec3(position.x, runTo.y, runTo.x);`;
   const GLOW = '\ntotalEmissiveRadiance += wdGlow;';
+
+  // ---------- carried onto the wreck ----------
+  // The same strikes stay on the hull after js/fp/scorch.js takes it over.
+  const WRECK_PARS = `
+          uniform vec4 wdA[${SLOTS}]; uniform vec4 wdB[${SLOTS}]; uniform float wdCount; uniform sampler2D wdTex;
+          vec3 wdAt(vec2 p, float c, float low, float lod) {
+            vec2 o = vec2(mod(c, 4.0), 3.0 - floor(c / 4.0) - low * 2.0);
+            return textureLod(wdTex, (o + clamp(p * 0.5 + 0.5, 0.015, 0.985)) * 0.25, lod).rgb;
+          }`;
+  const WRECK = `
+          if (wdCount > 0.5 && !loose && kind < 3.5) {
+            float wSoot = 0.0, wStrip = 0.0, wHole = 0.0, wLow = 0.0, wSky = 0.0;
+            for (int i = 0; i < ${SLOTS}; i++) {
+              if (float(i) >= wdCount) break;
+              vec4 A = wdA[i];
+              vec3 d = (vH - A.xyz) / A.w;
+              if (abs(d.x) > 1.5 || abs(d.z) > 1.5 || d.y > 2.4 || d.y < -1.4) continue;
+              vec4 B = wdB[i];
+              float off = abs(dot(d, B.xyz)), face = dot(HN, B.xyz);
+              float reach = (1.0 - smoothstep(0.6, 1.2, off)) * smoothstep(-0.5, 0.1, face);
+              if (reach <= 0.0) continue;
+              vec2 p = vec2(d.x * B.z - d.z * B.x, d.y);
+              float code = floor(B.w * 0.5 + 0.01), deep = B.w - code * 2.0, c = mod(code, 8.0), mir = code > 7.5 ? -1.0 : 1.0;
+              float climb = smoothstep(0.35, 0.9, deep);
+              wSoot = max(wSoot, kFan(p, 0.3, lick - 0.5) * climb * 0.8 * reach * (1.0 - smoothstep(1.6, 2.4, p.y)) * (1.0 - smoothstep(0.8, 1.4, abs(p.x))));
+              float e = clamp(px / A.w, 0.002, 0.25), lod = clamp(log2(e * 128.0), 0.0, 4.0);
+              vec2 pm = vec2(p.x * mir, p.y), pso = pm * 0.85;
+              if (abs(pso.x) < 1.0 && abs(pso.y) < 1.0) wSoot = max(wSoot, min(1.0, wdAt(pso, c, 0.0, max(lod - 0.3, 0.0)).b * 1.05) * reach);
+              if (abs(p.x) >= 1.0 || abs(p.y) >= 1.0) continue;
+              vec3 M = wdAt(pm, c, 0.0, lod);
+              wStrip = max(wStrip, M.g * reach * smoothstep(0.0, 0.4, face));
+              float on = reach * smoothstep(0.3, 0.6, face) * (1.0 - smoothstep(0.35, 0.7, off)) * (1.0 - inHole);
+              float lim = c > 5.5 ? ${REACH[3]} : c > 1.5 ? ${REACH[2]} : ${REACH[1]}, we = min(0.04 + e * 2.0, 0.12);
+              float o = smoothstep(0.5 - we - kFar * 0.06, 0.5 + we - kFar * 0.06, M.r) * (1.0 - smoothstep(lim - 0.02, lim, length(p))) * on * (kind < 1.5 ? 1.0 : 0.0);
+              if (o > wHole) { wHole = o; wLow = c > 5.5 ? clamp(0.5 - p.y * 5.0, 0.0, 1.0) : 0.0; }
+              wSky += (wdAt(pm, c, 1.0, lod).g - 0.5) * 2.0 * on;
+            }
+            float sp = smoothstep(0.35 - kFar * 0.3, 0.65 + kFar * 0.3, wStrip) * (kind < 1.5 ? 1.0 : 0.0) * (1.0 - burnt);
+            col = mix(col, vec3(0.11, 0.09, 0.078) * grain, sp * 0.85);
+            float ws = wSoot * mix(0.9, 0.5, sp) * mix(1.0, 0.6, burnt);
+            col = mix(col, vec3(0.016, 0.014, 0.013) * grain + col * 0.06, ws);
+            kR = mix(kR, 0.92, ws); kM *= 1.0 - ws; kGl *= 1.0 - ws * 0.6;
+            col *= clamp(1.0 + wSky * 0.5, 0.6, 1.3);
+            col = mix(col, vec3(0.016, 0.014, 0.013), wHole);
+            kR = mix(kR, 1.0, wHole); kM *= 1.0 - wHole; kGl *= 1.0 - wHole; kN *= 1.0 - wHole; kO *= 1.0 - wHole * 0.8;
+            // Fire shows through the wider breaks while it lasts.
+            float fl = clamp((b2 - 0.85 + wLow * 0.5 + (wr.b - 0.5) * 0.6) * 1.8, 0.0, 1.0) * heatIn * smoothstep(0.3, 2.0, scAge.x) * step(0.001, wLow);
+            kGlow += mix(vec3(0.6, 0.08, 0.01), vec3(1.3, 0.36, 0.05), fl) * fl * wHole * 0.7;
+          }`;
+
+  function wreckUniforms(U) {
+    const T = D.FPAssets && D.FPAssets.tex && D.FPAssets.tex.ww1strike;
+    U.wdA = { value: new Float32Array(SLOTS * 4) }; U.wdB = { value: new Float32Array(SLOTS * 4) }; U.wdCount = { value: 0 };
+    U.wdTex = { value: (T && T.arm) || (U.tWear && U.tWear.value) || null };
+  }
+
+  /** What a tank about to be wrecked carries: the strikes on its hull and the lay of its paint. */
+  function bequest(obj) {
+    const W = obj.wounds;
+    if (!W) return null;
+    const h = W.hosts[0], mesh = h.H.lod.levels[0].object, m = mesh.material;
+    if (mesh.onBeforeRender && m.userData.vary) mesh.onBeforeRender(null, null, null, null, m);
+    const v = m.userData.vary && m.userData.vary.value;
+    const A = new Float32Array(SLOTS * 4), B = new Float32Array(SLOTS * 4);
+    let n = 0;
+    for (let i = 0; i < h.U.S[0]; i++) {
+      if (h.U.B[i * 4 + 3] >= 40 || h.U.A[i * 4 + 1] < -1e3) continue; // the running gear breaks up on its own
+      A.set(h.U.A.subarray(i * 4, i * 4 + 4), n * 4); B.set(h.U.B.subarray(i * 4, i * 4 + 4), n * 4); n++;
+    }
+    return { A, B, n, paint: v ? [v.x, v.y] : null };
+  }
+
+  /** Hand that on to a wreck's uniforms. */
+  function inherit(U, left) {
+    if (!U.wdCount) return;
+    U.wdCount.value = left ? left.n : 0;
+    if (!left) return;
+    U.wdA.value.set(left.A); U.wdB.value.set(left.B);
+    if (left.paint) { U.charSeed.value.x = left.paint[0]; U.charSeed.value.y = left.paint[1]; }
+  }
 
   let NONE = null;
   const blank = () => ({ A: new Float32Array(SLOTS * 4), B: new Float32Array(SLOTS * 4), K: new Float32Array(KEEP * 4), S: [0, 0, 0, 0], G: [0, 0, 0, 0], V: [1, 0, 0, 0, 1, 0, 0, 0, 1] });
@@ -128,6 +278,8 @@
   function uniforms(U, W) {
     const w = W || NONE || (NONE = blank());
     U.wdA = { value: w.A }; U.wdB = { value: w.B }; U.wdK = { value: w.K }; U.wdS = { value: w.S }; U.wdV = { value: w.V }; U.wdG = { value: w.G };
+    const T = D.FPAssets && D.FPAssets.tex && D.FPAssets.tex.ww1strike;
+    U.wdTex = { value: (T && T.arm) || (U.tWear && U.tWear.value) || null };
     return U;
   }
 
@@ -138,14 +290,14 @@
 
   // ---------- where a model can be struck ----------
   const surveys = new Map();
-  const CELL = 0.2;
+  const CELL = 0.15;
 
   /** The armored parts of a model: the hull, then the body of each mount. */
   function hostsOf(obj) {
     const out = [{ t: null, lod: obj.children[0], at: [0, 0, 0] }];
     for (const m of D.FPWW1.mounts(obj)) {
       const lod = m.t.children.find((c) => c.isLOD);
-      if (lod) out.push({ t: m.t, lod, at: m.t.position.toArray(), free: !m.arc });
+      if (lod) out.push({ t: m.t, lod, at: m.t.position.toArray(), free: !m.arc, gun: [m.gun.position.x, m.gun.position.y, m.z] });
     }
     return out;
   }
@@ -164,7 +316,7 @@
     }
     const ext = Math.max(U.len || 6, (U.half || 2) * 2) * 0.5 + 1.5, top = (U.height || 3) + 1;
     const nu = Math.ceil((ext * 2) / CELL), nv = Math.ceil(top / CELL);
-    const G = SIDES.map(() => ({ d: new Float32Array(nu * nv).fill(-1e9), k: new Int8Array(nu * nv).fill(-1), h: new Int8Array(nu * nv) }));
+    const G = SIDES.map(() => ({ d: new Float32Array(nu * nv).fill(-1e9), k: new Int8Array(nu * nv).fill(-1), h: new Int8Array(nu * nv), f: new Float32Array(nu * nv) }));
     const track = { z0: 1e9, z1: -1e9, top: 0 };
     hosts.forEach((H, hi) => {
       const g = H.lod.levels[H.lod.levels.length - 1].object.geometry, A = g.attributes;
@@ -175,6 +327,8 @@
         const a = [P[i * 3] + o[0], P[i * 3 + 1] + o[1], P[i * 3 + 2] + o[2]];
         const b = [P[i * 3 + 3] + o[0], P[i * 3 + 4] + o[1], P[i * 3 + 5] + o[2]];
         const c = [P[i * 3 + 6] + o[0], P[i * 3 + 7] + o[1], P[i * 3 + 8] + o[2]];
+        const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+        const nrm = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx], nl = Math.hypot(nrm[0], nrm[1], nrm[2]) || 1;
         for (let s = 0; s < 4; s++) {
           const ax = s < 2 ? 0 : 2, ua = 2 - ax, sg = SIDES[s][0] + SIDES[s][1];
           const au = (a[ua] + ext) / CELL, av = a[1] / CELL, bu = (b[ua] + ext) / CELL, bv = b[1] / CELL, cu = (c[ua] + ext) / CELL, cv = c[1] / CELL;
@@ -188,8 +342,27 @@
             const wb = (x * (cv - av) - (cu - au) * y) / det, wc = ((bu - au) * y - x * (bv - av)) / det, wa = 1 - wb - wc;
             if (wa < 0 || wb < 0 || wc < 0) continue;
             const d = (a[ax] * wa + b[ax] * wb + c[ax] * wc) * sg, j = v * nu + u;
-            if (d > g2.d[j]) { g2.d[j] = d; g2.k[j] = kind; g2.h[j] = hi; }
+            if (d > g2.d[j]) { g2.d[j] = d; g2.k[j] = kind; g2.h[j] = hi; g2.f[j] = Math.abs(nrm[ax]) / nl; }
           }
+        }
+      }
+    });
+    // Thin fittings such as fixed guns can slip between samples: mark the cells their corners fall in.
+    hosts.forEach((H) => {
+      const g = H.lod.levels[H.lod.levels.length - 1].object.geometry, A = g.attributes;
+      if (!A.surf || g.index) return;
+      const P = A.position.array, S = A.surf.array, o = H.at, w = [0, 0, 0];
+      for (let i = 0, n = P.length / 3; i < n; i++) {
+        const kind = Math.round(S[i * 4]);
+        if (kind !== 2 && kind !== 6) continue;
+        w[0] = P[i * 3] + o[0]; w[1] = P[i * 3 + 1] + o[1]; w[2] = P[i * 3 + 2] + o[2];
+        const v = Math.floor(w[1] / CELL);
+        if (v < 0 || v >= nv) continue;
+        for (let s = 0; s < 4; s++) {
+          const ax = s < 2 ? 0 : 2, u = Math.floor((w[2 - ax] + ext) / CELL);
+          if (u < 0 || u >= nu) continue;
+          const j = v * nu + u, d = w[ax] * (SIDES[s][0] + SIDES[s][1]);
+          if (G[s].k[j] >= 0 && G[s].k[j] <= 1 && d > G[s].d[j] - 0.03) G[s].f[j] = 0;
         }
       }
     });
@@ -200,28 +373,65 @@
       const d = G[s].d[v * nu + u] * (SIDES[s][0] + SIDES[s][1]), w = (u + 0.5) * CELL - ext, y = (v + 0.5) * CELL;
       return s < 2 ? [d, y, w] : [w, y, d];
     };
+    // Where guns sit and swing, in the model's frame: hull plate there takes no opening.
+    const guns = [];
+    for (const m of D.FPWW1.mounts(obj)) {
+      const o = m.t.position, g = m.gun.position, len = Math.abs(m.z) + (m.reach || 1);
+      if (!m.arc) continue;
+      guns.push({ p: [o.x, o.y + g.y, o.z], r: 0.7 });
+      for (let i = -2; i <= 2; i++) {
+        const yaw = m.arc[0] + (m.arc[1] * i) / 2, dx = -Math.sin(yaw), dz = -Math.cos(yaw);
+        for (let t = 0.4; t <= len; t += 0.4) guns.push({ p: [o.x + dx * t, o.y + g.y, o.z + dz * t], r: 0.3 });
+      }
+    }
+    const size = Math.max(0.7, Math.min(1.15, (U.len || 6) / 7));
+    const SPAN = 5;
     const spots = SIDES.map((_, s) => {
-      const g = G[s], good = [], any = [];
+      const g = G[s], good = [], any = [], ua = s < 2 ? 2 : 0, ax = 2 - ua, sg = SIDES[s][0] + SIDES[s][1];
+      const near = guns.filter((G2) => G2.p[ax] * sg > -0.5);
       for (let v = 3; v < nv - 2; v++) for (let u = 2; u < nu - 2; u++) {
         const j = v * nu + u;
-        if (g.k[j] < 0 || g.k[j] > 1) continue;
-        const p = at(s, u, v), h = g.h[j];
-        if (keep.some((K) => Math.hypot(K.w[0] - p[0], K.w[1] - p[1], K.w[2] - p[2]) < K.r + 0.6)) continue;
-        // Room on the same stretch of plate, clear of insignia.
-        let room = 0, near = false;
-        for (let dv = -2; dv <= 2; dv++) for (let du = -2; du <= 2; du++) {
-          const q = j + dv * nu + du;
-          if (g.k[q] === 7) near = true;
-          if (g.k[q] >= 0 && g.k[q] <= 1 && Math.abs(g.d[q] - g.d[j]) < 0.25) room++;
+        if (g.k[j] < 0 || g.k[j] > 1 || g.f[j] < 0.75) continue;
+        const h = g.h[j], H = hosts[h];
+        if (h && !H.free) continue; // mantlets and ball mounts
+        const p = at(s, u, v);
+        // Radius of solid plate around this spot, clear of outline, openings, fittings and guns.
+        let fit = SPAN * CELL, room = 0;
+        for (let dv = -SPAN; dv <= SPAN; dv++) for (let du = -SPAN; du <= SPAN; du++) {
+          const dist = Math.hypot(du, dv) * CELL;
+          if (dist > SPAN * CELL + 0.2) continue;
+          const uu = u + du, vv = v + dv;
+          let ok = uu >= 0 && vv >= 0 && uu < nu && vv < nv;
+          if (ok) {
+            const q = vv * nu + uu;
+            ok = g.k[q] >= 0 && g.k[q] <= 1 && g.h[q] === h && g.f[q] > 0.6 && Math.abs(g.d[q] - g.d[j]) < 0.07 + dist * 0.45;
+          }
+          if (ok) room++; else fit = Math.min(fit, dist - CELL * 0.75);
         }
-        // Keep off the outline of the hull.
-        const open = (du, dv) => { const uu = u + du, vv = v + dv; return uu < 0 || vv < 0 || uu >= nu || vv >= nv || g.k[vv * nu + uu] < 0; };
-        if (open(3, 0) || open(-3, 0) || open(0, 2) || open(0, -2)) room -= 8;
-        const spot = { s, h, p, room };
-        if (!near && room >= 21) good.push(spot);
-        else if (!near && room >= 8) any.push(spot);
+        for (const K of keep) fit = Math.min(fit, Math.hypot(K.w[0] - p[0], K.w[1] - p[1], K.w[2] - p[2]) - K.r - 0.15);
+        if (h) {
+          // Clear of the turret's own gun and the plate it comes through.
+          const gx = p[0] - H.at[0] - H.gun[0], gy = p[1] - H.at[1] - H.gun[1], gz = p[2] - H.at[2] - H.gun[2];
+          fit = Math.min(fit, Math.hypot(gx, gy, Math.max(0, gz)) - 0.45);
+        } else {
+          for (const G2 of near) {
+            if ((G2.p[ax] - p[ax]) * sg < -0.5) continue;
+            fit = Math.min(fit, Math.hypot(G2.p[ua] - p[ua], G2.p[1] - p[1]) - G2.r);
+          }
+        }
+        const spot = { s, h, p, room, fit };
+        if (fit >= REACH[2] * size * 1.15 + 0.05) good.push(spot);
+        else if (fit >= 0.02 && room > 20) any.push(spot);
       }
-      return good.length >= 6 ? good : good.concat(any);
+      // Where plate is scarce, take what can still hold a small punched hole before bare corners.
+      const some = good.concat(any.filter((c) => c.fit >= REACH[2] * size * 0.8));
+      const L = good.length >= 12 ? good : some.length >= 6 ? some : good.concat(any);
+      // Plate standing well out from the flank, such as a sponson, takes no larger break.
+      if (s < 2 && L.length) {
+        const out = L.map((c) => c.p[0] * sg).sort((a, b) => a - b)[L.length >> 1];
+        for (const c of L) c.out = c.p[0] * sg > out + 0.4;
+      }
+      return L;
     });
     /** Depth of the outermost surface seen from side s at (along, y). */
     const surface = (s, w, y) => {
@@ -235,7 +445,7 @@
       }
       return best;
     };
-    const R = { spots, keep, track, surface, at: hosts.map((h) => h.at), size: Math.max(0.7, Math.min(1.15, (U.len || 6) / 7)) };
+    const R = { spots, keep, track, surface, top: U.height || 3, at: hosts.map((h) => h.at), size };
     surveys.set(key, R);
     return R;
   }
@@ -259,14 +469,14 @@
   const sideOf = (x, z) => (Math.abs(x) * 1.6 > Math.abs(z) ? (x > 0 ? 0 : 1) : z < 0 ? 2 : 3);
   const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
-  function choose(S, R, from) {
+  function choose(S, R, from, need) {
     const taken = R.hull.concat(R.crew ? [R.crew] : []);
     let order;
     if (from && from.at) order = [sideOf(from.at[0], from.at[2] * 0.8)];
     else if (from) order = [sideOf(from.x, from.z)];
     else {
       // Spread around the hull, flanks and bow first.
-      const turn = [0, 1, 2, 0, 1, 0, 3, 1, 2], flip = R.flip;
+      const turn = [0, 1, 2, 0, 1, 3, 0, 1, 2], flip = R.flip;
       order = [turn[R.made % turn.length]];
       if (flip && order[0] < 2) order[0] = 1 - order[0];
     }
@@ -276,12 +486,23 @@
       if (!L.length) continue;
       let best = null, bs = -1e9;
       const aim = from && from.at && s === order[0] ? from.at : null;
-      const tries = aim ? L.length : 10;
+      // Fire from a known side lands about the middle of it, where js/fp/gunfire.js bursts.
+      let mid = null;
+      if (from && !from.at && !from.used && s === order[0]) {
+        const ua = s < 2 ? 2 : 0;
+        let lo = 1e9, hi = -1e9;
+        for (const c of L) { lo = Math.min(lo, c.p[ua]); hi = Math.max(hi, c.p[ua]); }
+        mid = [0, S.top * (0.4 + R.rnd() * 0.2), 0];
+        mid[ua] = (lo + hi) / 2 + (R.rnd() - 0.5) * 0.6 * (hi - lo);
+        mid[2 - ua] = L[0].p[2 - ua];
+      }
+      const tries = aim || mid ? L.length : 16;
       for (let i = 0; i < tries; i++) {
-        const c = L[aim ? i : Math.floor(R.rnd() * L.length)];
+        const c = L[aim || mid ? i : Math.floor(R.rnd() * L.length)];
         let room = 2.5;
         for (const t of taken) room = Math.min(room, gap(t.p, c.p));
-        const score = aim ? -gap(c.p, aim) - Math.max(0, 0.7 - room) * 3 : Math.min(room, 1.8) + c.room * 0.05 + R.rnd() * 0.4;
+        const tight = (c.fit < (need || 0.25) * S.size || (need > 0.35 && c.out) ? 1 : 0) + (c.h && c.s < 2 ? 0.3 : 0);
+        const score = aim ? -gap(c.p, aim) - Math.max(0, 0.7 - room) * 3 : mid ? -gap(c.p, mid) - Math.max(0, 1.0 - room) * 3 - tight * 0.8 : Math.min(room, 1.9) + Math.min(c.fit, 0.6) * 1.5 + R.rnd() * 0.5 - tight;
         if (score > bs) { bs = score; best = c; }
       }
       if (best) return best;
@@ -289,9 +510,20 @@
     return null;
   }
 
-  function strike(S, R, c, deep, scale) {
+  const gradeOf = (shape) => { const c = shape % 8; return c < 2 ? c : c < 6 ? 2 : 3; };
+
+  /** A strike of the wanted grade, or a lesser one where the plate around `c` is too narrow. */
+  function strike(S, R, c, deep, grade, scale) {
     R.made++;
-    return { s: c.s, h: c.h, p: c.p, r: (0.95 + R.rnd() * 0.3) * S.size * (scale || 1), deep, gear: false, k: 0 };
+    let r = (1.0 + R.rnd() * 0.2) * S.size * (scale || 1);
+    if (R.turn == null) R.turn = Math.floor(R.rnd() * 8);
+    const n = R.turn++;
+    if (grade === 3 && (c.out || c.fit < REACH[3] * r + 0.08)) grade = 2;
+    if (grade > 0 && c.fit < REACH[grade] * r) {
+      if (c.fit >= REACH[2] * r * 0.7) { grade = 2; r = c.fit / REACH[2]; } else grade = 0;
+    }
+    const cell = grade < 2 ? grade : grade === 2 ? 2 + (n % 4) : 6 + (n % 2);
+    return { s: c.s, h: c.h, p: c.p, r, deep, gear: false, k: 0, fit: c.fit, shape: cell + ((n >> 2) % 2 ? 8 : 0) };
   }
 
   function gearStrike(S, R, id, n, from) {
@@ -305,7 +537,7 @@
     const s = side > 0 ? 0 : 1;
     const hit = S.surface(s, z, y);
     if (!hit) return null;
-    return { s, h: 0, p: hit.p, r: 1.0 * S.size, deep: n ? 1 : 0.6, gear: true, k: 0 };
+    return { s, h: 0, p: hit.p, r: 1.0 * S.size, deep: n ? 1 : 0.6, gear: true, k: 0, shape: 1 };
   }
 
   /** Bring a record in line with the unit. True if anything was added or dropped. */
@@ -319,16 +551,19 @@
     const gear = Math.min(2, u.trackHits || 0);
     while (R.gear.length < gear) { const w = add(gearStrike(S, R, u.id, R.gear.length, from)); if (!w) break; R.gear.push(w); }
     if (R.gear.length > gear) { R.gear.length = gear; changed = true; }
-    if (u.critHits && !R.crew) { const c = choose(S, R, from); if (c) R.crew = add(strike(S, R, c, 1, 1.35)); }
+    const bigs = () => R.hull.reduce((n, w) => n + (gradeOf(w.shape) === 3 ? 1 : 0), R.crew && gradeOf(R.crew.shape) === 3 ? 1 : 0);
+    if (u.critHits && !R.crew) { const c = choose(S, R, from, 0.3); if (c) R.crew = add(strike(S, R, c, 1, bigs() < BIG ? 3 : 2)); }
     else if (!u.critHits && R.crew) { R.crew = null; changed = true; }
     const want = Math.max(0, wanted(hurt) - R.gear.length - (R.crew ? 1 : 0));
     while (R.hull.length < want) {
-      const c = choose(S, R, from);
+      const i = R.hull.length, x = R.rnd();
+      // Later strikes bite deeper; the plate breaks open only near destruction.
+      const big = i >= 6 && bigs() < BIG;
+      const grade = big ? 3 : i < 2 ? (x < 0.3 ? 0 : x < 0.55 ? 1 : 2) : x < 0.08 ? 0 : x < 0.38 ? 1 : 2;
+      const c = choose(S, R, from, big ? 0.4 : 0.25);
       if (!c) break;
-      const i = R.hull.length;
-      // Later strikes bite deeper.
-      R.hull.push(add(strike(S, R, c, Math.min(1, 0.15 + i * 0.11 + R.rnd() * 0.3), 0.9 + i * 0.05)));
-      if (from) from.at = null;
+      R.hull.push(add(strike(S, R, c, big ? 1 : Math.min(0.9, 0.12 + i * 0.1 + R.rnd() * 0.3), grade)));
+      if (from) { from.at = null; from.used = true; }
     }
     if (R.hull.length > want) { R.hull.length = want; changed = true; }
     return changed;
@@ -395,7 +630,7 @@
       if (!h || n[w.h] >= SLOTS) continue;
       const o = h.H.at, j = n[w.h]++ * 4, d = SIDES[w.s];
       h.U.A[j] = w.p[0] - o[0]; h.U.A[j + 1] = w.p[1] - o[1]; h.U.A[j + 2] = w.p[2] - o[2]; h.U.A[j + 3] = w.r * (0.4 + 0.6 * w.k);
-      h.U.B[j] = d[0]; h.U.B[j + 1] = 0; h.U.B[j + 2] = d[1]; h.U.B[j + 3] = w.deep + (w.gear ? 2 : 0);
+      h.U.B[j] = d[0]; h.U.B[j + 1] = 0; h.U.B[j + 2] = d[1]; h.U.B[j + 3] = w.deep + 2 * w.shape + (w.gear ? 40 : 0);
     }
     const heat = Math.max(R.crew ? 0.8 : 0, Math.max(0, Math.min(1, (hurt - 0.6) / 0.3)));
     W.hosts.forEach((h, i) => {
@@ -450,6 +685,20 @@
     return { x: dx * c - dz * s, z: dx * s + dz * c };
   }
 
+  /**
+   * Where a burst drawn by js/fp/gunfire.js should sit on hull view `v`: on the strike
+   * this hit just left, when that lies toward the gun. `hit`, `fx`, `fz` in the model's frame.
+   */
+  function burstAt(v, hit, fx, fz) {
+    const W = v && v.obj && v.obj.wounds;
+    if (!W || !W.fresh) return hit;
+    const w = W.fresh;
+    W.fresh = null;
+    if (clock - W.freshAt > 0.25) return hit;
+    const d = SIDES[w.s];
+    return d[0] * fx + d[1] * fz > 0.2 ? w.p : hit;
+  }
+
   function emit(fx, obj, p, k, ox, oz) {
     const r = obj.rotation.y, c = Math.cos(r), s = Math.sin(r), o = obj.position;
     fx.fume(o.x + p[0] * c + p[2] * s, o.y + p[1], o.z - p[0] * s + p[2] * c, k, (ox || 0) * c + (oz || 0) * s, -(ox || 0) * s + (oz || 0) * c);
@@ -476,8 +725,14 @@
       const known = records.has(game) && records.get(game).has(u.id);
       const R = W ? W.R : recordOf(game, u.id, obj.userData.key);
       if (!W) W = dress(v, S, R);
-      if (W.hp < 0 ? v.whole : u.hp < W.hp || gear > W.gear || crew > W.crew) R.from = source(game, u, obj);
+      const hitNow = W.hp < 0 ? v.whole : u.hp < W.hp || gear > W.gear || crew > W.crew;
+      if (hitNow) R.from = source(game, u, obj);
+      const had = R.hull.length, hadGear = R.gear.length, hadCrew = R.crew;
       settle(S, R, u, !v.whole && !known);
+      if (hitNow) {
+        W.fresh = (R.crew && !hadCrew ? R.crew : R.hull.length > had ? R.hull[had] : R.gear.length > hadGear ? R.gear[hadGear] : null) || null;
+        W.freshAt = clock;
+      }
       W.hp = u.hp; W.gear = gear; W.crew = crew; W.moving = true;
       v.whole = false;
       if (!R.hull.length && !R.gear.length && !R.crew) {
@@ -520,5 +775,5 @@
     return !crew;
   }
 
-  D.FPWounds = { PARS, VPARS, VBODY, BODY, NORMAL, GLOW, uniforms, sync, aim, strip, watch, wanted, smokiness, survey, live };
+  D.FPWounds = { WRECK_PARS, WRECK, wreckUniforms, bequest, inherit, PARS, VPARS, VBODY, BODY, NORMAL, GLOW, LIGHT, uniforms, sync, aim, burstAt, strip, watch, wanted, smokiness, survey, live, REACH, gradeOf };
 })(typeof window !== 'undefined' ? window : globalThis);

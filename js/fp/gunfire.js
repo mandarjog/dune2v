@@ -225,6 +225,7 @@
         const sd = Math.abs(fx) * 1.6 > Math.abs(fz) ? (fx > 0 ? 0 : 1) : fz < 0 ? 2 : 3;
         const q = W.surface(sd, sd < 2 ? hit[2] : hit[0], hit[1]);
         if (q && q.p) hit = q.p;
+        if (D.FPWounds && D.FPWounds.burstAt) hit = D.FPWounds.burstAt(v, hit, fx, fz);
       }
       [lx, ly, lz] = hit;
     }

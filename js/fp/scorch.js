@@ -280,6 +280,8 @@
     U.scHull = { value: new THREE.Vector4(2.5, 6, 1.5, 1) };
     U.scFire = { value: [0, 1, 2, 3].map(() => new THREE.Vector4(0, -1e3, 0, 0)) };
     U.scHole = { value: [0, 1].map(() => new THREE.Vector4(0, -1e3, 0, 0)) };
+    const WD = D.FPWounds && D.FPWounds.WRECK ? D.FPWounds : null;
+    if (WD) WD.wreckUniforms(U);
     m.userData.scorch = U;
     m.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, U);
@@ -290,9 +292,9 @@
          vWP = (modelMatrix * vec4(transformed, 1.0)).xyz; vWN = mat3(modelMatrix) * objectNormal;
          vH = (scInv * vec4(vWP, 1.0)).xyz; vHN = mat3(scInv) * vWN;`);
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>' + noise + PARS)
+        .replace('#include <common>', '#include <common>' + noise + PARS + (WD ? WD.WRECK_PARS : ''))
         .replace('#include <map_fragment>', '')
-        .replace('#include <color_fragment>', '#include <color_fragment>' + BODY)
+        .replace('#include <color_fragment>', '#include <color_fragment>' + (WD ? BODY.replace('float ao = clamp(vOcc, 0.0, 1.0);', () => WD.WRECK + '\nfloat ao = clamp(vOcc, 0.0, 1.0);') : BODY))
         .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(max(kR, 0.25 + kFar * 0.35), 0.2, 1.0);')
         .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = kM;')
         .replace('#include <normal_fragment_maps>', `vec3 mapN = texture2D(normalMap, vMapUv).xyz * 2.0 - 1.0;
@@ -324,6 +326,7 @@
   function note(obj) {
     if (!api.on) return;
     obj.stood = { y: obj.position.y, x: obj.rotation.x, z: obj.rotation.z, mounts: D.FPWW1.mounts(obj).map((m) => ({ t: poseOf(m.t), gun: poseOf(m.gun) })) };
+    if (D.FPWounds && D.FPWounds.bequest) obj.stood.wounds = D.FPWounds.bequest(obj);
   }
 
   /** How far the fire has spread over the hull, and the heat still inside it. */
@@ -365,6 +368,7 @@
     const L0 = D.FPWW1.livery && D.FPWW1.livery(U.nation), camo = L0 && L0.scheme && L0.scheme.camo;
     if (camo) { su.camoA.value.set(camo[0]); su.camoB.value.set(camo[1]); }
     su.camoK.value = camo ? camo[2] : 0;
+    if (D.FPWounds && D.FPWounds.inherit) D.FPWounds.inherit(su, stood && stood.wounds);
     const plan = D.FPWreckFire && D.FPWreckFire.plan(obj);
     su.scFire.value.forEach((u, i) => {
       const v = plan && plan.vents[i];

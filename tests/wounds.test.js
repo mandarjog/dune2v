@@ -91,4 +91,64 @@ describe('battle damage on living tanks', () => {
     assert.equal(T.obj.wounds, null);
     assert.ok(D.FPHulk.make(THREE, T.obj, () => 0, 7));
   });
+
+  it('keeps every opening inside solid plate and breaks plate open only near destruction', () => {
+    const W0 = D.FPWounds;
+    let big = 0, small = 0;
+    for (let id = 10; id < 30; id++) {
+      const T = tank(id);
+      T.u.hp = 40; T.step();
+      assert.ok(T.obj.wounds.R.hull.every((w) => W0.gradeOf(w.shape) < 3), 'no larger break at 40% health');
+      T.u.hp = 10; T.step(10);
+      const W = T.obj.wounds;
+      let n = 0;
+      for (const w of W.R.hull) {
+        assert.ok(Number.isInteger(w.shape) && w.shape >= 0 && w.shape < 16);
+        const g = W0.gradeOf(w.shape);
+        if (g === 3) n++; else small++;
+        if (g) assert.ok(W0.REACH[g] * w.r <= w.fit + 1e-6, 'opening fits its plate');
+        if (w.h) assert.ok(W.hosts[w.h].H.free, 'nothing on a mantlet');
+      }
+      assert.ok(n <= 2);
+      big += n;
+      for (const h of W.hosts) for (let j = 0; j < h.U.S[0]; j++) assert.ok(Number.isFinite(h.U.B[j * 4 + 3]) && h.U.B[j * 4 + 3] <= 31);
+      W0.strip(T.obj);
+    }
+    assert.ok(big > 0 && small > big * 2);
+  });
+
+  it('sets the burst of a hit on the strike it left', () => {
+    const T = tank(8);
+    T.step();
+    T.game.projectiles.push({ id: 2, targetId: 8, x: 5, y: 0 });
+    D.FPWounds.watch(T.game, 0.05);
+    T.u.hp = 90; T.step();
+    const w = T.obj.wounds.R.hull[0], other = [1, 1, 0];
+    assert.equal(D.FPWounds.burstAt(T.v, other, 1, 0), w.p);
+    assert.equal(D.FPWounds.burstAt(T.v, other, 1, 0), other, 'only once');
+    T.game.projectiles.push({ id: 3, targetId: 8, x: 5, y: 0 });
+    D.FPWounds.watch(T.game, 0.05);
+    T.u.hp = 70; T.step();
+    assert.equal(D.FPWounds.burstAt(T.v, other, -1, 0), other, 'never on the far side');
+  });
+
+  it('hands the hull strikes on to the wreck', () => {
+    const T = tank(9);
+    D.FPArmor.vary(T.obj, 9);
+    T.u.hp = 20; T.u.trackHits = 1; T.step();
+    const hull = T.obj.wounds.R.hull.filter((w) => !w.h).length;
+    const left = D.FPWounds.bequest(T.obj);
+    assert.ok(hull > 0);
+    assert.equal(left.n, hull);
+    assert.ok(left.paint);
+    const U = { charSeed: { value: new THREE.Vector4() } };
+    D.FPWounds.wreckUniforms(U);
+    D.FPWounds.inherit(U, left);
+    assert.equal(U.wdCount.value, hull);
+    assert.equal(U.charSeed.value.x, left.paint[0]);
+    D.FPWounds.inherit(U, null);
+    assert.equal(U.wdCount.value, 0, 'a reused wreck material starts clean');
+    D.FPWounds.strip(T.obj);
+    assert.equal(D.FPWounds.bequest(T.obj), null);
+  });
 });

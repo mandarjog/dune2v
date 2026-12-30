@@ -8,6 +8,7 @@ The title screen images in assets/menu (backdrop.jpg, atreides.jpg, harkonnen.jp
 
 Other textures from [Poly Haven](https://polyhaven.com), released under CC0.
 
+- ww1strike: gouges, dished plate, punched holes and breaks for battle damage on tanks, shaped procedurally with flaking and grain from ww1wear and ww1mud
 - sand: dense_sand
 - rock: rock_face_03
 - bedrelief: normal and displacement maps of rock_face_03 packed together
