@@ -1241,6 +1241,19 @@
       return squad(type, owner);
     },
 
+    /** Whether unit() has this vehicle's model to hand. */
+    hasUnit(type, owner, piloted) {
+      return templates.has('u:' + type + ':' + owner + (piloted ? ':p' : ''));
+    },
+    /** Build a vehicle's model ahead of need, about `ms` milliseconds at a time. True once ready. */
+    prepareUnit(type, owner, piloted, ms) {
+      const key = 'u:' + type + ':' + owner + (piloted ? ':p' : '');
+      if (templates.has(key)) return true;
+      if (!D.FPWW1.prepare(type, owner, piloted, ms)) return false;
+      templates.set(key, D.FPWW1.build(type, owner, piloted));
+      return true;
+    },
+
     ornithopter(owner) {
       return template('orni:' + owner, () => ornithopter(palette(owner)));
     },

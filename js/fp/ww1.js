@@ -84,7 +84,11 @@
     if (k.low) return plain();
     const n = k.list.length;
     plain();
-    for (let i = n; i < k.list.length; i++) k.list[i].g = blank();
+    for (let i = n; i < k.list.length; i++) {
+      const e = k.list[i];
+      if (e.make) k.list[i] = { make: () => e.make().map((q) => ((q.g = blank()), q)) };
+      else e.g = blank();
+    }
     (k.later = k.later || []).push(fine);
   }
   function blank() {
@@ -715,7 +719,7 @@
   const FACE = { f: 0, b: Math.PI, l: HALF, r: -HALF };
 
   function fit(V, k, face, x, y, z, make) {
-    const sub = D.FPArmor.kit(V.N.mat, 0, k.low);
+    const sub = (k.lazy ? D.FPArmor.lazyKit : D.FPArmor.kit)(V.N.mat, 0, k.low);
     make(sub);
     k.place(sub, x, y, z, typeof face === 'number' ? face : FACE[face]);
   }
@@ -888,15 +892,22 @@
 
   // ---------- assembly ----------
 
-  function Vehicle(N, low) {
+  function Vehicle(N, low, lazy) {
     this.N = N;
     this.low = low;
-    this.k = D.FPArmor.kit(N.ground, 0, low);
+    this.kit = lazy ? D.FPArmor.lazyKit : D.FPArmor.kit;
+    this.k = this.kit(N.ground, 0, low);
     this.root = new THREE.Group();
     this.mounts = [];
     this.vents = [];
   }
-  const sub = (V, lift) => D.FPArmor.kit(V.N.ground, lift, V.low);
+  const sub = (V, lift) => V.kit(V.N.ground, lift, V.low);
+  /** Put a kit's mesh under `host`, later on if the kit is a lazy one. */
+  function attach(V, host, kit, name) {
+    const mesh = kit.lazy ? new THREE.Object3D() : kit.build(name);
+    if (kit.lazy) V.owed.push({ host, kit, name, mesh });
+    host.add(mesh);
+  }
 
   /**
    * A traversing weapon mount. body(kit) draws its turret; arm(kit) draws the barrel
@@ -909,14 +920,14 @@
     if (body) {
       const tk = sub(this, pos[1]);
       body(tk);
-      t.add(tk.build('turretBody'));
+      attach(this, t, tk, 'turretBody');
     }
     const g = new THREE.Group();
     g.name = 'gun';
     g.position.set(gunAt[0], gunAt[1], gunAt[2]);
     const gk = sub(this, pos[1] + gunAt[1]);
     const len = arm(gk);
-    g.add(gk.build('barrel'));
+    attach(this, g, gk, 'barrel');
     const m = new THREE.Object3D();
     m.name = 'muzzle';
     m.position.set(0, 0, -len - 0.1);
@@ -1669,13 +1680,18 @@
   const LOD_DIST = 75;
 
   function assemble(id, type, low, piloted) {
+    return D.FPArmor.finish(assembling(id, type, low, piloted, false));
+  }
+  function* assembling(id, type, low, piloted, lazy) {
     const N = livery(id);
-    const V = new Vehicle(N, low);
+    const V = new Vehicle(N, low, lazy);
     V.treads = [];
+    V.owed = [];
     laying = V;
     const info = BUILD[id][type][1](V);
     laying = null;
-    if (V.k.later) for (const make of V.k.later) make();
+    if (lazy) yield;
+    if (V.k.later) for (const make of V.k.later) { make(); if (lazy) yield; }
     const root = V.root;
     if (piloted && info.roof) {
       // Hull guns only cover fixed arcs, so the commander's tank carries a shielded gun
@@ -1715,7 +1731,13 @@
       info.eye = [0, info.roof[1] + 1.55, info.roof[2] + 0.6];
     }
     if (piloted && info.seat) info.eye = info.seat;
-    const hull = V.k.build('hull');
+    for (const o of V.owed) {
+      const mesh = yield* o.kit.building(o.name);
+      o.host.children[o.host.children.indexOf(o.mesh)] = mesh;
+      mesh.parent = o.host;
+      o.mesh.parent = null;
+    }
+    const hull = yield* V.k.building('hull');
     root.add(hull);
     if (V.mounts[0]) V.mounts[0].name = 'turret';
     return { root, info, vents: V.vents, treads: V.treads, run: V.run, staff: V.staff || null, exhaust: V.exhaust || [0, info.height * 0.7, info.len / 2] };
@@ -1981,11 +2003,14 @@
 
   /** Where a model's number goes. */
   function numberSpots(obj) {
+    return D.FPNumbers.tank(obj.userData.key, obj.userData, spotSource(obj));
+  }
+  function spotSource(obj) {
     const B = built.get(obj.userData.key);
-    return D.FPNumbers.tank(obj.userData.key, obj.userData, () => {
+    return () => {
       const t = obj.getObjectByName('turret');
       return { parts: B.parts, at: t && t.position.toArray() };
-    });
+    };
   }
   function surfaces(root) {
     root.updateMatrixWorld(true);
@@ -2012,6 +2037,54 @@
   function nationOf(owner) {
     const house = D.Seats && D.Seats.houseId ? D.Seats.houseId(owner) : owner === 'enemy' ? 'harkonnen' : 'atreides';
     return NATION_OF[house] || 'usa';
+  }
+
+  const ahead = new Map(); // models being built a little at a time
+  const aheadKey = (type, owner, piloted) => nationOf(owner) + ':' + type + ':' + owner + (piloted ? ':p' : '');
+
+  function* building(type, owner, piloted, lazy) {
+    const id = nationOf(owner);
+    const hex = D.Seats && D.Seats.color ? D.Seats.color(owner) : '#4a90d9';
+    const flag = new THREE.Color(hex).lerp(new THREE.Color('#6a5e4c'), 0.35).multiplyScalar(0.8);
+    const hi = yield* assembling(id, type, false, piloted, lazy);
+    yield* D.FPArmor.baking(hi.root);
+    yield;
+    const key = id + ':' + type + (piloted ? ':p' : '');
+    if (!built.has(key)) built.set(key, { run: hi.run, parts: surfaces(hi.root) });
+    const root = new THREE.Group();
+    const box = new THREE.Box3().setFromObject(hi.root.getObjectByName('hull'));
+    const lods = [];
+    // Re-parent so each moving mount holds its own near and far versions.
+    const pair = (a, b) => {
+      const lod = new THREE.LOD();
+      lod.name = 'lod';
+      lod.addLevel(a, 0);
+      lod.addLevel(b, LOD_DIST, 0.1);
+      lods.push(lod);
+      return lod;
+    };
+    const hullHi = hi.root.getObjectByName('hull');
+    const lo = yield* assembling(id, type, true, piloted, false);
+    yield;
+    if (piloted) built.get(key).peek = peekSpot(id, type, hi.treads[0]);
+    const hullLo = lo.root.getObjectByName('hull');
+    root.add(pair(hullHi, hullLo));
+    hi.root.children.slice().forEach((m, i) => {
+      const m2 = lo.root.children[i];
+      for (const host of [[m, m2], [m.getObjectByName('gun'), m2.getObjectByName('gun')]]) {
+        const [a, b] = host;
+        const ma = a.children.find((c) => c.isMesh);
+        const mb = b.children.find((c) => c.isMesh);
+        if (ma && mb) a.add(pair(ma, mb));
+      }
+      root.add(m);
+    });
+    root.add(contactShadow(box.max.x - box.min.x + 1.6, box.max.z - box.min.z + 1.6));
+    zones.set(id + type, hitZones(id, type, hi.treads));
+    const low = Math.min(...hi.treads[0].pts.map((q) => q[1]));
+    const grip = hi.treads[0].pts.filter((q) => q[1] < low + 0.2).map((q) => q[0]);
+    root.userData = Object.assign({ key, peek: built.get(key).peek || null, grip: [Math.min(...grip), Math.max(...grip)], tread: hi.treads[0].x, treadW: hi.treads[0].w, model: BUILD[id][type][0], nation: id, vents: hi.vents, exhaust: hi.exhaust, staff: hi.staff, flag: flag.toArray(), half: (box.max.x - box.min.x) / 2 }, hi.info);
+    return root;
   }
 
   D.FPWW1 = {
@@ -2043,48 +2116,24 @@
     },
 
     build(type, owner, piloted) {
-      const id = nationOf(owner);
-      const hex = D.Seats && D.Seats.color ? D.Seats.color(owner) : '#4a90d9';
-      const flag = new THREE.Color(hex).lerp(new THREE.Color('#6a5e4c'), 0.35).multiplyScalar(0.8);
-      const hi = assemble(id, type, false, piloted);
-      D.FPArmor.bakeOcclusion(hi.root);
-      const key = id + ':' + type + (piloted ? ':p' : '');
-      if (!built.has(key)) built.set(key, { run: hi.run, parts: surfaces(hi.root) });
-      const root = new THREE.Group();
-      const box = new THREE.Box3().setFromObject(hi.root.getObjectByName('hull'));
-      const lods = [];
-      // Re-parent so each moving mount holds its own near and far versions.
-      const pair = (a, b) => {
-        const lod = new THREE.LOD();
-        lod.name = 'lod';
-        lod.addLevel(a, 0);
-        lod.addLevel(b, LOD_DIST, 0.1);
-        lods.push(lod);
-        return lod;
-      };
-      const hullHi = hi.root.getObjectByName('hull');
-      const lo = assemble(id, type, true, piloted);
-      if (piloted) built.get(key).peek = peekSpot(id, type, hi.treads[0]);
-      const hullLo = lo.root.getObjectByName('hull');
-      root.add(pair(hullHi, hullLo));
-      hi.root.children.slice().forEach((m, i) => {
-        const m2 = lo.root.children[i];
-        for (const host of [[m, m2], [m.getObjectByName('gun'), m2.getObjectByName('gun')]]) {
-          const [a, b] = host;
-          const ma = a.children.find((c) => c.isMesh);
-          const mb = b.children.find((c) => c.isMesh);
-          if (ma && mb) a.add(pair(ma, mb));
-        }
-        root.add(m);
-      });
-      root.add(contactShadow(box.max.x - box.min.x + 1.6, box.max.z - box.min.z + 1.6));
-      zones.set(id + type, hitZones(id, type, hi.treads));
-      const low = Math.min(...hi.treads[0].pts.map((q) => q[1]));
-      const grip = hi.treads[0].pts.filter((q) => q[1] < low + 0.2).map((q) => q[0]);
-      root.userData = Object.assign({ key, peek: built.get(key).peek || null, grip: [Math.min(...grip), Math.max(...grip)], tread: hi.treads[0].x, treadW: hi.treads[0].w, model: BUILD[id][type][0], nation: id, vents: hi.vents, exhaust: hi.exhaust, staff: hi.staff, flag: flag.toArray(), half: (box.max.x - box.min.x) / 2 }, hi.info);
-      return root;
+      const k = aheadKey(type, owner, piloted), A = ahead.get(k);
+      if (!A) return D.FPArmor.finish(building(type, owner, piloted, false));
+      ahead.delete(k);
+      return A.model || D.FPArmor.finish(A.job);
     },
-
+    /** Work on a model and its number spots for about `ms` milliseconds. True once build() has it ready. */
+    prepare(type, owner, piloted, ms) {
+      const k = aheadKey(type, owner, piloted);
+      let A = ahead.get(k);
+      if (!A) ahead.set(k, (A = { job: building(type, owner, piloted, true), model: null }));
+      const end = performance.now() + ms;
+      while (!A.model) {
+        const s = A.job.next();
+        if (s.done) A.model = s.value;
+        if (performance.now() > end) return false;
+      }
+      return D.FPNumbers.prepare(A.model.userData.key, A.model.userData, spotSource(A.model), end - performance.now());
+    },
     /** Distant version of a vehicle for the command view. */
     buildFar(type, owner) {
       const id = nationOf(owner);

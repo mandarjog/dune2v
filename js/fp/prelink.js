@@ -11,7 +11,8 @@
  *
  * Afterwards, things that only turn up during play (tracks, scorch marks, soldiers,
  * sandworms) are prepared a little each frame and their shaders are started the same
- * way, so the driver has them ready before they are first seen.
+ * way, so the driver has them ready before they are first seen. Then the vehicle models
+ * the game is likely to need next are built, a little each frame.
  */
 (function (global) {
   'use strict';
@@ -20,6 +21,9 @@
   const STOP = { stop: true };
   const BUDGET = 2; // ms of building per frame
   const SETTLE = 4; // frames to let a new view draw first
+  const AHEAD = 6; // most vehicle models built ahead, some 5 MB each
+  const LOOK = 45; // frames between looks for models to build ahead
+  let builtAhead = 0;
 
   // Stand-ins kept for good, which also keeps their programs when the real ones are freed.
   const kept = {};
@@ -31,6 +35,31 @@
     try { return fn(); } finally { Math.random = r; }
   }
   const wormsOn = () => !!(D.Worms && D.Worms.enabled && D.Worms.enabled() && D.FPAssets && D.FPAssets.tex && D.FPAssets.tex.worm);
+
+  /**
+   * The vehicle model most likely to be asked for next in the ground view: one on order at
+   * a factory, the driver's version of a nearby vehicle of ours, or the plain version of
+   * the one we drive. Returns [type, owner, piloted] or null.
+   */
+  function nextModel(game, camera) {
+    const M = D.FPModels, W = D.FPWW1, F = D.FPFrame;
+    const want = (type, owner, p) => (W.has(type) && !M.hasUnit(type, owner, p) ? [type, owner, p] : null);
+    let found = null, best = Infinity;
+    for (const b of game.buildings || []) {
+      if (b.hp <= 0) continue;
+      if (b.type === 'refinery' && b.buildProgress < 1 && (found = want('harvester', b.owner, false))) return found;
+      for (const q of b.buildQueue || []) if ((found = want(q.type, b.owner, false))) return found;
+    }
+    const cx = F.toMapX(camera.position.x), cy = F.toMapY(camera.position.z);
+    for (const u of game.units) {
+      if (!D.Pilot.canPilot(game, u)) continue;
+      const d = u.pilot ? 0 : Math.hypot(u.x - cx, u.y - cy);
+      if (d >= best) continue;
+      const m = want(u.type, u.owner, !u.pilot);
+      if (m) (found = m), (best = d);
+    }
+    return found;
+  }
 
   D.FPPrelink = {
     /** True while a frame is only being walked; one-shot render hooks should ignore it. */
@@ -46,7 +75,7 @@
       let walking = false, left = 0, ahead = null, hooked = null;
       const seen = new WeakSet();
       let job = null, jobScene = null, wait = 0, queue = [], later = [], pending = [], maps = [], trials = [], again = null;
-
+      let watchFor = null, making = null, rest = 0;
       // In three r170, asking a program for its uniforms is the first step of a draw
       // that waits for the link, and no GL state has been touched before it.
       function hook(p) {
@@ -226,6 +255,18 @@
         }
       }
 
+      function buildAhead(camera) {
+        if (making) {
+          if (own(() => D.FPModels.prepareUnit(making[0], making[1], making[2], BUDGET))) (making = null), builtAhead++;
+          return;
+        }
+        if (builtAhead >= AHEAD) watchFor = null;
+        else if (rest-- <= 0) {
+          rest = LOOK;
+          making = nextModel(watchFor, camera);
+        }
+      }
+
       function advance(scene, camera) {
         if (scene.overrideMaterial) {
           if (later.length) {
@@ -280,12 +321,19 @@
             queue = []; later = []; pending = []; maps = []; trials = []; again = null;
           }
         }
+        else if (watchFor && scene === jobScene && !scene.overrideMaterial) {
+          try {
+            buildAhead(camera);
+          } catch (e) {
+            watchFor = making = null;
+          }
+        }
         return render.call(this, scene, camera);
       };
       const begin = (group) => {
         left = WALKS;
         ahead = group || null;
-        job = jobScene = null;
+        job = jobScene = watchFor = null;
         later = []; trials = []; again = null;
       };
       /**
@@ -296,6 +344,9 @@
         jobScene = scene;
         job = prepare(S);
         wait = SETTLE;
+        watchFor = S.ground && D.FPModels && D.FPModels.prepareUnit && D.Pilot ? S.game : null;
+        making = null;
+        rest = 0;
       };
       return begin;
     },

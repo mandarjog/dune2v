@@ -213,7 +213,7 @@
   const unit = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 
   /** Depth of the outermost surface seen straight on along -N, on a grid over (U, V). */
-  function survey(S, N, V, cells, band) {
+  function* survey(S, N, V, cells, band) {
     const U = cross(V, N); // viewer faces -N, so right = V x N; (N = +z, V = +y) gives +x
     let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
     const { P } = S;
@@ -228,7 +228,11 @@
     const c = Math.max(u1 - u0, v1 - v0) / cells;
     const nu = Math.max(1, Math.ceil((u1 - u0) / c)), nv = Math.max(1, Math.ceil((v1 - v0) / c));
     const dep = new Float32Array(nu * nv).fill(-Infinity), wt = new Float32Array(nu * nv), host = new Uint8Array(nu * nv);
-    for (let t = 0; t < S.n; t++) {
+    for (let t = 0; t < S.n; t += 4096) { yield; raster(S, Q, u0, v0, c, nu, nv, dep, wt, host, t, Math.min(S.n, t + 4096)); }
+    return { U, V, N, u0, v0, c, nu, nv, dep, wt, host };
+  }
+  function raster(S, Q, u0, v0, c, nu, nv, dep, wt, host, from, to) {
+    for (let t = from; t < to; t++) {
       const i = t * 9;
       const ax = (Q[i] - u0) / c - 0.5, ay = (Q[i + 1] - v0) / c - 0.5, bx = (Q[i + 3] - u0) / c - 0.5, by = (Q[i + 4] - v0) / c - 0.5, cx = (Q[i + 6] - u0) / c - 0.5, cy = (Q[i + 7] - v0) / c - 0.5;
       const area = (bx - ax) * (cy - ay) + (cx - ax) * (ay - by);
@@ -243,7 +247,6 @@
         if (d > dep[k]) (dep[k] = d), (wt[k] = S.W[t]), (host[k] = S.H[t]);
       }
     }
-    return { U, V, N, u0, v0, c, nu, nv, dep, wt, host };
   }
 
   const GX = 9, GY = 5;
@@ -306,7 +309,7 @@
   }
 
   /** The best patch on one side of a model. */
-  function seek(G, o) {
+  function* seek(G, o) {
     let best = null, top = -Infinity, front = -Infinity;
     for (const d of G.dep) if (d > front) front = d;
     const step = o.step ? Math.max(1, Math.round(o.step / G.c)) : Math.max(1, Math.round(Math.max(G.nu, G.nv) / 60));
@@ -315,11 +318,16 @@
     for (const k of o.sizes) for (const asp of [ASPECT, 1.35]) {
       const hh = (o.size * k) / 2, hw = hh * asp;
       // Offsets from a whole cell round the same wherever the patch sits.
-      for (let q = 0; q < GX; q++) cols[q] = Math.round((sx[q] * hw) / G.c);
-      for (let q = 0; q < GY; q++) rows[q] = Math.round((sy[q * GX] * hh) / G.c);
-      for (let q = 0; q < K; q++) offs[q] = rows[(q / GX) | 0] * G.nu + cols[q % GX];
+      const lay = () => {
+        for (let q = 0; q < GX; q++) cols[q] = Math.round((sx[q] * hw) / G.c);
+        for (let q = 0; q < GY; q++) rows[q] = Math.round((sy[q * GX] * hh) / G.c);
+        for (let q = 0; q < K; q++) offs[q] = rows[(q / GX) | 0] * G.nu + cols[q % GX];
+      };
+      lay();
       const base = k * 2.2 + (asp / ASPECT) * 0.5;
       for (let j = 0; j < G.nv; j += step) {
+        // Another search may use the shared offsets while this one rests.
+        if (j && j % (step * 8) === 0) { yield; lay(); }
         const v = G.v0 + (j + 0.5) * G.c;
         if (o.v0 != null && (v - hh < o.v0 || v + hh > o.v1)) continue;
         if (j + rows[0] < 0 || j + rows[GY - 1] >= G.nv) continue;
@@ -394,6 +402,13 @@
    */
   function spots(key, make) {
     if (cache.has(key)) return cache.get(key);
+    const job = finding.get(key) || search(key, make);
+    let s;
+    do s = job.next(); while (!s.done);
+    return s.value;
+  }
+  const finding = new Map(); // searches under way, a little at a time
+  function* search(key, make) {
     const spec = make();
     const S = soup(spec.parts);
     const out = [];
@@ -401,23 +416,24 @@
     for (const side of spec.sides) {
       const o = Object.assign({ least: 0.75, tol: 0.22, give: 0, pad: 0.4, sizes: [1, 0.8, 0.64, 0.5], slope: 0.6, bow: 0.3, floor: -Infinity, deep: 4, reach: 4, lift: 0.01, edge: 0.55, cells: 200 }, spec, side);
       const [N, V] = o.basis || SIDES[o.side];
-      const G = survey(S, N, V, o.cells, o.band);
+      const G = yield* survey(S, N, V, o.cells, o.band);
+      yield;
       // Match the number across the hull where there is room.
       if (o.twin && twin) Object.assign(o, { aimU: -twin[0], aim: twin[1], reach: 0.8 });
-      let F = seek(G, o);
+      let F = yield* seek(G, o);
       if (F) twin = [G.u0 + (F.i + 0.5) * G.c, G.v0 + (F.j + 0.5) * G.c];
       if (o.wider && (!F || F.hw < F.hh * ASPECT - 1e-6)) {
-        const W = seek(G, Object.assign({}, o, o.wider));
+        const W = (yield* seek(G, Object.assign({}, o, o.wider)));
         if (W && (!F || W.hw > F.hw * 1.1)) F = W;
       }
       // Rather a bolder number over some clutter than a tiny one.
       if (F && F.hh * 2 < o.size * 0.55) {
-        const loose = seek(G, Object.assign({}, o, { least: 0.5, pad: 0, tol: Math.max(0.25, o.tol * 1.4), slack: 0.05 }));
+        const loose = (yield* seek(G, Object.assign({}, o, { least: 0.5, pad: 0, tol: Math.max(0.25, o.tol * 1.4), slack: 0.05 })));
         if (loose && loose.hh * loose.hw > F.hh * F.hw * 1.6) F = loose;
       }
       if (o.spare && (!F || F.hh * 2 < o.size * 0.6)) continue;
       const loose = Object.assign({}, o, o.wider, { least: 0, pad: 0 });
-      F = F || seek(G, Object.assign({}, loose, { tol: 0.3, slope: 0.8, size: o.size * 0.8, slack: 0.08 })) || seek(G, Object.assign({}, loose, { rough: true, tol: o.tol * 2.2, slope: 1.0, slopeV: 1.2, v0: o.band ? loose.v0 : null, floor: -Infinity }));
+      F = F || (yield* seek(G, Object.assign({}, loose, { tol: 0.3, slope: 0.8, size: o.size * 0.8, slack: 0.08 }))) || (yield* seek(G, Object.assign({}, loose, { rough: true, tol: o.tol * 2.2, slope: 1.0, slopeV: 1.2, v0: o.band ? loose.v0 : null, floor: -Infinity })));
       if (F) {
         const s = place(G, F, o);
         // Spots live in the frame of the part that carries them.
@@ -427,6 +443,7 @@
       }
     }
     cache.set(key, out);
+    finding.delete(key);
     return out;
   }
 
@@ -437,7 +454,20 @@
   function tank(key, info, make) {
     const id = 't:' + key;
     if (cache.has(id)) return cache.get(id);
-    return spots(id, () => {
+    return spots(id, tankSpec(info, make));
+  }
+  /** Look for a tank's spots for about `ms` milliseconds. True once they are known. */
+  function prepare(key, info, make, ms) {
+    const id = 't:' + key;
+    if (cache.has(id)) return true;
+    let job = finding.get(id);
+    if (!job) finding.set(id, (job = search(id, tankSpec(info, make))));
+    const end = performance.now() + ms;
+    while (!job.next().done) if (performance.now() > end) return false;
+    return true;
+  }
+  function tankSpec(info, make) {
+    return () => {
       const { parts, at } = make();
       const size = Math.max(TANK * 0.85, Math.min(TANK * 1.1, info.len * 0.04));
       const flank = { v0: 0.8, v1: info.height + 0.5, aim: info.height * 0.58, aimU: 0, reach: info.len * 0.8 };
@@ -447,7 +477,7 @@
         step: 0.1, cells: Math.min(320, Math.max(160, Math.round(info.len / 0.04))),
         sides: [Object.assign({ side: 'left' }, flank), Object.assign({ side: 'right', twin: true }, flank), Object.assign({ side: 'back', spare: true }, flank), roof],
       };
-    });
+    };
   }
 
   /** Which painted surfaces of WWI armor take a black number. */
@@ -480,5 +510,5 @@
     };
   }
 
-  D.FPNumbers = { init, batch, spots, tank, building, armorGrade, FAR };
+  D.FPNumbers = { init, batch, spots, tank, prepare, building, armorGrade, FAR };
 })(typeof window !== 'undefined' ? window : globalThis);

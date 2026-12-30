@@ -280,57 +280,68 @@
    */
   function rims(pa, na, out, o, hullOnly, framed) {
     const cnt = pa.length / 3;
-    const key = (i) => Math.round(pa[i * 3] * 500) + ',' + Math.round(pa[i * 3 + 1] * 500) + ',' + Math.round(pa[i * 3 + 2] * 500);
-    const K = [];
-    for (let i = 0; i < cnt; i++) K.push(key(i));
+    // Corners that round to the same 2 mm cell share one number.
+    const K = new Int32Array(cnt), ids = new Map();
+    for (let i = 0; i < cnt; i++) {
+      const key = cellKey(Math.round(pa[i * 3] * 500), Math.round(pa[i * 3 + 1] * 500), Math.round(pa[i * 3 + 2] * 500), 0);
+      let id = ids.get(key);
+      if (id === undefined) ids.set(key, (id = ids.size));
+      K[i] = id;
+    }
     const faces = new Map();
     for (let t = 0; t < cnt; t += 3) {
       const nx = na[t * 3], ny = na[t * 3 + 1], nz = na[t * 3 + 2];
       const d = nx * pa[t * 3] + ny * pa[t * 3 + 1] + nz * pa[t * 3 + 2];
-      const f = Math.round(nx * 20) + ',' + Math.round(ny * 20) + ',' + Math.round(nz * 20) + ',' + Math.round(d * 100);
+      const f = cellKey(Math.round(nx * 20), Math.round(ny * 20), Math.round(nz * 20), Math.round(d * 100));
       let F = faces.get(f);
       if (!F) faces.set(f, (F = { n: [nx, ny, nz], tris: [], edges: new Map() }));
       F.tris.push(t);
       for (let k = 0; k < 3; k++) {
         const a = t + k, b = t + ((k + 1) % 3);
-        const e = K[a] < K[b] ? K[a] + '|' + K[b] : K[b] + '|' + K[a];
+        const e = K[a] < K[b] ? K[a] * cnt + K[b] : K[b] * cnt + K[a];
         const had = F.edges.get(e);
         if (had) had.c++;
         else F.edges.set(e, { a, b, c: 1, t });
       }
     }
     const P = (i) => [pa[i * 3], pa[i * 3 + 1], pa[i * 3 + 2]];
+    const dist = (L, p) => L.m[0] * p[0] + L.m[1] * p[1] + L.m[2] * p[2] + L.w;
     for (const F of faces.values()) {
       const lines = [];
       for (const e of F.edges.values()) {
         if (e.c > 1) continue;
         const A = P(e.a), B = P(e.b), n = F.n;
-        const d = [B[0] - A[0], B[1] - A[1], B[2] - A[2]];
-        let m = [n[1] * d[2] - n[2] * d[1], n[2] * d[0] - n[0] * d[2], n[0] * d[1] - n[1] * d[0]];
-        const l = Math.hypot(m[0], m[1], m[2]);
+        const d0 = B[0] - A[0], d1 = B[1] - A[1], d2 = B[2] - A[2];
+        let m0 = n[1] * d2 - n[2] * d1, m1 = n[2] * d0 - n[0] * d2, m2 = n[0] * d1 - n[1] * d0;
+        const l = Math.hypot(m0, m1, m2);
         if (l < 1e-5) continue;
-        m = [m[0] / l, m[1] / l, m[2] / l];
-        let w = -(m[0] * A[0] + m[1] * A[1] + m[2] * A[2]);
-        const C = P(e.t + [0, 1, 2].find((k) => e.t + k !== e.a && e.t + k !== e.b));
-        if (m[0] * C[0] + m[1] * C[1] + m[2] * C[2] + w < 0) (m = m.map((x) => -x)), (w = -w);
-        let L = lines.find((q) => q.m[0] * m[0] + q.m[1] * m[1] + q.m[2] * m[2] > 0.999 && Math.abs(q.w - w) < 0.01);
-        if (!L) lines.push((L = { m, w, segs: [] }));
+        m0 /= l; m1 /= l; m2 /= l;
+        let w = -(m0 * A[0] + m1 * A[1] + m2 * A[2]);
+        const c = (e.a === e.t ? e.t + 2 : e.b === e.t ? e.t + 1 : e.t) * 3;
+        if (m0 * pa[c] + m1 * pa[c + 1] + m2 * pa[c + 2] + w < 0) (m0 = -m0), (m1 = -m1), (m2 = -m2), (w = -w);
+        let L = null;
+        for (const q of lines) if (q.m[0] * m0 + q.m[1] * m1 + q.m[2] * m2 > 0.999 && Math.abs(q.w - w) < 0.01) { L = q; break; }
+        if (!L) lines.push((L = { m: [m0, m1, m2], w, segs: [] }));
         L.segs.push([A, B]);
       }
       if (!lines.length) continue;
       if (hullOnly) {
         // The longest rim facing each way.
-        const len = (L) => L.segs.reduce((s, [A, B]) => s + Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]), 0);
+        for (const L of lines) L.len = L.segs.reduce((s, [A, B]) => s + Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]), 0);
         const pick = [];
-        for (const L of lines.slice().sort((a, b) => len(b) - len(a))) if (pick.length < 4 && pick.every((q) => q.m[0] * L.m[0] + q.m[1] * L.m[1] + q.m[2] * L.m[2] < 0.5)) pick.push(L);
+        for (const L of lines.slice().sort((a, b) => b.len - a.len)) if (pick.length < 4 && pick.every((q) => q.m[0] * L.m[0] + q.m[1] * L.m[1] + q.m[2] * L.m[2] < 0.5)) pick.push(L);
         lines.length = 0;
         lines.push(...pick);
       }
-      const dist = (L, p) => L.m[0] * p[0] + L.m[1] * p[1] + L.m[2] * p[2] + L.w;
       const whole = lines.length <= 4;
       // Narrow strips and small fittings wear less deeply.
       let span = 9;
-      if (whole) for (const L of lines) span = Math.min(span, Math.max(...F.tris.flatMap((t) => [0, 1, 2].map((k) => dist(L, P(t + k))))));
+      if (whole) for (const L of lines) {
+        const m = L.m;
+        let far = -Infinity;
+        for (const t of F.tris) for (let k = t * 3; k < t * 3 + 9; k += 3) far = Math.max(far, m[0] * pa[k] + m[1] * pa[k + 1] + m[2] * pa[k + 2] + L.w);
+        span = Math.min(span, far);
+      }
       if (framed && F.n[1] > 0.3) {
         for (const t of F.tris) for (let k = 0; k < 3; k++) out[(o + t + k) * 4] = -1;
         continue;
@@ -341,17 +352,22 @@
         let use = lines;
         if (!whole) {
           // Nearest rims whose line does not cut through this triangle.
-          const c = [0, 1, 2].map((k) => (V[0][k] + V[1][k] + V[2][k]) / 3);
+          const c = [(V[0][0] + V[1][0] + V[2][0]) / 3, (V[0][1] + V[1][1] + V[2][1]) / 3, (V[0][2] + V[1][2] + V[2][2]) / 3];
           const near = [];
+          let four = null;
           for (const L of lines) {
-            const ds = V.map((p) => dist(L, p));
-            if (Math.min(...ds) < -0.01 || Math.min(...ds) > 0.2) continue;
+            const lo = Math.min(dist(L, V[0]), dist(L, V[1]), dist(L, V[2]));
+            if (lo < -0.01 || lo > 0.2) continue;
+            four = four || [c, V[0], V[1], V[2]];
             let best = 1e9;
             for (const [A, B] of L.segs) {
-              const d = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], ll = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-              for (const p of [c, ...V]) {
-                const s = Math.max(0, Math.min(1, ((p[0] - A[0]) * d[0] + (p[1] - A[1]) * d[1] + (p[2] - A[2]) * d[2]) / ll));
-                best = Math.min(best, Math.hypot(p[0] - A[0] - d[0] * s, p[1] - A[1] - d[1] * s, p[2] - A[2] - d[2] * s));
+              const d0 = B[0] - A[0], d1 = B[1] - A[1], d2 = B[2] - A[2], ll = d0 * d0 + d1 * d1 + d2 * d2;
+              for (const p of four) {
+                const s = Math.max(0, Math.min(1, ((p[0] - A[0]) * d0 + (p[1] - A[1]) * d1 + (p[2] - A[2]) * d2) / ll));
+                const ex = p[0] - A[0] - d0 * s, ey = p[1] - A[1] - d1 * s, ez = p[2] - A[2] - d2 * s;
+                // Well beyond the nearest so far: no need to measure it exactly.
+                if (ex * ex + ey * ey + ez * ez > best * best * 1.0001 + 1e-12) continue;
+                best = Math.min(best, Math.hypot(ex, ey, ez));
               }
             }
             if (best < 0.15) near.push([best + Math.max(0, dist(L, c)) * 0.01, L]);
@@ -361,6 +377,11 @@
         for (let k = 0; k < 3; k++) for (let j = 0; j < use.length; j++) out[(o + t + k) * 4 + j] = Math.max(0, dist(use[j], V[k])) * grow;
       }
     }
+  }
+  /** One key for four whole numbers: a number while they are small, text otherwise. */
+  function cellKey(a, b, c, d) {
+    if (a >= -4096 && a < 4096 && b >= -4096 && b < 4096 && c >= -4096 && c < 4096 && d >= -4096 && d < 4096) return (((a + 4096) * 8192 + b + 4096) * 8192 + c + 4096) * 8192 + d + 4096;
+    return a + ',' + b + ',' + c + ',' + d;
   }
 
   // ---------- burnt-out hulls seen from the ground ----------
@@ -806,41 +827,59 @@
 
   /** Box with chamfered edges; edge vertices are tagged for wear. */
   function chamferBox(w, h, d, b) {
+    // Track links and fittings repeat the same few sizes.
+    const key = w + ',' + h + ',' + d + ',' + b;
+    let made = boxes.get(key);
+    if (!made) {
+      if (boxes.size > 400) boxes.clear();
+      boxes.set(key, (made = boxFaces(w, h, d, b)));
+    }
+    const g = part(made.pos.slice(), made.nor.slice());
+    g.userData.wear = made.wear;
+    return g;
+  }
+  const boxes = new Map();
+  const part = (pos, nor) => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    return g;
+  };
+  function boxFaces(w, h, d, b) {
     const H = [w / 2, h / 2, d / 2];
-    const pos = [];
-    const nor = [];
-    const wear = [];
+    const count = b > 0 ? 132 : 36;
+    const pos = new Float32Array(count * 3), nor = new Float32Array(count * 3), wear = new Array(count);
+    let n = 0;
     // Point on the face of axis `ax`, pulled in by b along the other axes.
-    const P = (sx, sy, sz, ax) => {
-      const s = [sx, sy, sz];
-      return s.map((v, i) => v * (i === ax ? H[i] : H[i] - b));
+    const P = (sx, sy, sz, ax) => [sx * (ax === 0 ? H[0] : H[0] - b), sy * (ax === 1 ? H[1] : H[1] - b), sz * (ax === 2 ? H[2] : H[2] - b)];
+    const put = (q, x, y, z, wv) => {
+      pos[n * 3] = q[0]; pos[n * 3 + 1] = q[1]; pos[n * 3 + 2] = q[2];
+      nor[n * 3] = x; nor[n * 3 + 1] = y; nor[n * 3 + 2] = z;
+      wear[n++] = wv;
     };
     const tri = (A, B, C, wv) => {
-      const u = [B[0] - A[0], B[1] - A[1], B[2] - A[2]];
-      const v = [C[0] - A[0], C[1] - A[1], C[2] - A[2]];
-      let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-      if (n[0] * (A[0] + B[0] + C[0]) + n[1] * (A[1] + B[1] + C[1]) + n[2] * (A[2] + B[2] + C[2]) < 0) {
-        [B, C] = [C, B];
-        n = n.map((x) => -x);
+      const u0 = B[0] - A[0], u1 = B[1] - A[1], u2 = B[2] - A[2];
+      const v0 = C[0] - A[0], v1 = C[1] - A[1], v2 = C[2] - A[2];
+      let x = u1 * v2 - u2 * v1, y = u2 * v0 - u0 * v2, z = u0 * v1 - u1 * v0;
+      if (x * (A[0] + B[0] + C[0]) + y * (A[1] + B[1] + C[1]) + z * (A[2] + B[2] + C[2]) < 0) {
+        const s = B; B = C; C = s;
+        x = -x; y = -y; z = -z;
       }
-      const l = Math.hypot(...n) || 1;
-      for (const q of [A, B, C]) {
-        pos.push(...q);
-        nor.push(n[0] / l, n[1] / l, n[2] / l);
-        wear.push(wv);
-      }
+      const l = Math.hypot(x, y, z) || 1;
+      x /= l; y /= l; z /= l;
+      put(A, x, y, z, wv); put(B, x, y, z, wv); put(C, x, y, z, wv);
     };
     const quad = (A, B, C, E, wv) => {
       tri(A, B, C, wv);
       tri(A, C, E, wv);
     };
     const S = [-1, 1];
+    const v = [0, 0, 0];
     for (let ax = 0; ax < 3; ax++) {
       const i = (ax + 1) % 3;
       const j = (ax + 2) % 3;
       for (const s of S) {
         const c = (p, q, a) => {
-          const v = [0, 0, 0];
           v[ax] = s;
           v[i] = p;
           v[j] = q;
@@ -856,11 +895,7 @@
       }
     }
     if (b > 0) for (const x of S) for (const y of S) for (const z of S) tri(P(x, y, z, 0), P(x, y, z, 1), P(x, y, z, 2), 1);
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-    g.userData.wear = wear;
-    return g;
+    return { pos, nor, wear };
   }
 
   /**
@@ -914,6 +949,9 @@
     return g;
   }
 
+  let scratch = null;
+  const rivetHeads = new Map();
+
   class Kit {
     /** lift: height of this assembly's origin above the ground. */
     constructor(mat, lift, low) {
@@ -926,11 +964,8 @@
     add(mat, geo, x, y, z, rx, ry, rz, sx, sy, sz) {
       const wear = geo.userData.wear || null;
       const g = geo.index ? geo.toNonIndexed() : geo;
-      const m = new THREE.Matrix4().compose(
-        new THREE.Vector3(x || 0, y || 0, z || 0),
-        new THREE.Quaternion().setFromEuler(new THREE.Euler(rx || 0, ry || 0, rz || 0)),
-        new THREE.Vector3(sx || 1, sy || 1, sz || 1)
-      );
+      const T = scratch || (scratch = { m: new THREE.Matrix4(), p: new THREE.Vector3(), q: new THREE.Quaternion(), e: new THREE.Euler(), s: new THREE.Vector3() });
+      const m = T.m.compose(T.p.set(x || 0, y || 0, z || 0), T.q.setFromEuler(T.e.set(rx || 0, ry || 0, rz || 0)), T.s.set(sx || 1, sy || 1, sz || 1));
       g.applyMatrix4(m);
       this.list.push({ g, mat, wear, run: this.run, tint: this.tint, flat: !!wear || geo.userData.flat });
       return this;
@@ -1114,9 +1149,14 @@
       if (this.low) return this;
       const L = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
       const n = Math.max(1, Math.round(L / (gap || 0.11)));
+      let head = rivetHeads.get(r || 0.017);
+      if (!head) {
+        const o = new THREE.OctahedronGeometry(r || 0.017, 0);
+        rivetHeads.set(r || 0.017, (head = [o.attributes.position.array, o.attributes.normal.array]));
+      }
       for (let i = 0; i <= n; i++) {
         const t = i / n;
-        const g = new THREE.OctahedronGeometry(r || 0.017, 0);
+        const g = part(head[0].slice(), head[1].slice());
         this.add(mat, g, a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t);
       }
       return this;
@@ -1124,11 +1164,27 @@
     /** Merged copy of another kit's parts under a transform. */
     place(kit, x, y, z, ry, rx) {
       const m = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rx || 0, ry || 0, 0, 'YXZ')).setPosition(x, y, z);
+      if (kit.lazy) kit.list = kit.list.flatMap((e) => (e.make ? e.make() : [e]));
       for (const e of kit.list) this.list.push({ g: e.g.clone().applyMatrix4(m), mat: e.mat, wear: e.wear, flat: e.flat });
       return this;
     }
 
     build(name) {
+      return finish(this.building(name));
+    }
+    /** build(), pausing now and then. */
+    *building(name) {
+      if (this.lazy) {
+        const all = [];
+        for (let i = 0; i < this.list.length; i++) {
+          const e = this.list[i];
+          if (!e.make) { all.push(e); continue; }
+          if ((i & 31) === 0) yield;
+          for (const q of e.make()) all.push(q);
+        }
+        this.list = all;
+        this.lazy = false;
+      }
       let n = 0;
       for (const e of this.list) n += e.g.attributes.position.count;
       const P = new Float32Array(n * 3);
@@ -1141,7 +1197,7 @@
       const R = this.list.some((e) => e.run) ? new Float32Array(n * 4) : null;
       const E = this.mat && this.mat.userData.vary ? new Float32Array(n * 4).fill(9) : null;
       for (const { g, mat, wear, run, tint, flat, shade } of this.list) {
-        pi++;
+        if ((++pi & 63) === 0) yield;
         if (E && flat && (mat.kind < 2 || (mat.kind === 3 && mat.wear === 0))) rims(g.attributes.position.array, g.attributes.normal.array, E, o, mat.kind === 3, mat.framed);
         const r1 = Math.abs(Math.sin(pi * 12.9898 + this.lift) * 43758.5453) % 1;
         const r2 = Math.abs(Math.sin(pi * 78.233 + this.lift * 3) * 24634.6345) % 1;
@@ -1152,7 +1208,9 @@
         N.set(na, o * 3);
         const sc = 1 / mat.scale;
         const tone = tint || (mat.kind === 7 || mat.kind === 6 ? 1 : 0.93 + r1 * 0.14);
-        if (run) for (let i = 0; i < cnt; i++) R.set(run, (o + i) * 4);
+        if (run) for (let i = o * 4, end = (o + cnt) * 4; i < end; i += 4) (R[i] = run[0]), (R[i + 1] = run[1]), (R[i + 2] = run[2]), (R[i + 3] = run[3]);
+        const cr = mat.c.r, cg = mat.c.g, cb = mat.c.b, camo = mat.camo, lift = this.lift;
+        const turnedWheel = E && run && run[3] === 2 && mat.kind < 2;
         // Flat faces share one projection per triangle to avoid smearing.
         for (let t = 0; t < cnt; t += 3) {
           let ax = 0, ay = 0, az = 0;
@@ -1172,13 +1230,13 @@
             UV[j * 2] = u * sc + r1;
             UV[j * 2 + 1] = v * sc + r2;
             const tn = shade ? tone * shade[i] : tone; // `shade`: per-vertex shading, as in the folds of cloth
-            C[j * 3] = mat.c.r * tn;
-            C[j * 3 + 1] = mat.c.g * tn;
-            C[j * 3 + 2] = mat.c.b * tn;
+            C[j * 3] = cr * tn;
+            C[j * 3 + 1] = cg * tn;
+            C[j * 3 + 2] = cb * tn;
             S[j * 4] = mat.kind;
-            S[j * 4 + 1] = E && run && run[3] === 2 && mat.kind < 2 ? -1 : wear ? wear[i] : mat.wear;
-            S[j * 4 + 2] = y + this.lift;
-            S[j * 4 + 3] = mat.camo;
+            S[j * 4 + 1] = turnedWheel ? -1 : wear ? wear[i] : mat.wear;
+            S[j * 4 + 2] = y + lift;
+            S[j * 4 + 3] = camo;
           }
         }
         o += cnt;
@@ -1201,11 +1259,40 @@
     }
   }
 
+  /** A kit that only notes what is asked of it and makes the parts when it is built. */
+  const Lazy = {};
+  for (const name of ['box', 'bit', 'cyl', 'tube', 'axle', 'ball', 'lathe', 'spun', 'fore', 'disc', 'studs', 'spokes', 'rod', 'side', 'top', 'front', 'loft', 'hull', 'rivets', 'place']) {
+    const now = Kit.prototype[name];
+    Lazy[name] = function (...args) {
+      const { run, tint } = this;
+      this.list.push({ make: () => {
+        const k = new Kit(this.mat, this.lift, this.low);
+        k.run = run; k.tint = tint;
+        return now.apply(k, args).list;
+      } });
+      return this;
+    };
+  }
+  function lazyKit(mat, lift, low) {
+    const k = Object.assign(new Kit(mat, lift, low), Lazy);
+    k.lazy = true;
+    return k;
+  }
+
   /**
    * Bake ambient occlusion into the `occ` attribute of meshes placed in one model.
    * Surfaces are voxelised and each vertex probes a few directions.
    */
   function bakeOcclusion(root) {
+    finish(baking(root));
+  }
+  /** Run a job that may pause straight through to its end. */
+  function finish(job) {
+    let s;
+    do s = job.next(); while (!s.done);
+    return s.value;
+  }
+  function* baking(root) {
     root.updateMatrixWorld(true);
     const meshes = [];
     root.traverse((o) => o.isMesh && o.geometry.attributes.occ && meshes.push(o));
@@ -1215,68 +1302,85 @@
     const ny = Math.ceil((box.max.y - box.min.y) / cell) + 1;
     const nz = Math.ceil((box.max.z - box.min.z) / cell) + 1;
     const grid = new Uint8Array(nx * ny * nz);
-    const at = (x, y, z) => {
-      if (y < 0) return 1;
-      const i = ((x - box.min.x) / cell) | 0, j = ((y - box.min.y) / cell) | 0, k = ((z - box.min.z) / cell) | 0;
-      if (x < box.min.x || y < box.min.y || z < box.min.z || i >= nx || j >= ny || k >= nz) return 0;
-      return grid[(k * ny + j) * nx + i];
-    };
+    const x0 = box.min.x, y0 = box.min.y, z0 = box.min.z;
     const off = new THREE.Vector3();
     const worlds = meshes.map((m) => {
       m.getWorldPosition(off);
-      const p = Float32Array.from(m.geometry.attributes.position.array);
-      for (let i = 0; i < p.length; i += 3) (p[i] += off.x), (p[i + 1] += off.y), (p[i + 2] += off.z);
+      const p = new Float32Array(m.geometry.attributes.position.array), ox = off.x, oy = off.y, oz = off.z;
+      for (let i = 0; i < p.length; i += 3) (p[i] += ox), (p[i + 1] += oy), (p[i + 2] += oz);
       return p;
     });
-    for (const p of worlds) {
-      for (let i = 0; i < p.length; i += 9) {
-        const ux = p[i + 3] - p[i], uy = p[i + 4] - p[i + 1], uz = p[i + 5] - p[i + 2];
-        const vx = p[i + 6] - p[i], vy = p[i + 7] - p[i + 1], vz = p[i + 8] - p[i + 2];
-        const s = Math.max(1, Math.ceil(Math.max(Math.hypot(ux, uy, uz), Math.hypot(vx, vy, vz)) / (cell * 0.8)));
-        for (let a = 0; a <= s; a++) {
-          for (let b = 0; b <= s - a; b++) {
-            const x = p[i] + (ux * a + vx * b) / s, y = p[i + 1] + (uy * a + vy * b) / s, z = p[i + 2] + (uz * a + vz * b) / s;
-            grid[(Math.floor((z - box.min.z) / cell) * ny + Math.floor((y - box.min.y) / cell)) * nx + Math.floor((x - box.min.x) / cell)] = 1;
-          }
-        }
-      }
-    }
-    const dirs = [];
+    const G = { grid, nx, ny, nz, x0, y0, z0, cell };
+    for (const p of worlds) for (let i = 0; i < p.length; i += 18000) { fill(G, p, i, Math.min(p.length, i + 18000)); yield; }
+    const dirs = new Float64Array(42), reach = new Float64Array(14 * 12);
+    const steps = [0.2, 0.4, 0.7, 1.1], fade = steps.map((_, s) => 1 - s * 0.18);
     for (let i = 0; i < 14; i++) {
       const y = 1 - (2 * (i + 0.5)) / 14;
       const r = Math.sqrt(1 - y * y);
-      dirs.push([Math.cos(i * 2.4) * r, y, Math.sin(i * 2.4) * r]);
+      dirs.set([Math.cos(i * 2.4) * r, y, Math.sin(i * 2.4) * r], i * 3);
+      for (let s = 0; s < 4; s++) for (let k = 0; k < 3; k++) reach[i * 12 + s * 3 + k] = dirs[i * 3 + k] * steps[s];
     }
-    const steps = [0.2, 0.4, 0.7, 1.1];
-    meshes.forEach((m, mi) => {
-      const p = worlds[mi];
-      const n = m.geometry.attributes.normal.array;
-      const occ = m.geometry.attributes.occ.array;
-      const cache = new Map();
-      for (let i = 0; i < occ.length; i++) {
-        const k = i * 3;
-        const key = `${(p[k] * 8) | 0},${(p[k + 1] * 8) | 0},${(p[k + 2] * 8) | 0},${Math.round(n[k])}${Math.round(n[k + 1])}${Math.round(n[k + 2])}`;
-        let v = cache.get(key);
-        if (v === undefined) {
-          const ox = p[k] + n[k] * 0.2, oy = p[k + 1] + n[k + 1] * 0.2, oz = p[k + 2] + n[k + 2] * 0.2;
-          let tot = 0, hit = 0;
-          for (const d of dirs) {
-            const w = d[0] * n[k] + d[1] * n[k + 1] + d[2] * n[k + 2];
-            if (w < 0.15) continue;
-            tot += w;
-            for (let s = 0; s < 4; s++) {
-              if (at(ox + d[0] * steps[s], oy + d[1] * steps[s], oz + d[2] * steps[s])) {
-                hit += w * (1 - s * 0.18);
-                break;
+    Object.assign(G, { dirs, reach, fade });
+    for (let mi = 0; mi < meshes.length; mi++) {
+      const A = meshes[mi].geometry.attributes, cache = new Map();
+      for (let i = 0; i < A.occ.count; i += 2048) { probe(G, worlds[mi], A.normal.array, A.occ.array, cache, i, Math.min(A.occ.count, i + 2048)); yield; }
+    }
+  }
+  function fill(G, p, from, to) {
+    const { grid, nx, ny, x0, y0, z0, cell } = G;
+    for (let i = from; i < to; i += 9) {
+      const px = p[i], py = p[i + 1], pz = p[i + 2];
+      const ux = p[i + 3] - px, uy = p[i + 4] - py, uz = p[i + 5] - pz;
+      const vx = p[i + 6] - px, vy = p[i + 7] - py, vz = p[i + 8] - pz;
+      const guess = Math.sqrt(Math.max(ux * ux + uy * uy + uz * uz, vx * vx + vy * vy + vz * vz)) / (cell * 0.8);
+      // Only measure exactly near a whole number of steps.
+      const s = Math.max(1, Math.ceil(Math.abs(guess - Math.round(guess)) > 1e-6 ? guess : Math.max(Math.hypot(ux, uy, uz), Math.hypot(vx, vy, vz)) / (cell * 0.8)));
+      for (let a = 0; a <= s; a++) {
+        const ax = ux * a, ay = uy * a, az = uz * a;
+        for (let b = 0; b <= s - a; b++) {
+          const x = px + (ax + vx * b) / s, y = py + (ay + vy * b) / s, z = pz + (az + vz * b) / s;
+          grid[(Math.floor((z - z0) / cell) * ny + Math.floor((y - y0) / cell)) * nx + Math.floor((x - x0) / cell)] = 1;
+        }
+      }
+    }
+  }
+  function probe(G, p, n, occ, cache, from, to) {
+    const { grid, nx, ny, nz, x0, y0, z0, cell, dirs, reach, fade } = G;
+    let last = NaN, v = 1;
+    for (let i = from; i < to; i++) {
+      const k = i * 3, qx = n[k], qy = n[k + 1], qz = n[k + 2];
+      const key = cellKey((p[k] * 8) | 0, (p[k + 1] * 8) | 0, (p[k + 2] * 8) | 0, Math.round(qx) * 9 + Math.round(qy) * 3 + Math.round(qz));
+      if (key === last) { occ[i] = v; continue; }
+      last = key;
+      v = cache.get(key);
+      if (v === undefined) {
+        const ox = p[k] + qx * 0.2, oy = p[k + 1] + qy * 0.2, oz = p[k + 2] + qz * 0.2;
+        let tot = 0, hit = 0;
+        for (let d = 0; d < 14; d++) {
+          const w = dirs[d * 3] * qx + dirs[d * 3 + 1] * qy + dirs[d * 3 + 2] * qz;
+          if (w < 0.15) continue;
+          tot += w;
+          for (let s = 0, r = d * 12; s < 4; s++, r += 3) {
+            const y = oy + reach[r + 1];
+            let solid = y < 0;
+            if (!solid) {
+              const x = ox + reach[r], z = oz + reach[r + 2];
+              if (!(x < x0 || y < y0 || z < z0)) {
+                const ci = ((x - x0) / cell) | 0, cj = ((y - y0) / cell) | 0, ck = ((z - z0) / cell) | 0;
+                solid = ci < nx && cj < ny && ck < nz && grid[(ck * ny + cj) * nx + ci] !== 0;
               }
             }
+            if (solid) {
+              hit += w * fade[s];
+              break;
+            }
           }
-          v = 1 - 0.85 * (tot ? hit / tot : 0);
-          cache.set(key, v);
         }
-        occ[i] = v;
+        v = 1 - 0.85 * (tot ? hit / tot : 0);
+        cache.set(key, v);
       }
-    });
+      occ[i] = v;
+    }
   }
 
   D.FPArmor = {
@@ -1290,6 +1394,9 @@
     walk,
     loop,
     kit: (mat, lift, low) => new Kit(mat, lift, low),
+    lazyKit,
     bakeOcclusion,
+    baking,
+    finish,
   };
 })(typeof window !== 'undefined' ? window : globalThis);
