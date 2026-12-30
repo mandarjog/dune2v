@@ -39,6 +39,7 @@ function fly(buildings) {
   camera.position.set(100, 40, 160);
   const game = { buildings };
   A.enter(THREE, { game, world: W, scene, camera, budget: 1e9 });
+  A.debug().cur.slice = 1e9; // finish each rebake at once, however busy the machine is
   A.update(0.016);
   return { scene, game, camera };
 }

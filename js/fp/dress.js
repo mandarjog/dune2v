@@ -619,7 +619,7 @@
     K.cyl(C.iron, [x, y1 + 0.22, z], [x, y1 + 0.45, z], 0.8, 0.8, 16);
   }
 
-  function craneJib(K, C) {
+  function craneJib(K, C, tip) {
     // Turntable and apex.
     K.box(C.ochre, 1.7, 0.4, 1.5, 0, -0.12, 0, 'plain');
     const apex = [0, 3.0, 0];
@@ -627,7 +627,7 @@
     K.bar(C.ochre, [-0.4, 1.4, -0.33], [-0.4, 1.4, 0.33], 0.08); K.bar(C.ochre, [0.4, 1.4, -0.33], [0.4, 1.4, 0.33], 0.08);
     K.box(C.iron, 0.5, 0.2, 0.45, 0, 3.05, 0);
     // Triangular truss jib.
-    const x0 = -0.7, x1 = -10.2, n = 9, st = (x0 - x1) / n, yb = 0.0, hw = 0.45;
+    const x0 = -0.7, x1 = tip || -10.2, n = tip ? 8 : 9, st = (x0 - x1) / n, yb = 0.0, hw = 0.45;
     const ht = (i) => (i === n ? 0.15 : 1.0 - (i / n) * 0.35);
     for (const s of [-1, 1]) K.bar(C.ochre, [x0, yb, s * hw], [x1, yb, s * hw], 0.12);
     for (let i = 0; i < n; i++) {
@@ -655,6 +655,7 @@
     K.box(C.dark, 1.2, 0.7, 0.92, -0.9, -0.3, 1.25);
     for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) K.box(C.cream, 0.08, 0.72, 0.08, -0.9 + a * 0.6, -0.3, 1.25 + b * 0.46, 'plain');
     K.box(C.ochre, 0.3, 0.2, 0.6, -0.6, -1.0, 0.7, 'plain');
+    if (tip) return; // js/fp/machinery.js hangs its own
     // Trolley, falls, hook block and a slung bundle of girders.
     const tx = -8;
     K.box(C.iron, 0.9, 0.25, 1.05, tx, -0.18, 0);
@@ -910,6 +911,7 @@
         V.verts += J.n;
       }
     }
+    if (K.n && D.FPMachinery && D.FPMachinery.has(L.type)) { yield; V.rig = D.FPMachinery.rig(Object.assign(worksKit(), { merge, craneJib }), L, C, W, V); }
     stats.built++; stats.verts += V.verts;
     return V;
   }
@@ -949,6 +951,7 @@
       if (o && o.isMesh && o.material === G.m) S.swap.push([o, o.geometry, G.g]);
     }
     S.works = !!V.works; S.lod = V.lod || FINE;
+    if (V.rig) S.rig = D.FPMachinery.attach(S, V.rig, v);
     // Whoever borrows the model for another view gets the shared one.
     obj.addEventListener('added', () => wear(S, obj.parent === S.home && !api.off && !S.held));
     v.dress = S;

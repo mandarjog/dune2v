@@ -2124,7 +2124,8 @@
       if (!v.obj.visible) continue;
       setShadow(v, dist < SHADOW_DIST + 20);
       v.obj.scale.y = !cmd && !st.flight && D.FPSite && (v.site || b.buildProgress < 1) && D.FPSite.sync(THREE, b, v, dt, dist, fx) ? 1 : Math.max(0.08, b.buildProgress);
-      if (b.buildProgress >= 1 && v.parts.movers.length && (!game.power[b.owner] || game.power[b.owner].ratio >= 0.5)) D.FPModels.animate(v.parts, st.time + b.id * 1.7);
+      if (!cmd && !st.flight && D.FPMachinery && v.parts.movers.length && D.FPMachinery.sync(game, b, v, dt, st.time, units)) { /* worked there */ }
+      else if (b.buildProgress >= 1 && v.parts.movers.length && (!game.power[b.owner] || game.power[b.owner].ratio >= 0.5)) D.FPModels.animate(v.parts, st.time + b.id * 1.7);
       const close = b.buildProgress >= 1 && numbered(b) && (cmd ? D.CmdUnits.near(v.obj) : dist < D.FPNumbers.FAR + 25);
       if (close) v.marks = v.marks || D.FPModels.numbers(b.type, b.owner, b.tileW, b.tileH);
       if (D.FPScars && D.FPScars.sync(game, b, v, dt) && !cmd && dist < 220) D.FPScars.smoke(v, fx, dt);

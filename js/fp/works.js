@@ -1110,13 +1110,16 @@
     }
     return {
       cut: (o) => (o.material === M.clad ? partsOf(o.geometry, (lo, hi) => lo[1] > BASE + 5 || hi[1] < BASE + 0.5) : null),
-      jib: { lift: BASE + 7.4, make: (J) => bridge(J, C, L) },
+      jib: { lift: BASE + 7.4, make: (J) => bridge(J, C, L), part: (J, part) => bridge(J, C, L, part) },
     };
   }
 
   /** Overhead travelling crane. Its pivot is 0.4 m above the runway girders' middle. */
-  function bridge(K, C, L) {
+  /** `part` draws only the 'bridge', the 'trolley' about x = 0 or the 'hook' about y = 0, for js/fp/machinery.js. */
+  function bridge(K, C, L, part) {
     const cx = (L.w / 2) * 0.8, railY = 0.55 + 0.12 - 0.4; // top of the rail
+    const top = railY + 0.8, bot = railY + 0.0;
+    if (part === 'trolley' || part === 'hook') return hoist(K, C, 0, top, part === 'hook' ? 0 : -3.6, part);
     for (const s of [-1, 1]) {
       const x = s * cx;
       abox(K, C.yellow, 0.6, 0.5, 2.8, x, railY + 0.4, 0, 0.05);
@@ -1127,7 +1130,6 @@
       K.cyl(C.grey, [x - s * 0.3, railY + 0.4, 1.0], [x - s * 0.8, railY + 0.4, 1.0], 0.16, 0.16, 10);
     }
     // Twin box girders, tapered at the ends.
-    const top = railY + 0.8, bot = railY + 0.0;
     for (const z of [-0.75, 0.75]) {
       const sec = (x, b) => [[x, b, z - 0.3], [x, b, z + 0.3], [x, top, z + 0.3], [x, top, z - 0.3]];
       loft(K, C.yellow, [sec(-cx, railY + 0.5), sec(-cx + 2.5, bot - 0.2), sec(cx - 2.5, bot - 0.2), sec(cx, railY + 0.5)], 3);
@@ -1142,15 +1144,27 @@
     // Walkway and rail.
     K.box(C.iron, 2 * cx - 2, 0.06, 0.7, 0, bot + 0.1, 1.45, 'plain');
     rail(K, C, [-cx + 1.2, bot + 0.1, 1.78], [cx - 1.2, bot + 0.1, 1.78], 0.9);
+    if (!part) hoist(K, C, L.w * 0.1, top, -3.6);
+    // Driver's cab slung near one end.
+    const kx = -cx + 3.2, ky = bot - 1.3;
+    for (const a of [-0.7, 0.7]) K.bar(C.iron, [kx + a, bot - 0.2, 0.75], [kx + a, ky + 0.9, 0.75], 0.1);
+    abox(K, C.cream, 1.8, 0.9, 1.7, kx, ky - 0.5, 0.4, 0.05);
+    K.box(C.dark, 1.7, 0.85, 1.6, kx, ky + 0.37, 0.4, 'plain');
+    abox(K, C.cream, 1.95, 0.14, 1.85, kx, ky + 0.86, 0.4, 0.04);
+    for (const a of [-0.85, 0, 0.85]) for (const b of [-0.8, 0.8]) K.box(C.cream, 0.08, 0.9, 0.08, kx + a, ky + 0.37, 0.4 + b, 'plain');
+  }
+
+  function hoist(K, C, tx, top, by, part) {
     // Trolley with hoist drum.
-    const tx = L.w * 0.1;
+    if (part !== 'hook') {
     abox(K, C.iron, 2.2, 0.25, 2.0, tx, top + 0.2, 0, 0.04);
     turn(K, C.galv, [tx - 0.7, top + 0.6, 0], [1, 0, 0], [[0, 0], [0.4, 0], [0.4, 0.05], [0.32, 0.05], [0.32, 1.35], [0.4, 1.35], [0.4, 1.4], [0, 1.4]], 14);
     abox(K, C.red, 0.6, 0.6, 0.7, tx + 1.0, top + 0.6, 0.3, 0.05);
     K.cyl(C.grey, [tx + 1.0, top + 0.6, -0.1], [tx + 1.0, top + 0.6, -0.8], 0.22, 0.22, 10);
+    }
     // Falls, block and hook.
-    const by = -3.6;
-    for (const a of [-0.3, 0.3]) for (const b of [-0.12, 0.12]) K.bar(C.iron, [tx + a, top + 0.4, b], [tx + a * 0.6, by + 0.2, b], 0.04);
+    if (!part) for (const a of [-0.3, 0.3]) for (const b of [-0.12, 0.12]) K.bar(C.iron, [tx + a, top + 0.4, b], [tx + a * 0.6, by + 0.2, b], 0.04);
+    if (part === 'trolley') return;
     abox(K, C.yellow, 0.8, 0.7, 0.4, tx, by, 0, 0.08);
     for (const s of [-1, 1]) K.strip(C.tyre, [tx - 0.3, by - 0.2, s * 0.205], [tx - 0.1, by - 0.2, s * 0.205], [tx + 0.3, by + 0.2, s * 0.205], [tx + 0.1, by + 0.2, s * 0.205], [0, 0, s]);
     K.cyl(C.iron, [tx, by - 0.35, 0], [tx, by - 0.6, 0], 0.08, 0.08, 8);
@@ -1159,13 +1173,6 @@
       const a = Math.PI * 0.5 + (i / 7) * Math.PI * 1.5, p = [tx + 0.2 + Math.cos(a) * 0.2, by - 0.8 + Math.sin(a) * 0.2, 0];
       K.cyl(C.iron, prev, p, 0.07, 0.07 - i * 0.004, 6, 0); prev = p;
     }
-    // Driver's cab slung near one end.
-    const kx = -cx + 3.2, ky = bot - 1.3;
-    for (const a of [-0.7, 0.7]) K.bar(C.iron, [kx + a, bot - 0.2, 0.75], [kx + a, ky + 0.9, 0.75], 0.1);
-    abox(K, C.cream, 1.8, 0.9, 1.7, kx, ky - 0.5, 0.4, 0.05);
-    K.box(C.dark, 1.7, 0.85, 1.6, kx, ky + 0.37, 0.4, 'plain');
-    abox(K, C.cream, 1.95, 0.14, 1.85, kx, ky + 0.86, 0.4, 0.04);
-    for (const a of [-0.85, 0, 0.85]) for (const b of [-0.8, 0.8]) K.box(C.cream, 0.08, 0.9, 0.08, kx + a, ky + 0.37, 0.4 + b, 'plain');
   }
 
   const KINDS = { gunTurret: emplacement, longRangeTower: emplacement, wall: rampart, repairYard };
