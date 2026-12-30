@@ -22,7 +22,7 @@
   const stats = { built: 0, ms: 0, worst: 0, tris: 0 };
   const made = new WeakMap();
   const skins = new Map();
-  let atlas = null, slots = 0, live = new Set(), frameAt = -1, spent = 0, opened = 0, lastGame = null, next = 0;
+  let atlas = null, slots = 0, rows = COLS, spare = 0, live = new Set(), frameAt = -1, spent = 0, opened = 0, lastGame = null, next = 0;
 
   function rng(seed) {
     let s = (seed * 2654435761) >>> 0 || 1;
@@ -40,7 +40,8 @@
 
   function roofAtlas() {
     if (!atlas) {
-      atlas = new THREE.DataTexture(new Uint8Array(CELL * COLS * CELL * COLS * 4), CELL * COLS, CELL * COLS, THREE.RGBAFormat);
+      if (D.AirFacade) rows = COLS + D.AirFacade.ROWS;
+      atlas = new THREE.DataTexture(new Uint8Array(CELL * COLS * CELL * rows * 4), CELL * COLS, CELL * rows, THREE.RGBAFormat);
       atlas.magFilter = atlas.minFilter = THREE.LinearFilter;
       atlas.needsUpdate = true;
     }
@@ -289,7 +290,9 @@
         sh.uniforms.tWear = { value: X.bldgwear.arm };
         sh.uniforms.tCast = { value: X.bldgcast.nor };
         sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 aRoof; varying vec3 vRoof;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvRoof = aRoof;');
-        sh.fragmentShader = D.AirWreck ? D.AirWreck.patch(s, U.kind, sh) : s;
+        sh.fragmentShader = s;
+        if (D.AirFacade) D.AirFacade.patch(sh, U.kind, key === 'surf-slab');
+        if (D.AirWreck) sh.fragmentShader = D.AirWreck.patch(sh.fragmentShader, U.kind, sh);
         if (D.AirShade) sh.fragmentShader = D.AirShade.building(sh.fragmentShader, sh);
       };
       m.customProgramCacheKey = () => key + '-air';
@@ -447,7 +450,7 @@
       const Q = g.attributes.position.array, R = new Float32Array(Q.length);
       for (let i = 0; i < Q.length; i += 3) {
         R[i] = (roof.ox + (Q[i] / roof.ext + 0.5) * CELL) / (CELL * COLS);
-        R[i + 1] = (roof.oy + (Q[i + 2] / roof.ext + 0.5) * CELL) / (CELL * COLS);
+        R[i + 1] = (roof.oy + (Q[i + 2] / roof.ext + 0.5) * CELL) / (CELL * rows);
         R[i + 2] = 1;
       }
       g.setAttribute('aRoof', new THREE.BufferAttribute(R, 3));
@@ -1008,11 +1011,13 @@
     if (!K.n && !V.gear.length) return null;
     const lists = src.concat([...K.out.values()].map((b) => b.position));
     const roof = bake(L, heights(L, lists));
+    const face = D.AirFacade ? D.AirFacade.add(L, variant, K) : null;
     L.body.children.forEach((o, i) => {
       const B = K.out.get(o.material), crude = L.crane && o.geometry.userData.crude;
       const cut = crude ? (P, N, i) => crude.some(([s0, c]) => i / 3 >= s0 && i / 3 < s0 + c) : V.cut && o.material.userData.aux ? V.cut : null;
       V.swap.push(B || cut || (roof && o.geometry.attributes.bPart) ? merge(o.geometry, B, cut, roof) : null);
     });
+    if (face) D.AirFacade.finish(L, V, face);
     V.tris = K.n / 3;
     const ms = performance.now() - t0;
     stats.built++; stats.ms += ms; stats.worst = Math.max(stats.worst, ms); stats.tris += V.tris;
@@ -1052,7 +1057,10 @@
 
   const variantOf = (b) => (D.AirWorks && D.AirWorks.has(b.type) ? (b.id * 7 + 1) % D.AirWorks.VARIANTS : (b.id * 5 + 1) % VARIANTS);
   const listOf = (L) => { let list = made.get(L); if (!list) made.set(L, (list = [])); return list; };
-  const make = (L, obj, k) => { try { return build(L, obj, k); } catch (e) { console.warn('roofs skipped', e); return null; } };
+  // Elevations of the walls lie in rows of their own past the roofs (js/fp/airfacade.js).
+  const walls = { atlas: roofAtlas, cell: CELL, reserve: (n) => (COLS * COLS + spare + n > COLS * rows ? -1 : (spare += n, COLS * COLS + spare - n)) };
+  const ready = (L, k) => !D.AirFacade || works(L) || (D.AirFacade.host(THREE, walls), D.AirFacade.prepare(L, k, 1.5));
+  const make = (L, obj, k) => { if (D.AirFacade) D.AirFacade.host(THREE, walls); try { return build(L, obj, k); } catch (e) { console.warn('roofs skipped', e); return null; } };
 
   const api = {
     stats, off: false, ungate,
@@ -1072,6 +1080,7 @@
         if (game !== lastGame) (lastGame = game), (opened = now), (next = 0);
         if (now - frameAt > 12) (frameAt = now), (spent = 0);
         if (spent > (now - opened < 1500 ? 60 : 4)) return;
+        if (now - opened >= 1500 && !ready(L, k)) { spent += performance.now() - now; return; }
         list[k] = make(L, v.obj, k);
         spent += performance.now() - now;
       }
@@ -1091,6 +1100,7 @@
         if (!L) continue;
         const list = listOf(L), k = variantOf(b);
         if (list[k] !== undefined) continue;
+        if (!ready(L, k)) { next = 0; return; }
         list[k] = make(L, v.obj, k);
         next = 0;
         return;

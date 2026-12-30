@@ -72,7 +72,7 @@ const drawn = () => scene.getObjectByName('air-steady').children.filter((o) => o
 
 describe('steady flight view', () => {
   it('is loaded and hooked into flight only', () => {
-    assert.match(read('index.html'), /airworks\.js"><\/script>\s*<script src="js\/fp\/airsteady\.js">/);
+    assert.match(read('index.html'), /airworks\.js"><\/script>\s*(<script src="js\/fp\/airfacade\.js"><\/script>\s*)?<script src="js\/fp\/airsteady\.js">/);
     const fly = read('js/fp/flyover.js');
     for (const h of ['enter', 'update', 'leave']) assert.ok(fly.includes('D.AirSteady.' + h + '('), h);
     assert.ok(read('js/fp/cmdunits.js').includes('air && !C.wreck && !v.aloft && D.AirSteady'));
