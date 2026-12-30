@@ -754,6 +754,56 @@
     return t;
   }
 
+  let skinM = null, skinTmp = null;
+  /**
+   * three.js bounds a skinned mesh by posing every vertex through its generic helpers, which
+   * costs milliseconds per man each time the ground view opens. This does the same sums in
+   * the same order, so the sphere is identical, but works out each bone's matrix once.
+   */
+  function boundBody() {
+    const g = this.geometry, sk = this.skeleton;
+    if (g !== geo || !sk) return THREE.SkinnedMesh.prototype.computeBoundingSphere.call(this);
+    const P = g.attributes.position.array, I = g.attributes.skinIndex.array, Wt = g.attributes.skinWeight.array;
+    const nb = sk.bones.length;
+    if (!skinM || skinM.length < nb * 16) (skinM = new Float64Array(nb * 16)), (skinTmp = new THREE.Matrix4());
+    const M = skinM;
+    for (let b = 0; b < nb; b++) M.set(skinTmp.multiplyMatrices(sk.bones[b].matrixWorld, sk.boneInverses[b]).elements, b * 16);
+    const A = this.bindMatrix.elements, B = this.bindMatrixInverse.elements;
+    const s = this.boundingSphere || (this.boundingSphere = new THREE.Sphere());
+    s.makeEmpty();
+    let cx = 0, cy = 0, cz = 0, r = -1;
+    for (let i = 0, n = P.length / 3; i < n; i++) {
+      const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
+      const w = 1 / (A[3] * x + A[7] * y + A[11] * z + A[15]);
+      const ax = (A[0] * x + A[4] * y + A[8] * z + A[12]) * w;
+      const ay = (A[1] * x + A[5] * y + A[9] * z + A[13]) * w;
+      const az = (A[2] * x + A[6] * y + A[10] * z + A[14]) * w;
+      let px = 0, py = 0, pz = 0;
+      for (let c = i * 4, e = c + 4; c < e; c++) {
+        const k = Wt[c];
+        if (k === 0) continue;
+        const o = I[c] * 16;
+        const q = 1 / (M[o + 3] * ax + M[o + 7] * ay + M[o + 11] * az + M[o + 15]);
+        px += ((M[o] * ax + M[o + 4] * ay + M[o + 8] * az + M[o + 12]) * q) * k;
+        py += ((M[o + 1] * ax + M[o + 5] * ay + M[o + 9] * az + M[o + 13]) * q) * k;
+        pz += ((M[o + 2] * ax + M[o + 6] * ay + M[o + 10] * az + M[o + 14]) * q) * k;
+      }
+      const v = 1 / (B[3] * px + B[7] * py + B[11] * pz + B[15]);
+      const X = (B[0] * px + B[4] * py + B[8] * pz + B[12]) * v;
+      const Y = (B[1] * px + B[5] * py + B[9] * pz + B[13]) * v;
+      const Z = (B[2] * px + B[6] * py + B[10] * pz + B[14]) * v;
+      if (r < 0) { cx = X; cy = Y; cz = Z; r = 0; continue; }
+      const dx = X - cx, dy = Y - cy, dz = Z - cz, d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > r * r) {
+        const d = Math.sqrt(d2), grow = (d - r) * 0.5, t = grow / d;
+        cx += dx * t; cy += dy * t; cz += dz * t;
+        r += grow;
+      }
+    }
+    s.center.set(cx, cy, cz);
+    s.radius = r;
+  }
+
   D.FPSoldiers = {
     gait: { GAIT, pace, footAt },
 
@@ -780,7 +830,9 @@
       const s = { holder, model, mixer, actions, cur: null, rifle: model.getObjectByName('rifle'), still: Math.random() * 6, heavy: kind === 'trooper' };
       // No two men stand quite alike.
       const look = made++ % LOOKS.length;
-      model.getObjectByName('soldierBody').material = lookMaterial(owner, look);
+      const body = model.getObjectByName('soldierBody');
+      body.material = lookMaterial(owner, look);
+      body.computeBoundingSphere = boundBody;
       const tall = 0.96 + Math.random() * 0.08, wide = tall * LOOKS[look][5];
       holder.scale.set(wide, tall, wide);
       holder.rotation.y = (Math.random() - 0.5) * 0.16;

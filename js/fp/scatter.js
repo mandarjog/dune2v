@@ -466,6 +466,7 @@
         group.visible = stones.visible = shade.visible = sg.instanceCount > 0;
       },
       hide() { group.visible = false; },
+      renew() { ground = null; },
     };
   }
 
@@ -477,6 +478,7 @@
       live.show(terrain, game);
     },
     hide() { if (live) live.hide(); },
+    renew() { if (live) live.renew(); },
     get live() { return live; },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

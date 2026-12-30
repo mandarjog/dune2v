@@ -732,10 +732,56 @@
     return out;
   }
 
+  // The ground view's terrain waits here while another view has the scene.
+  const renewers = new WeakMap(); // terrain -> { map, renew }
+  let parked = null;
+
+  function free(t) {
+    t.group.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) o.material.dispose();
+    });
+  }
+
+  /** What a tile contributes to the shape of the ground. */
+  function shapeOf(t) {
+    const T = D.config.terrain;
+    return t === T.ROCK || t === T.DUNE || t === T.CLIFF ? t + 1 : 0;
+  }
+
+  /** Whether a tile of open sand carries a stone. Harvested spice turns into such sand. */
+  function sandStone(t, tx, ty, w, h) {
+    return t === D.config.terrain.SAND && tx >= 1 && ty >= 1 && tx < w - 1 && ty < h - 1 && hash(tx * 3, ty * 7) < 0.004;
+  }
+
   D.FPTerrain = {
     noise,
     pits,
     fbm,
+
+    /**
+     * Keep `t` for the next visit to the ground view of `map`. False when `t` is not ours
+     * to keep or belongs to another map; the caller then frees it.
+     */
+    park(t, map) {
+      if (parked && renewers.get(parked).map !== map) (free(parked), (parked = null));
+      const r = t && renewers.get(t);
+      if (!r || r.map !== map) return false;
+      if (parked && parked !== t) free(parked);
+      parked = t;
+      return true;
+    },
+
+    /** The terrain parked for `map`, brought to the state a new build would have, or a new one. */
+    reuse(THREE, map) {
+      const t = parked;
+      parked = null;
+      if (t) {
+        if (renewers.get(t).renew(map)) return t;
+        free(t);
+      }
+      return D.FPTerrain.build(THREE, map);
+    },
 
     build(THREE, map) {
       const T = D.config.terrain;
@@ -873,20 +919,24 @@
       const rockMat = rockMaterial(THREE);
       // Boulders along cliffs and scattered stones on rock.
       const spots = [];
-      for (let ty = 1; ty < h - 1; ty++) {
-        for (let tx = 1; tx < w - 1; tx++) {
-          const t = map.tiles[ty * w + tx];
-          const r = hash(tx * 3, ty * 7);
-          if (t === T.CLIFF && r < 0.45) spots.push({ tx, ty, s: 3 + hash(tx, ty + 9) * 6 });
-          else if (t === T.ROCK) {
-            // Loose stones gather in clusters across the stony ground.
-            const cl = noise(tx * 0.18 + 60, ty * 0.18 + 11);
-            if (r < 0.08 + smooth(0.5, 0.8, cl) * 0.5) spots.push({ tx, ty, s: 0.12 + Math.pow(hash(tx, ty + 9), 2.5) * 0.55 });
-            if (hash(tx + 31, ty) < smooth(0.55, 0.85, cl) * 0.6) spots.push({ tx, ty, s: 0.1 + hash(ty, tx + 5) * 0.25, o: 1 });
+      const findSpots = () => {
+        spots.length = 0;
+        for (let ty = 1; ty < h - 1; ty++) {
+          for (let tx = 1; tx < w - 1; tx++) {
+            const t = map.tiles[ty * w + tx];
+            const r = hash(tx * 3, ty * 7);
+            if (t === T.CLIFF && r < 0.45) spots.push({ tx, ty, s: 3 + hash(tx, ty + 9) * 6 });
+            else if (t === T.ROCK) {
+              // Loose stones gather in clusters across the stony ground.
+              const cl = noise(tx * 0.18 + 60, ty * 0.18 + 11);
+              if (r < 0.08 + smooth(0.5, 0.8, cl) * 0.5) spots.push({ tx, ty, s: 0.12 + Math.pow(hash(tx, ty + 9), 2.5) * 0.55 });
+              if (hash(tx + 31, ty) < smooth(0.55, 0.85, cl) * 0.6) spots.push({ tx, ty, s: 0.1 + hash(ty, tx + 5) * 0.25, o: 1 });
+            }
+            else if ((t === T.SAND || t === T.DUNE) && r < 0.004) spots.push({ tx, ty, s: 0.3 + hash(tx, ty + 9) * 0.5 });
           }
-          else if ((t === T.SAND || t === T.DUNE) && r < 0.004) spots.push({ tx, ty, s: 0.3 + hash(tx, ty + 9) * 0.5 });
         }
-      }
+      };
+      findSpots();
       const m4 = new THREE.Matrix4();
       const q = new THREE.Quaternion();
       const e = new THREE.Euler();
@@ -894,16 +944,20 @@
       const stones = [];
       // Place and heading of every stone.
       const placed = [];
-      for (let variant = 0; variant < 6; variant++) {
-        const small = variant >= 3;
-        const list = spots.filter((b, i) => i % 3 === variant % 3 && b.s < 1 === small);
-        list.forEach((b, i) => {
-          const o = b.o ? 7 : 0;
-          const x = F.toWorldX(b.tx + 0.1 + hash(b.tx + o, b.ty) * 0.8);
-          const z = F.toWorldZ(b.ty + 0.1 + hash(b.ty + o, b.tx) * 0.8);
-          placed.push({ s: b.s, small, x, z, i, variant, yaw: hash(i, variant) * 6.28 });
-        });
-      }
+      const place = () => {
+        placed.length = 0;
+        for (let variant = 0; variant < 6; variant++) {
+          const small = variant >= 3;
+          const list = spots.filter((b, i) => i % 3 === variant % 3 && b.s < 1 === small);
+          list.forEach((b, i) => {
+            const o = b.o ? 7 : 0;
+            const x = F.toWorldX(b.tx + 0.1 + hash(b.tx + o, b.ty) * 0.8);
+            const z = F.toWorldZ(b.ty + 0.1 + hash(b.ty + o, b.tx) * 0.8);
+            placed.push({ s: b.s, small, x, z, i, variant, yaw: hash(i, variant) * 6.28 });
+          });
+        }
+      };
+      place();
       const up = new THREE.Vector3(0, 1, 0);
       const tilt = new THREE.Quaternion();
       const nrm = new THREE.Vector3();
@@ -993,47 +1047,53 @@
       }
 
       const SMALL = 4;
-      for (let v = 0; v < SMALL; v++) {
-        const list = placed.filter((b) => b.small && pick(b, SMALL) === v);
-        if (!list.length) continue;
-        const geo = rockGeometry(THREE, v * 17 + 5, 2, true);
-        const inst = new THREE.InstancedMesh(geo, rockMat, list.length);
-        const seat = new Float32Array(list.length * 4);
-        const seat2 = new Float32Array(list.length * 4);
-        list.forEach((b, i) => {
-          const { x, z, s } = b;
-          const r = s * 0.8;
-          const g0 = heightAt(x, z);
-          const gx = (heightAt(x + r, z) - heightAt(x - r, z)) / (2 * r);
-          const gz = (heightAt(x, z + r) - heightAt(x, z - r)) / (2 * r);
-          // Lean with the slope and bed the stone into it.
-          nrm.set(-gx * 0.8, 1, -gz * 0.8).normalize();
-          tilt.setFromUnitVectors(up, nrm);
-          q.setFromEuler(e.set(0, b.yaw, 0)).premultiply(tilt);
-          m4.compose(new THREE.Vector3(x, g0 - s * 0.08, z), q, new THREE.Vector3(s, s * 0.8, s * 0.9));
-          inst.setMatrixAt(i, m4);
-          stones.push({ inst, i, x, z });
-          inst.setColorAt(i, tintOf(b));
-          const [lay, cl] = groundMix(x, z);
-          // Ground height under the stone, as a plane through its center.
-          seat.set([gx, gz, g0 - gx * x - gz * z, s], i * 4);
-          seat2.set([lay, cl, hash(b.i, b.variant + 90), 1], i * 4);
-        });
-        geo.setAttribute('seat', new THREE.InstancedBufferAttribute(seat, 4));
-        geo.setAttribute('seat2', new THREE.InstancedBufferAttribute(seat2, 4));
-        inst.count = list.length;
-        inst.castShadow = false;
-        inst.receiveShadow = true;
-        inst.name = 'boulders';
-        group.add(inst);
-      }
+      const layStones = () => {
+        for (let v = 0; v < SMALL; v++) {
+          const list = placed.filter((b) => b.small && pick(b, SMALL) === v);
+          if (!list.length) continue;
+          const geo = rockGeometry(THREE, v * 17 + 5, 2, true);
+          const inst = new THREE.InstancedMesh(geo, rockMat, list.length);
+          const seat = new Float32Array(list.length * 4);
+          const seat2 = new Float32Array(list.length * 4);
+          list.forEach((b, i) => {
+            const { x, z, s } = b;
+            const r = s * 0.8;
+            const g0 = heightAt(x, z);
+            const gx = (heightAt(x + r, z) - heightAt(x - r, z)) / (2 * r);
+            const gz = (heightAt(x, z + r) - heightAt(x, z - r)) / (2 * r);
+            // Lean with the slope and bed the stone into it.
+            nrm.set(-gx * 0.8, 1, -gz * 0.8).normalize();
+            tilt.setFromUnitVectors(up, nrm);
+            q.setFromEuler(e.set(0, b.yaw, 0)).premultiply(tilt);
+            m4.compose(new THREE.Vector3(x, g0 - s * 0.08, z), q, new THREE.Vector3(s, s * 0.8, s * 0.9));
+            inst.setMatrixAt(i, m4);
+            stones.push({ inst, i, x, z });
+            inst.setColorAt(i, tintOf(b));
+            const [lay, cl] = groundMix(x, z);
+            // Ground height under the stone, as a plane through its center.
+            seat.set([gx, gz, g0 - gx * x - gz * z, s], i * 4);
+            seat2.set([lay, cl, hash(b.i, b.variant + 90), 1], i * 4);
+          });
+          geo.setAttribute('seat', new THREE.InstancedBufferAttribute(seat, 4));
+          geo.setAttribute('seat2', new THREE.InstancedBufferAttribute(seat2, 4));
+          inst.count = list.length;
+          inst.castShadow = false;
+          inst.receiveShadow = true;
+          inst.name = 'boulders';
+          group.add(inst);
+        }
+      };
+      layStones();
 
       // Loose stones give way to whatever is built on top of them.
+      const cleared = [];
       function clearStones(x, z, hx, hz) {
         const none = new THREE.Matrix4().makeScale(0, 0, 0);
         for (const s of stones) {
           if (s.gone || Math.abs(s.x - x) > hx + 0.5 || Math.abs(s.z - z) > hz + 0.5) continue;
           s.gone = true;
+          s.was = s.inst.instanceMatrix.array.slice(s.i * 16, s.i * 16 + 16);
+          cleared.push(s);
           s.inst.setMatrixAt(s.i, none);
           s.inst.instanceMatrix.needsUpdate = true;
         }
@@ -1058,7 +1118,55 @@
         rockMat.roughness = 1 - 0.45 * w;
       }
 
-      return { group, mesh, heightAt, surfaceAt, spiceAt, refreshSpice, clearStones, soak };
+      const built = map.tiles.slice();
+
+      /** Undo what a visit left behind and take in what changed since. False if the shape changed. */
+      function renew(m) {
+        if (m !== map || m.width !== w || m.height !== h) return false;
+        let moved = false;
+        for (let i = 0; i < built.length; i++) {
+          const a = built[i], b = m.tiles[i];
+          if (a === b) continue;
+          if (shapeOf(a) !== shapeOf(b)) return false;
+          const tx = i % w, ty = (i / w) | 0;
+          if (sandStone(a, tx, ty, w, h) !== sandStone(b, tx, ty, w, h)) moved = true;
+        }
+        if (moved) {
+          // One stone more renumbers those after it. Boulders are costly, so leave that to a new build.
+          findSpots();
+          place();
+          const now = placed.filter((b) => !b.small);
+          if (now.some((b, k) => b.i !== big[k].i || b.variant !== big[k].variant)) return false;
+          const extra = group.children.slice(big.length ? 3 : 2);
+          for (const o of extra) {
+            group.remove(o);
+            if (o.isInstancedMesh) (o.geometry.dispose(), o.dispose());
+          }
+          stones.length = cleared.length = 0;
+          layStones();
+          for (const o of extra) if (!o.isInstancedMesh) group.add(o);
+        }
+        built.set(m.tiles);
+        // Stones come back; the buildings still standing clear theirs again.
+        for (const s of cleared) {
+          s.inst.instanceMatrix.array.set(s.was, s.i * 16);
+          s.inst.instanceMatrix.needsUpdate = true;
+          s.inst.boundingSphere = s.inst.boundingBox = null;
+          s.gone = false;
+          s.was = null;
+        }
+        cleared.length = 0;
+        paint();
+        spiceSig = -1;
+        soak(0);
+        if (D.FPFooting && D.FPFooting.renew) D.FPFooting.renew(out);
+        if (D.FPScatter && D.FPScatter.renew) D.FPScatter.renew();
+        return true;
+      }
+
+      const out = { group, mesh, heightAt, surfaceAt, spiceAt, refreshSpice, clearStones, soak };
+      renewers.set(out, { map, renew });
+      return out;
     },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

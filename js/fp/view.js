@@ -751,9 +751,10 @@
   }
 
   function ensureTerrainSwap() {
+    const kept = D.FPTerrain.park(terrain, game.map);
     if (!terrain) return;
     scene.remove(terrain.group);
-    terrain.group.traverse((o) => {
+    if (!kept) terrain.group.traverse((o) => {
       if (o.geometry) o.geometry.dispose();
       if (o.material) o.material.dispose();
     });
@@ -764,7 +765,7 @@
     if (terrainMap === game.map) return;
     clearEntities();
     ensureTerrainSwap();
-    terrain = D.FPTerrain.build(THREE, game.map);
+    terrain = D.FPTerrain.reuse(THREE, game.map);
     terrainMap = game.map;
     scene.add(terrain.group);
     fx.setView(camera, terrain.heightAt, looseAt);

@@ -268,6 +268,16 @@
 
   D.FPFooting = {
     ROWS, FAR, reader, slabOf, bank, shape, growth,
+    /** Lay every bank out afresh at the next sync, as on newly built ground. */
+    renew(terrain) {
+      const F = live.get(terrain);
+      if (!F) return;
+      F.cache = new Map();
+      F.banks = [];
+      F.key = null;
+      F.wait = 0;
+      F.mesh.visible = false;
+    },
     /** Keep the banks in step with the buildings standing on this ground. */
     sync(THREE, game, terrain, views) {
       let F = live.get(terrain);
