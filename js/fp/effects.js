@@ -2519,6 +2519,57 @@ const DUST = [0.75, 0.52, 0.32];
           }
         },
 
+        /**
+         * A building coming down, seen from the command camera. The blast breaks out
+         * on the side that fails first and leaves the rest of the fall in view; dust
+         * then rolls out from under it. `crowd` counts others already falling.
+         */
+        caveIn(x, y, z, hx, hz, top, dur, bx, bz, crowd) {
+          const g = groundAt(x, z, y), k = Math.min(1.35, Math.max(0.6, (hx + hz) / 20));
+          const share = crowd < 2 ? 1 : crowd < 4 ? 0.6 : 0.35;
+          const ox = x + bx * 0.8, oz = z + bz * 0.8;
+          fireball(ox, groundAt(ox, oz, g), oz, (1.05 + 0.6 * k) * (crowd < 3 ? 1 : 0.8));
+          scorch(x, z, Math.max(hx, hz) * 1.5, 60);
+          if (crowd < 3 && hx + hz > 12) {
+            later.push({ t: dur * 0.45, f: () => {
+              const px = x - bx * 0.6 + rnd(2), pz = z - bz * 0.6 + rnd(2);
+              fireball(px, groundAt(px, pz, g), pz, 0.95);
+            } });
+          }
+          const edge = (a, f) => { const c = Math.cos(a), s = Math.sin(a), m = Math.max(Math.abs(c), Math.abs(s)); return [(c / m) * hx * f, (s / m) * hz * f, c, s]; };
+          const mixc = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+          const grit = mixc(C.dust2, [0.4, 0.35, 0.3], 0.6), pale = mixc(C.bright, [0.7, 0.63, 0.55], 0.5);
+          // Fire forced out through the walls.
+          for (let i = 0, n = count(7 * k * share); i < n; i++) {
+            const [ex, ez, c, s] = edge(Math.random() * TAU, 0.8), v = rr(4, 8);
+            cloud(x + ex, y + rr(0.3, 0.7) * Math.min(top, 10), z + ez, {
+              vx: c * v, vy: rr(2, 5), vz: s * v, drag: 3, rise: 2, life: rr(2, 3.2), s0: 1.6 * k, s1: rr(3.5, 5) * k, grow: 7, a: 0.9,
+              c0: CHAR, c1: FRAY, o: [c, 0.4, s], heat: 1.3, burn: rr(0.5, 1), fin: 0.03, spin: 1.2, drift: 1.2, wait: Math.random() * 0.8, g,
+            });
+          }
+          // Crushed masonry driven out along the ground in uneven surges.
+          const surge = Math.random() * TAU;
+          for (let i = 0, n = count(26 * k * share); i < n; i++) {
+            const a = (i / n) * TAU + rnd(0.35), push = 0.7 + 0.4 * Math.sin(a * 2 + surge) + 0.3 * Math.sin(a * 5 - surge);
+            const [ex, ez, c, s] = edge(a, rr(0.45, 1.0)), v = rr(5, 12) * k * Math.max(0.35, push);
+            cloud(x + ex, g + rr(1, 2.5), z + ez, {
+              vx: c * v, vy: rr(0.5, 2.5), vz: s * v, drag: 1.4, rise: rr(0.3, 1), life: rr(3.5, 6.5), s0: 2.8 * k, s1: rr(6, 11) * k, grow: 2.2, a: rr(0.55, 0.85),
+              c0: i % 2 ? grit : pale, c1: C.dust2, wait: dur * rr(0.15, 1.0), fin: 0.3, spin: 0.4, drift: 1.4, blow: 0.6, wisp: true, wide: rr(0.9, 1.6), gain: 0.8, g: g - 0.8,
+            });
+          }
+          // A lower veil hanging over the heap as it settles.
+          for (let i = 0, n = count(6 * k * share); i < n; i++) {
+            cloud(x + rnd(hx * 0.6), g + rr(1.5, 3.5), z + rnd(hz * 0.6), {
+              vx: rnd(2), vy: rr(1, 2.5), vz: rnd(2), drag: 1, rise: 0.6, life: rr(3, 5), s0: 3 * k, s1: rr(6, 9) * k, grow: 1.5, a: 0.4,
+              c0: grit, c1: C.dust2, wait: dur * rr(0.6, 1.1), fin: 0.6, spin: 0.3, drift: 1.2, wisp: true, wide: 1.3, g: g - 0.8,
+            });
+          }
+          for (let i = 0; i < 26 * k * share; i++) {
+            const [ex, ez, c, s] = edge(Math.random() * TAU, 0.7), v = rr(5, 14), l = rr(0.7, 1.4);
+            bit({ x: x + ex, y: y + rr(0.3, 0.9) * Math.min(top, 10), z: z + ez, vx: c * v + rnd(3), vy: rr(4, 11), vz: s * v + rnd(3), s: rr(0.1, 0.24), flat: 0.6, life: rr(4, 7), ground: g }, 0.3 * l, 0.26 * l, 0.21 * l);
+          }
+        },
+
         /** Rounds cooking off inside a burning wreck. */
         cookOff(x, y, z) {
           api.sparks(x, y, z, 14, 8);

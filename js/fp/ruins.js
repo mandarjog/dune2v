@@ -750,5 +750,10 @@
       try { return fall(...a); } catch (e) { console.warn('ruin skipped', e); return false; }
     },
     stats: () => ({ count: ruins.length, spawnMs: spawned ? spawnMs / spawned : 0, list: ruins }),
+    /** The makings of a ruin, lent to the command view's own (cmdruins.js). */
+    kit(three) {
+      THREE = three;
+      return { N, rng, planOf, Kit, frame, shard, chip, beam, panel, damage };
+    },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

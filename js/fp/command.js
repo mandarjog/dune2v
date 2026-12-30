@@ -204,6 +204,10 @@
     document.getElementById('game-wrap').prepend(c);
     document.getElementById('game-wrap').classList.add('cmd-live');
     c.addEventListener('webglcontextlost', lost, { once: true });
+    if (D.CmdRuins) {
+      ruinCtx = { game, parent: layer, ground: ground.heightAt, fx: S.fx, inView: api.inView, seen: (x, z, e) => e.owner === D.Game.me(game) || api.sees(x, z, x / T, z / T) };
+      D.CmdRuins.resume(ruinCtx);
+    }
     on = true;
     vw = vh = 0;
     frames = 0; slow = 0; fogKey = null; mmIn = 0; spiceIn = 0;
@@ -243,6 +247,7 @@
   }
 
   const sunC = [0, 0, 0];
+  let ruinCtx = null;
   const api = {
     inView(x, z, m) {
       return x > rig.x0 - m && x < rig.x1 + m && z > rig.z0 - m && z < rig.z1 + m;
@@ -253,6 +258,9 @@
       const o = D.Game.me(game), tx = Math.floor(mx), ty = Math.floor(my);
       return D.Map.isVisible(game, o, tx, ty);
     },
+    /** A building left the game. */
+    fall: (v) => !!ruinCtx && D.CmdRuins.fall(THREE, ruinCtx, v),
+    blast: (e) => !!ruinCtx && D.CmdRuins.blast(e),
     /** A unit left the game. */
     gone(v) {
       D.CmdWorms.swallow(game, v);
@@ -262,6 +270,7 @@
     },
     building(b, v, d) {
       D.Command.smoke(game, S.fx, b, v, d);
+      if (ruinCtx) D.CmdRuins.ready(THREE, b, v);
     },
     /** The mood's light, raised and steadied so the map stays readable from above. */
     light(s, d) {
@@ -330,6 +339,7 @@
     own(() => {
       D.CmdWorms.sync({ game, ground, fx: S.fx, inView: api.inView, seen: wormSeen }, d); // real time, like the dust it raises
       D.FP.command.sync(d, game.phase === 'playing' ? alpha : 1);
+      if (ruinCtx) D.CmdRuins.update(d);
       D.CmdUnits.end(d);
     });
     syncGhost();
@@ -723,6 +733,7 @@
         if (air) take(air.worms);
         else {
           if (ghost) ghost.o.visible = false;
+          if (D.CmdRuins) D.CmdRuins.tend(game);
           take(layer);
           quiet.dustColor = H.fx.dustColor;
           D.CmdWorms.init(THREE, layer);
@@ -1035,6 +1046,7 @@
       S.scene.remove(ground.group, layer);
       D.CmdUnits.group().visible = false;
       D.CmdWorms.clear(ground);
+      if (ruinCtx) (D.CmdRuins.park(), (ruinCtx = null));
       D.FP.command.drop();
       S.fx.setOverhead(false);
       S.pass.camera = S.camera;

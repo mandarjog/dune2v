@@ -2102,6 +2102,7 @@
           buildings.delete(id);
           continue;
         }
+        if (cmd && cmd.fall && cmd.fall(v)) { buildings.delete(id); continue; }
         if (v.rubble) v.rubble.dispose();
         if (v.site) D.FPSite.drop(v);
         scene.remove(v.obj);
@@ -2279,7 +2280,7 @@
           D.FPScars.world(wall, mark, 0.6, p);
           fx.wallHit(p, { x: mark.n[0], y: mark.n[1], z: mark.n[2] }, !!f.heavy, mark.kind === 0);
         } else if (f.impact) fx.impact(p, 'shell', !!f.heavy, struck(f.x, f.y));
-        else fx.explode(p, f.kill === 'building' ? 2.6 : f.kill === 'vehicle' ? 1.4 : s);
+        else if (!(f.kill === 'building' && cmd && cmd.blast && cmd.blast(f))) fx.explode(p, f.kill === 'building' ? 2.6 : f.kill === 'vehicle' ? 1.4 : s);
         snd.explode(p, s);
         if (dist < 40) st.shake = Math.max(st.shake, (1 - dist / 40) * 0.6 * s);
       } else if (f.type === 'worm_gulp' && !cmd) {
