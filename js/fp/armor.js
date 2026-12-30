@@ -289,7 +289,9 @@
               if (vE.w > 39.0) {
                 // The commander's own gun. vE: polish, crevice, how far it is turned work, 40 + heat.
                 // uv runs along the barrel in u and around it in v.
-                float heat = clamp(vE.w - 40.0, 0.0, 1.0), turnedK = vE.z;
+                // Multisampling reads these past the edge of thin triangles; held in range, no pixel flares.
+                vec3 gE = clamp(vE.xyz, 0.0, 1.0);
+                float heat = clamp(vE.w - 40.0, 0.0, 1.0), turnedK = gE.z;
                 vec3 g1 = texture2D(tSkin, mu * vec2(2.6, 1.3) + 0.27).rgb - 0.5;
                 // Tool marks around the barrel and scuffs drawn along it.
                 float ring = texture2D(tDet, vec2(mu.x * 7.0, mu.y * 0.6) + 0.4).r - 0.5;
@@ -298,11 +300,11 @@
                 float grain = (g1.b * 0.5 + md.b * 0.2 + fine * 0.3 + ring * 0.75 * turnedK) * near;
                 vec3 base = diffuseColor.rgb * vec3(2.2, 2.25, 2.4);
                 vec3 c0 = base * max(0.5, 1.25 + v * 0.8 + sk.b * 0.25 + grain * 0.6);
-                float rust2 = smoothstep(0.7, 1.15, wr.r * 0.45 + flake * 0.4 + 0.1 - v * 0.6 + vE.y * 0.35 + (age - 0.5) * 0.08) * 0.5;
+                float rust2 = smoothstep(0.7, 1.15, wr.r * 0.45 + flake * 0.4 + 0.1 - v * 0.6 + gE.y * 0.35 + (age - 0.5) * 0.08) * 0.5;
                 c0 = mix(c0, rustC, rust2);
                 // Edges handled and rubbed bright, in broken stretches.
-                float pol = vE.x * (0.55 + flake * 0.9) + scuff * 0.5 * turnedK * (0.4 + vE.x);
-                pol = smoothstep(0.3 - aa, 0.75 + aa, pol) * (1.0 - vE.y);
+                float pol = gE.x * (0.55 + flake * 0.9) + scuff * 0.5 * turnedK * (0.4 + gE.x);
+                pol = smoothstep(0.3 - aa, 0.75 + aa, pol) * (1.0 - gE.y);
                 c0 = mix(c0, max(vec3(0.24, 0.24, 0.25), base * 1.2) * (1.0 + grain * 0.5), pol * 0.7);
                 // Heat colours the chase toward the muzzle: straw, then violet, then soot.
                 float hz = heat + (wr.r - 0.5) * 0.25 + v * 0.3;
@@ -311,13 +313,13 @@
                 c0 *= tintH;
                 float soot = smoothstep(0.72, 1.05, hz) * 0.45;
                 c0 = mix(c0, vec3(0.035, 0.033, 0.032), soot);
-                col = c0 * mix(1.0, 0.55, vE.y);
+                col = c0 * mix(1.0, 0.55, gE.y);
                 kM = mix(mix(0.85, 0.3, rust2), 0.95, pol) * (1.0 - soot * 0.6);
                 kR = mix(0.4 + sk.b * 0.15 + det.r * 0.2 + grain * 0.25, 0.8, rust2);
-                kR = mix(mix(kR, 0.33 + grain * 0.15, pol), 0.85, soot) + vE.y * 0.2;
+                kR = mix(mix(kR, 0.33 + grain * 0.15, pol), 0.85, soot) + gE.y * 0.2;
                 kB = (sk.rg * 0.12 + g1.rg * 0.22 * near + md.rg * 0.2 * near * rust2 + vec2(ring * 0.15, 0.0) * turnedK * near) * (1.0 - kFar);
-                kO = 1.0 - vE.y * 0.5;
-                kS = 1.0 - vE.y * 0.6;
+                kO = 1.0 - gE.y * 0.5;
+                kS = 1.0 - gE.y * 0.6;
                 dusty = 0.3 * (1.0 - pol * 0.7);
               }
             } else if (vS.y < 0.1) {
@@ -1610,6 +1612,12 @@
     },
     material,
     vary,
+    /** Send one uniform of a draw now, where three.js would keep that of the draw before. */
+    send(renderer, m, name, value) {
+      if (!renderer || !renderer.state || (D.FPPrelink && D.FPPrelink.walking)) return;
+      const B = bound(renderer), p = renderer.properties.get(m).currentProgram;
+      if (p && p.program && B.program === p.program) p.getUniforms().setValue(B.gl, name, value);
+    },
     paint,
     wrap,
     walk,

@@ -480,6 +480,7 @@
             if (D.FPScorch && D.FPWreckFire) first.add(stand(hull, kept.hulk || (kept.hulk = D.FPArmor.material({ char: true }))));
           }
         }
+        if (v && S.ground && D.FPDetail) for (const s of D.FPDetail.warm(THREE, v, kept.run)) first.add(s);
         yield first;
         if (S.weather) yield S.weather;
         if (S.extra) yield S.extra;

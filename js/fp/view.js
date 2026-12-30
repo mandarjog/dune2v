@@ -584,6 +584,7 @@
       for (const v of worms.values()) v.falls.visible = true;
       D.FPSoldiers.shade(true);
     };
+    if (D.FPDetail) D.FPDetail.occlusion(ao);
     composer.addPass(ao);
     const bloom = new A.UnrealBloomPass(new THREE.Vector2(256, 256), 0.4, 0.45, 2.2), output = new A.OutputPass();
     foldBloomIntoOutput(bloom, output);
@@ -3007,7 +3008,9 @@
     else {
       if (D.FPScatter) D.FPScatter.show(THREE, scene, camera, sun, terrain, game);
       if (D.FPDrench) D.FPDrench.pass(weather.rain);
+      if (D.FPDetail) D.FPDetail.begin(THREE, renderer, camera, units, st.zoom, dt);
       nearShadows.render(composer, dt, terrain);
+      if (D.FPDetail) D.FPDetail.end();
       if (D.FPDrench) D.FPDrench.pass(null);
       if (D.FPScatter) D.FPScatter.hide();
     }

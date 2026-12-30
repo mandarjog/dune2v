@@ -431,6 +431,21 @@ vec3 sunBounce = vec3( 0.0 );
       }
       let hooked = false;
 
+      // The wide map is placed on a grid of the ground, which falls between its texels and
+      // makes far shadow edges crawl while driving. Hold it on its own texel grid instead.
+      const wideAt = new THREE.Vector3(), wideWas = new THREE.Vector3(), wideFrom = new THREE.Vector3();
+      function holdWide() {
+        wideWas.copy(sun.target.position); wideFrom.copy(sun.position);
+        const sc = sun.shadow.camera, texel = (sc.right - sc.left) / sun.shadow.mapSize.x;
+        right.crossVectors(up, dir);
+        if (!(texel > 0) || right.lengthSq() < 1e-8) return;
+        right.normalize(); top.crossVectors(dir, right);
+        const a = wideWas.dot(right), b = wideWas.dot(top);
+        wideAt.set(0, 0, 0).addScaledVector(right, Math.round(a / texel) * texel - a).addScaledVector(top, Math.round(b / texel) * texel - b);
+        sun.target.position.add(wideAt); sun.position.add(wideAt);
+        sun.target.updateMatrixWorld(); sun.updateMatrixWorld();
+      }
+
       return {
         light,
         /** Draw one ground-view frame with the near map. */
@@ -447,7 +462,10 @@ vec3 sunBounce = vec3( 0.0 );
           gatherHulls(Math.max(0, Math.min(1, (dir.y - sin(low)) / (sin(high) - sin(low)))));
           light.visible = true;
           sh.needsUpdate = true;
+          holdWide();
           try { composer.render(dt); } finally {
+            sun.target.position.copy(wideWas); sun.position.copy(wideFrom);
+            sun.target.updateMatrixWorld(); sun.updateMatrixWorld();
             light.visible = false;
             for (let i = 0; i < hidden.length; i++) hidden[i].visible = true;
             hidden.length = 0;
