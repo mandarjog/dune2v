@@ -311,6 +311,7 @@
     ]);
 
     const ground = make('fly-ground', LIFT_V, '', HEAD + OUTER + gh + 'uniform sampler2D tRel0; varying float vWay;' + (D.AirLand ? D.AirLand.RIM_GLSL : ''), gb, S.groundLift + GROUND_V);
+    if (D.AirSpice) D.AirSpice.dress(ground);
 
     // ---- broken stone ----
     const sb = sub(S.stoneBody, [
