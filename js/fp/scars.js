@@ -320,7 +320,30 @@
    * another would all wear those of the first, and that one changes as the camera moves.
    */
   function bind(renderer, scene, camera, geometry, material) {
-    const W = this.worn || NONE;
+    send(this.worn || NONE, renderer, material);
+  }
+
+  /**
+   * Every draw with a building material, bound or not. Concrete, buildings going up,
+   * their scaffolding and moving machinery share these materials; left alone they
+   * would wear the damage of whichever building happened to be drawn before them.
+   */
+  function bindAny(renderer, scene, camera, geometry, o) {
+    if (o.onBeforeRender === bind) return;
+    let W = o.worn;
+    for (let q = o.parent; !W && q && !q.isScene; q = q.parent) W = q.gear;
+    send(W || NONE, renderer, this);
+  }
+
+  /** Have every mesh drawn with material `m` wear its own damage. */
+  function guard(m) { m.onBeforeRender = bindAny; return m; }
+
+  /** What the moving machinery of a building wears: its soot, without scars or numbers laid out in the body's frame. */
+  function gearOf(R) {
+    return R.gear || (R.gear = { s: new THREE.Vector4(), num: NONE.num, mark: NONE.mark, scar: NONE.scar });
+  }
+
+  function send(W, renderer, material) {
     U.wState.value = W.s; U.wNum.value = W.num; U.wMark.value = W.mark; U.wScar.value = W.scar;
     if (!renderer || !renderer.state || (D.FPPrelink && D.FPPrelink.walking)) return;
     // With its program already bound, three.js may skip the upload: send these now.
@@ -356,7 +379,7 @@
       }
     };
     m.customProgramCacheKey = () => key + (glass ? '-worn-glass' : '-worn');
-    return m;
+    return guard(m);
   }
 
   // ---------- the shape of a model ----------
@@ -487,18 +510,31 @@
     R.rev++;
   }
 
-  function add(R, h, type, r) {
+  function widen(R, s) {
+    s.r = Math.min(s.max, s.r * 1.12);
+    if (s.r > s.max * 0.97) s.type = 2;
+    pack(R);
+  }
+
+  function add(R, h, type, r, most) {
     // Rounds landing on an old wound widen it.
     for (const s of R.scars) {
       if ((s.type === 0) !== (type === 0)) continue;
       if (Math.hypot(s.p[0] - h.p[0], s.p[1] - h.p[1], s.p[2] - h.p[2]) < s.r * 0.8) {
-        if (type > 0) {
-          s.r = Math.min(s.max, s.r * 1.12);
-          if (s.r > s.max * 0.97) s.type = 2;
-          pack(R);
-        }
+        if (type > 0) widen(R, s);
         return s;
       }
+    }
+    if (type > 0 && most != null) {
+      // As many scars as the damage taken allows: one close by takes the blow.
+      let n = 0, near = null, best = Infinity;
+      for (const s of R.scars) {
+        if (s.type === 0) continue;
+        n++;
+        const d = Math.hypot(s.p[0] - h.p[0], s.p[1] - h.p[1], s.p[2] - h.p[2]);
+        if (d < best) (best = d), (near = s);
+      }
+      if (near && n >= most) { if (best < near.r * 2) widen(R, near); return near; }
     }
     if (R.scars.length >= SCARS) {
       let i = R.scars.findIndex((s) => s.type === 0);
@@ -517,14 +553,20 @@
 
   const shellR = (R, k) => (1.0 + R.rnd() * 0.45) * R.size * (k || 1);
 
+  const hurtOf = (b) => Math.max(0, Math.min(1, 1 - b.hp / b.hpMax));
+  const wantOf = (hurt) => (hurt <= 0.001 ? 0 : Math.min(13, Math.ceil(hurt * 15)));
+  const SPARE = 3; // scars that seen hits may leave beyond what the damage taken calls for
+
   /** Keep the count of scars in step with the damage taken, seen or not. */
   function settle(R, b) {
-    const hurt = Math.max(0, Math.min(1, 1 - b.hp / b.hpMax));
+    const hurt = hurtOf(b), mended = R.at != null && b.hp > R.at;
+    R.at = b.hp;
     R.W.s.x = hurt;
-    const want = hurt <= 0.001 ? 0 : Math.min(13, Math.ceil(hurt * 15));
+    gearOf(R).s.x = hurt;
+    const want = wantOf(hurt);
     let have = R.scars.filter((s) => s.type > 0).length;
-    if (have > want + 3 || (want === 0 && R.scars.length)) {
-      // Repaired.
+    // Only repair takes scars away; more fire never does.
+    if (mended && (have > want + SPARE || (want === 0 && R.scars.length))) {
       R.scars = want === 0 ? [] : R.scars.filter((s) => s.type > 0).slice(0, want);
       pack(R);
       have = R.scars.length;
@@ -605,7 +647,7 @@
   // ---------- API ----------
 
   const api = {
-    PARS, PAINT, DAMAGE, init, uniforms, worn,
+    PARS, PAINT, DAMAGE, init, uniforms, worn, guard,
 
     /** Tie a building's view to its record and bring the damage up to date. */
     sync(game, b, v, dt) {
@@ -616,7 +658,9 @@
         if (v.marks) api.number(v, v.marks, b.id);
         const body = v.obj.getObjectByName('body');
         for (const o of body.children) if (o.material.userData.worn) (o.worn = R.W), (o.onBeforeRender = bind);
+        for (const c of v.obj.children) if (c.name === 'mover' || c.name === 'turret') c.gear = gearOf(R);
       }
+      R.b = b;
       R.W.s.w = (R.W.s.w + dt) % 600;
       // A fresh hit gets a moment to leave its own mark before one is made up.
       if (R.last !== b.hp) {
@@ -678,7 +722,7 @@
       const R = v.worn;
       if (!R || !h) return;
       if (kind === 'bullet') { if (Math.random() < 0.5) add(R, h, 0, 0.9 + Math.random() * 0.4); }
-      else add(R, h, 1, shellR(R, kind === 'rocket' ? 0.75 : heavy ? 1.3 : 1));
+      else add(R, h, 1, shellR(R, kind === 'rocket' ? 0.75 : heavy ? 1.3 : 1), R.b ? wantOf(hurtOf(R.b)) + SPARE : null);
     },
 
     /** The world position just off a struck point. */

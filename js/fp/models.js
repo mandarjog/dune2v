@@ -898,6 +898,7 @@
     const W = D.FPScars;
     m.userData.kind = kind;
     m.userData.worn = !!W;
+    if (W) W.guard(m);
     m.onBeforeCompile = (sh) => {
       if (W) W.uniforms(sh);
       sh.uniforms.tPlan = { value: planAtlas() };
