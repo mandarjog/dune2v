@@ -197,6 +197,7 @@
       }`;
 
   const FUEL = D.FPWreckFire && D.FPBlastFire && D.FPFuelFire ? D.FPFuelFire : null;
+  const AIR = D.FPBlastFire && D.FPAirFire ? D.FPAirFire : null;
 
   const CLOUD_VERT = `
     attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iA; attribute vec4 iB; attribute vec4 iC; attribute vec4 iD;
@@ -204,7 +205,7 @@
     varying vec4 vCol; varying vec2 vUv; varying vec3 vSun; varying float vUp; varying float vH;
     varying vec4 vK; varying float vAhead; varying vec2 vQ; varying vec4 vC; varying vec4 vT;
     varying vec4 vD; varying vec2 vR;${D.FPBlastFire ? D.FPBlastFire.DECL_V : ''}
-    void main() {${FUEL ? FUEL.VERT : ''}${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
+    void main() {${AIR ? AIR.VERT : ''}${FUEL ? FUEL.VERT : ''}${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
       vCol = iCol;
       float size = iA.x, c = cos(iA.y), s = sin(iA.y);
       vec4 mv = viewMatrix * vec4(iPos.x, iPos.y + lift, iPos.z, 1.0);
@@ -302,7 +303,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       if (vK.y > 0.0) col += vec3(0.9, 0.16, 0.02) * smoothstep(0.15, 0.6, vK.y * (0.4 + den)) * 0.7;
       return vec4(col, min(a, 1.0));
     }
-    void main() {${FUEL ? FUEL.FRAG : ''}${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
+    void main() {${AIR ? AIR.FRAG : ''}${FUEL ? FUEL.FRAG : ''}${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
       if (vC.w < 0.0) {
         float r2 = dot(vQ, vQ);
         if (r2 >= 1.0) discard;
@@ -508,6 +509,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       this.tall = p.tall || 1;
       this.lobe = 0; this.glow = 0; this.hub = null; this.side = 0; // see D.FPBlastFire
       this.lit = null; this.only = 0; // the wreck fire lighting it from below; hidden in the tank view
+      this.air = null; // see D.FPAirFire
       this.earth = p.earth || null; // [seconds held dense, seconds to fray, firelight]
     }
   }
@@ -563,6 +565,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       blast: { value: null },
       blastOn: { value: 1 },
       fuelOn: { value: 1 },
+      airOn: { value: 1 },
     };
     meshOf(THREE, group, geo, new THREE.ShaderMaterial({ uniforms: U, vertexShader: CLOUD_VERT, fragmentShader: CLOUD_FRAG, transparent: true, depthWrite: false,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor }), 2);
@@ -624,9 +627,10 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
         const keys = depth.keys;
         let shown = 0;
         const front = this.near && !K.on && !K.air && !!U.blast.value && U.blastOn.value > 0;
+        const aloft = !!AIR && !!K.air && !K.on && !!U.blast.value && !!U.wisps.value && U.airOn.value > 0;
         for (let i = 0; i < n; i++) if (list[i].age >= 0) {
           const p = list[i];
-          order[shown] = p; keys[shown] = p.key;
+          order[shown] = p; keys[shown] = aloft ? AIR.key(p) : p.key;
           // The hottest lobes show through the ones around them.
           if (front && p.lobe > 0 && p.hub[4] && p.age < p.burn * p.hub[3]) {
             const d = Math.max(0, Math.sqrt(p.key) - p.hub[4] * (1 - p.age / (p.burn * p.hub[3])));
@@ -658,6 +662,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
             continue;
           }
           const p = order[r];
+          if (aloft && AIR.takes(p)) { if (AIR.put(p, m, arr)) m++; continue; }
           if (p.only && rich) continue;
           const t = p.age / p.life;
           // How far a burning lobe has played out; it hands over to wisps near the end.
@@ -2419,6 +2424,7 @@ const DUST = [0.75, 0.52, 0.32];
         /** Effects seen from the ornithopter grow gently with distance. */
         setAir(on) {
           K.air = on ? cam : null;
+          if (on && AIR) D.FPBlastFire.load(THREE);
           K.light = on ? 1.5 : 1;
           marks.U.overhead.value = on ? 2 : 0;
           smoke.U.pull.value = on ? 0.15 : 0;
@@ -2916,7 +2922,11 @@ const DUST = [0.75, 0.52, 0.32];
         cookOff(x, y, z) {
           api.sparks(x, y, z, 14, 8);
           const rich = fires && fires.flare(x, z);
-          for (let i = 0; i < 4; i++) cloud(x, y, z, { vx: rnd(2), vy: rr(3, 6), vz: rnd(2), drag: 2, rise: 2, life: 3, s0: 1.2, s1: 5, a: 0.8, c0: SOOT, c1: SOOT2, heat: 1.8, burn: 0.7, fin: 0.03 }).only = rich ? 1 : 0;
+          for (let i = 0; i < 4; i++) {
+            const p = cloud(x, y, z, { vx: rnd(2), vy: rr(3, 6), vz: rnd(2), drag: 2, rise: 2, life: 3, s0: 1.2, s1: 5, a: 0.8, c0: SOOT, c1: SOOT2, heat: 1.8, burn: 0.7, fin: 0.03 });
+            p.only = rich ? 1 : 0;
+            if (AIR && K.air && !K.on) AIR.mark(p, 2, x, z);
+          }
           flash(x, y + 1, z, 120, 0.4);
         },
 
@@ -2969,6 +2979,7 @@ const DUST = [0.75, 0.52, 0.32];
               c0: big ? SOOT : [0.09, 0.085, 0.08], c1: big ? SOOT2 : GREY, heat: big ? (fire ? 0.5 : 0.75) : 0, burn: fire ? 0.8 : 0.9, spin: 0.3, fin: big ? 0.45 : 0.35, g,
             });
             if (fire && big) col.lit = fire;
+            if (AIR && K.air && !K.on && (big || fire)) AIR.mark(col, 1, x, z);
           }
           if (fire) {
             // Soot curling straight out of the openings ties the column to the hull.
