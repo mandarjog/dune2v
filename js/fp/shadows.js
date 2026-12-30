@@ -341,6 +341,7 @@ vec3 sunBounce = vec3( 0.0 );
 
     create(THREE, scene, camera, sun) {
       install(THREE);
+      const smoke = D.FPSmokeShade && D.FPSmokeShade.install(THREE) ? D.FPSmokeShade : null; // js/fp/smokeshade.js
       const light = new THREE.DirectionalLight(0x000000, 0);
       light.name = 'nearShadow';
       light.castShadow = true;
@@ -477,6 +478,7 @@ vec3 sunBounce = vec3( 0.0 );
           }
           dir.subVectors(sun.position, sun.target.position).normalize();
           gatherHulls(Math.max(0, Math.min(1, (dir.y - sin(low)) / (sin(high) - sin(low)))));
+          if (smoke) { const k = Math.max(0, Math.min(1, (dir.y - sin(low)) / (sin(high) - sin(low)))); smoke.begin(dt, dir, camera, k, sun.intensity / (low.sunIntensity + (high.sunIntensity - low.sunIntensity) * k)); }
           light.visible = true;
           sh.needsUpdate = true;
           holdWide();

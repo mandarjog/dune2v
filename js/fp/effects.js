@@ -3356,6 +3356,7 @@ const DUST = [0.75, 0.52, 0.32];
             });
             if (fire && big) col.lit = fire;
             if (joined) col.only = 2;
+            else if (!wreck && !lane && closeUp() && D.FPSmokeShade) D.FPSmokeShade.puff(col, x, y, z);
             if (AIR && K.air && !K.on && (big || fire)) AIR.mark(col, 1, x, z);
           }
           if (fire) {
@@ -3600,6 +3601,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (plume) plume.clear();
           if (stacks) stacks.clear();
           if (columns) columns.clear();
+          if (D.FPSmokeShade) D.FPSmokeShade.clear();
           if (trail) trail.clear();
           if (spiceDust) spiceDust.clear();
           if (airPlume) airPlume.clear();
@@ -3623,6 +3625,7 @@ const DUST = [0.75, 0.52, 0.32];
       const shells = new Map();
       const plain = { muzzle: api.muzzle, impact: api.impact };
       plain.wallHit = api.wallHit; plain.burn = api.burn; plain.fume = api.fume; plain.wake = api.wake; plain.tread = api.tread; plain.sandKick = api.sandKick; plain.dirt = api.dirt;
+      if (D.FPSmokeShade) D.FPSmokeShade.lend({ columns, on: closeUp });
       if (D.FPAftermath) api.kept = D.FPAftermath.lend(api, { THREE, craters, BEDS, smoke, fires, fuel, columns, columnOn, wind: windV, marks, ruts, layRuts, view: () => ({ cam, ground, under: !K.on && !K.air ? under : null }) });
       return api;
     },

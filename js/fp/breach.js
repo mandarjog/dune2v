@@ -502,6 +502,7 @@
         q = cloud(x, y, z, { vx: V.nx * out * 0.8 + rnd(0.5), vy: rr(2.4, 3.4), vz: V.nz * out * 0.8 + rnd(0.5), drag: 0.5, rise: 1.3,
           life: rr(2.0, 3.0) * (V.pane ? 0.75 : 1), s0: 1.0, s1: rr(3.2, 4.4) * (V.pane ? 0.7 : 1), a: 0.42 * k, c0: SOOT, c1: SOOT2, spin: 0.5, fin: 0.35, g });
       }
+      if (main && q && D.FPSmokeShade) D.FPSmokeShade.puff(q, V.x, V.y0, V.z);
       if (q && q.lane === 2) {
         if (V.lit.light > 0.05) q.lit = V.lit;
         if (!V.roof) keep(q, V.x, V.z, V.nx, V.nz, V.y + V.up, 0.4);
