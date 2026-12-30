@@ -44,10 +44,11 @@ Tank cockpits (cabin_uk, cabin_ger, cabin_usa) were generated with Grok Imagine 
 - cabin_ger: [Stridsvagn m21 Innenansicht Axvall 31.05.00](https://commons.wikimedia.org/wiki/File:Stridsvagn_m21_Innenansicht_Axvall_31.05.00.jpg) by Carsten Krüger Wassen, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/), used as reference for a new image
 - cabin_usa: [Stuart M3A1 pic-16](https://commons.wikimedia.org/wiki/File:Stuart_M3A1_pic-16.JPG) by Alf van Beem, CC0
 
-Smoke and fire flipbooks (smoke_wisps.jpg, fire_flames.jpg) are repacked from the [free VFX image sequences](https://unity.com/blog/engine-platform/free-vfx-image-sequences-flipbooks) by Thomas Iché / Unity Technologies, CC0:
+Smoke and fire flipbooks (smoke_wisps.jpg, fire_flames.jpg, blast_fire.jpg) are repacked from the [free VFX image sequences](https://unity.com/blog/engine-platform/free-vfx-image-sequences-flipbooks) by Thomas Iché / Unity Technologies, CC0:
 
 - smoke_wisps: WispySmoke03, WispySmoke03b
 - fire_flames: SmallFlame01, Flame03-hollow, FireBall04
+- blast_fire: Explosion00, Explosion01-light, Explosion01-light-nofire
 
 Desert scrub (scrub_diff.jpg, scrub_mask.jpg) is baked from [Poly Haven](https://polyhaven.com) models, CC0: searsia_burchellii, searsia_lucida, wild_rooibos_bush and grass_medium_02.
 

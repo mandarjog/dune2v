@@ -115,8 +115,8 @@
     uniform vec3 sunDir; uniform float fogDen; uniform float pull; uniform float lift;
     varying vec4 vCol; varying vec2 vUv; varying vec3 vSun; varying float vUp; varying float vH;
     varying vec4 vK; varying float vAhead; varying vec2 vQ; varying vec4 vC; varying vec4 vT;
-    varying vec4 vD; varying vec2 vR;
-    void main() {${D.FPWreckFire ? D.FPWreckFire.VERT : ''}
+    varying vec4 vD; varying vec2 vR;${D.FPBlastFire ? D.FPBlastFire.DECL_V : ''}
+    void main() {${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT : ''}
       vCol = iCol;
       float size = iA.x, c = cos(iA.y), s = sin(iA.y);
       vec4 mv = viewMatrix * vec4(iPos.x, iPos.y + lift, iPos.z, 1.0);
@@ -189,7 +189,7 @@
       vec2 cell = vec2(mod(f, 8.0), 7.0 - floor(f / 8.0));
       return textureGrad(wisps, (clamp(q + 0.5, 0.02, 0.98) + cell) / 8.0, dx, dy).rgb;
     }
-${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
+${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS : ''}
     /** Cooled blast smoke: torn, drifting wisps that fray further as they age. */
     vec4 wispSmoke() {
       vec2 q = vR * 0.92;
@@ -214,7 +214,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
       if (vK.y > 0.0) col += vec3(0.9, 0.16, 0.02) * smoothstep(0.15, 0.6, vK.y * (0.4 + den)) * 0.7;
       return vec4(col, min(a, 1.0));
     }
-    void main() {${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}
+    void main() {${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? D.FPBlastFire.FRAG : ''}
       if (vC.w < 0.0) {
         float r2 = dot(vQ, vQ);
         if (r2 >= 1.0) discard;
@@ -414,6 +414,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
       this.spray = p.spray || 0;
       this.back = p.solid ? 0.3 : 1;
       this.tall = p.tall || 1;
+      this.lobe = 0; this.glow = 0; this.hub = null; this.side = 0; // see D.FPBlastFire
     }
   }
 
@@ -453,7 +454,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
   }
 
   function cloudPool(THREE, group, max) {
-    const { geo, arr, send } = quadGeo(THREE, { iPos: 3, iCol: 4, iA: 4, iB: 4, iC: 4, iD: 4 }, max);
+    const { geo, arr, send } = quadGeo(THREE, { iPos: 3, iCol: 4, iA: 4, iB: 4, iC: 4, iD: 4, iE: 4 }, max);
     const U = {
       map: { value: cloudTexture(THREE) },
       wisps: { value: (D.FPAssets && D.FPAssets.tex.smoke_wisps) || null },
@@ -465,6 +466,8 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
       sunDir: { value: new THREE.Vector3(0.5, 0.6, 0.6).normalize() },
       sunCol: { value: new THREE.Vector3(0.6, 0.5, 0.4) },
       ambCol: { value: new THREE.Vector3(0.55, 0.58, 0.62) },
+      blast: { value: null },
+      blastOn: { value: 1 },
     };
     meshOf(THREE, group, geo, new THREE.ShaderMaterial({ uniforms: U, vertexShader: CLOUD_VERT, fragmentShader: CLOUD_FRAG, transparent: true, depthWrite: false,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor }), 2);
@@ -475,6 +478,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
       U,
       list,
       flames: [],
+      near: false, // the ground view is looking
       spawn(p) {
         if (list.length >= max) return p;
         p.age = -(p.wait || 0);
@@ -524,11 +528,23 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
         list.length = n;
         const keys = depth.keys;
         let shown = 0;
-        for (let i = 0; i < n; i++) if (list[i].age >= 0) (order[shown] = list[i]), (keys[shown++] = list[i].key);
+        const front = this.near && !K.on && !K.air && !!U.blast.value && U.blastOn.value > 0;
+        for (let i = 0; i < n; i++) if (list[i].age >= 0) {
+          const p = list[i];
+          order[shown] = p; keys[shown] = p.key;
+          // The hottest lobes show through the ones around them.
+          if (front && p.lobe > 0 && p.hub[4] && p.age < p.burn * p.hub[3]) {
+            const d = Math.max(0, Math.sqrt(p.key) - p.hub[4] * (1 - p.age / (p.burn * p.hub[3])));
+            keys[shown] = d * d;
+          }
+          shown++;
+        }
         const puffs = shown, flames = this.flames;
         for (let i = 0; i < flames.length && shown < max; i++) (order[shown] = flames[i]), (keys[shown++] = flames[i].key);
         const rank = depth.sort(shown);
-        const { iPos, iCol, iA, iB, iC, iD } = arr;
+        const { iPos, iCol, iA, iB, iC, iD, iE } = arr;
+        if (!U.blast.value && D.FPBlastFire) U.blast.value = D.FPBlastFire.tex;
+        const lobes = this.near && !K.on && !K.air && !!U.blast.value && U.blastOn.value > 0;
         let m = 0;
         for (let i = 0; i < shown; i++) {
           const r = rank[i];
@@ -540,12 +556,19 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
             iB[j] = p.lx; iB[j + 1] = p.lz; iB[j + 2] = p.str; iB[j + 3] = p.veil;
             iCol[j] = p.heat; iCol[j + 1] = p.cover; iCol[j + 2] = p.seed; iCol[j + 3] = p.a;
             iC[j] = p.pull; iC[j + 1] = p.vf; iC[j + 3] = 0;
-            iD[j] = -1;
+            iD[j] = -1; iE[j + 3] = 0;
             m++;
             continue;
           }
           const p = order[r];
           const t = p.age / p.life;
+          // How far a burning lobe has played out; it hands over to wisps near the end.
+          let play = 2;
+          if (lobes && p.lobe) {
+            play = p.age / (p.burn * p.hub[3]);
+            if (p.lobe < 0 && play < 0.62) continue;
+          }
+          iE[m * 4 + 3] = 0;
           const c0 = p.c0, c1 = p.c1;
           iPos[m * 3] = p.x;
           iPos[m * 3 + 1] = p.y;
@@ -583,6 +606,33 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
             iD[m * 4 + 3] = p.seed;
             iCol[m * 4 + 3] *= 1 + p.gain * iD[m * 4];
           } else iD[m * 4] = 0;
+          if (play < 1) {
+            const k = clamp01((play - 0.62) / 0.38), w = k * k * (3 - 2 * k);
+            const a = p.a * fin * (1 - t * t * 0.6) * Math.min(1, (1 - t) * 2.5);
+            if (p.lobe < 0) {
+              iD[m * 4] = 1; iB[m * 4 + 1] = 0;
+              iCol[m * 4 + 3] = a * (1 + p.gain) * w;
+            } else {
+              iD[m * 4] = w;
+              iCol[m * 4 + 3] = a * (1 + p.gain * w);
+              iB[m * 4 + 1] = p.heat - 0.2;
+              const v = (p.seed * 7.31) % 1;
+              const skip = p.hub[5] + ((p.seed * 3.77) % 1) * 5;
+              iE[m * 4] = (v < 0.5 ? 0 : 32) + skip + play * (31 - skip);
+              const pullIn = p.hub[2] * (1 - w);
+              iPos[m * 3] += (p.hub[0] - p.x) * pullIn;
+              iPos[m * 3 + 2] += (p.hub[1] - p.z) * pullIn;
+              iE[m * 4 + 1] = (((p.seed * 17.9) % 1) - 0.5) * 1.6 + p.spin * p.age * 0.25;
+              iE[m * 4 + 2] = p.glow * clamp01(1.1 - p.age / 1.4);
+              if (!p.side) {
+                // Fixed on first sight, so a lobe never flips while the camera turns.
+                const sd = U.sunDir.value, right = (p.x - cam.x) * sd.z - (p.z - cam.z) * sd.x;
+                p.side = right > 0 ? -1 : 1;
+              }
+              const bulge = 0.88 + ((p.seed * 5.17) % 1) * 0.24;
+              iE[m * 4 + 3] = p.side * p.lobe * bulge * (0.74 + 0.26 * Math.min(1, play * 4));
+            }
+          }
           if (p.spray) {
             iA[m * 4 + 1] = p.spray;
             iC[m * 4] = p.vx; iC[m * 4 + 1] = p.vy; iC[m * 4 + 2] = p.vz; iC[m * 4 + 3] = -1 - p.rot / TAU;
@@ -1515,6 +1565,7 @@ const DUST = [0.75, 0.52, 0.32];
       let under = null; // what the ground is made of, known only in the ground view
       const rounds = D.FPRounds ? D.FPRounds.create(THREE, group, Object.assign({ scale: glow.U.scale }, smoke.U), windV) : null;
       const closeUp = () => !!rounds && !!under && !K.on && !K.air;
+      const lobes = (first, every, scale, glow, at) => { if (D.FPBlastFire) D.FPBlastFire.cast(smoke.list, first, every, scale, glow, at); };
       let cam = { x: 0, y: 0, z: 0 };
       let ground = null;
       const groundAt = (x, z, fb) => (ground ? ground(x, z) : fb);
@@ -1655,7 +1706,7 @@ const DUST = [0.75, 0.52, 0.32];
         const y = g + 0.2, lift = 0.6 + s * 0.5, far = distTo(x, z);
         const mixc = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
         const soil = G.dust.map((v) => v * B.dark), soil2 = mixc(G.dust2, C.burnt, B.hard ? 0.4 : 0.65);
-        const fl = count(B.hard ? 8 : 6);
+        const fl = count(B.hard ? 8 : 6), fl0 = smoke.list.length;
         for (let i = 0; i < fl; i++) {
           const a = (i / fl) * TAU + rnd(0.4), r = i < 2 ? 0.2 : rr(0.6, 1);
           const ox = Math.cos(a) * r, oz = Math.sin(a) * r, oy = i < 2 ? 0 : rr(-0.2, 0.9), sp = (B.hard ? 9 : 6) * s;
@@ -1664,7 +1715,10 @@ const DUST = [0.75, 0.52, 0.32];
             c0: CHAR, c1: B.hard ? FRAY : C.burnt, o: [ox, oy, oz], heat: B.heat * (1.15 - r * 0.4), burn: rr(0.35, 0.55) * B.burn, fin: 0.015, spin: 1.5, drift: 1, g,
           });
         }
-        spark(x, y + 1.2, z, { life: B.hard ? 0.12 : 0.09, s0: (B.hard ? 3.2 : 2.2) * s, s1: (B.hard ? 4.2 : 3) * s, a: B.hard ? 0.4 : 0.3, st: 0 });
+        lobes(fl0, 2, 1.9, 0.5, [x, z, 0.45, 0.95, 1.5 * s, 6]);
+        // The simulated lobes carry the fire. A full-size flash on top of them reads as a white disc.
+        const live = !!(D.FPBlastFire && D.FPBlastFire.tex);
+        spark(x, y + 1.2, z, { life: (B.hard ? 0.12 : 0.09) * (live ? 0.65 : 1), s0: (B.hard ? 3.2 : 2.2) * s * (live ? 0.42 : 1), s1: (B.hard ? 4.2 : 3) * s * (live ? 0.42 : 1), a: (B.hard ? 0.4 : 0.3) * (live ? 0.5 : 1), st: 0 });
         const jets = count(B.jets * s);
         for (let i = 0; i < jets; i++) {
           const a = (i / jets) * TAU + rnd(0.7);
@@ -1738,7 +1792,7 @@ const DUST = [0.75, 0.52, 0.32];
         const y = g + up0;
         const lift = 0.6 + s * 0.5;
         // A short, contained flash: high explosive buried in sand glows only briefly.
-        const fl = count(onHull ? 9 : 6);
+        const fl = count(onHull ? 9 : 6), fl0 = smoke.list.length;
         for (let i = 0; i < fl; i++) {
           const a = (i / fl) * TAU + rnd(0.4), r = i < 2 ? 0.2 : rr(0.6, 1);
           const ox = Math.cos(a) * r, oz = Math.sin(a) * r, oy = i < 2 ? 0 : rr(-0.2, 0.9);
@@ -1747,6 +1801,7 @@ const DUST = [0.75, 0.52, 0.32];
             c0: CHAR, c1: C.burnt, o: [ox, oy, oz], heat: (onHull ? 1.4 : 1.25) * (1.15 - r * 0.4), burn: rr(0.35, 0.55) * (onHull ? 1.4 : 1), fin: 0.015, spin: 1.5, drift: 1, g,
           });
         }
+        lobes(fl0, 2, 1.9, 0.5, [x, z, 0.45, 1.1, 1.5 * s, 6]);
         spark(x, y + 1.2, z, { life: 0.09, s0: (2.2 * s) / (K.on ? 2.5 : 1), s1: (3 * s) / (K.on ? 2.5 : 1), a: 0.3, st: 0 });
         // Fountain of earth: fans of dark clods and the dirt they trail.
         const jets = onHull ? count(3) : count(5 * s);
@@ -1812,7 +1867,8 @@ const DUST = [0.75, 0.52, 0.32];
       function fireball(x, g, z, s) {
         const y = g + 1.2 + 0.8 * s;
         const fk = K.on ? 0.4 : K.air ? 0.7 : 1;
-        spark(x, y + 0.5, z, { life: 0.1, s0: 3 * s * fk, s1: 4 * s * fk, a: 0.3, c0: FIRE, c1: EMBER, st: 0 });
+        const live = !!under && !K.on && !K.air && !!(D.FPBlastFire && D.FPBlastFire.tex);
+        spark(x, y + 0.5, z, { life: live ? 0.05 : 0.1, s0: (live ? 1.3 : 3) * s * fk, s1: (live ? 1.7 : 4) * s * fk, a: live ? 0.14 : 0.3, c0: FIRE, c1: EMBER, st: 0 });
         const sp = 0.5 + s * 0.5;
         const first = smoke.list.length;
         // Hot heart of the fireball, the last part to cool.
@@ -1824,6 +1880,9 @@ const DUST = [0.75, 0.52, 0.32];
             o: [ox, oy, oz], heat: rr(1.25, 1.45), burn: rr(1.3, 1.8), fin: 0.02, spin: 1.2, drift: 1.2, g,
           });
         }
+        const hub = [x, z, 0.15, 1.3, 0, 7];
+        lobes(first, 4, 2.2, 1, [x, z, 0.25, 1.25, 3 * s, 6]);
+        const mid = smoke.list.length;
         // Rolling lobes around it that blacken into billowing smoke.
         for (let i = 0, n = count(14 * s); i < n; i++) {
           const a = i * 2.4 + rnd(0.4), oy = -0.5 + (1.5 * (i + Math.random())) / n;
@@ -1837,6 +1896,8 @@ const DUST = [0.75, 0.52, 0.32];
           });
           p.spin = (i % 2 ? 1 : -1) * rr(0.4, 0.9);
         }
+        lobes(mid, 4, 2.1, 1, hub);
+        const out = smoke.list.length;
         // One or two tongues of burning fuel thrown clear of the ball.
         for (let i = 0, n = count(3); i < n; i++) {
           const a = Math.random() * TAU, ox = Math.cos(a) * 0.8, oz = Math.sin(a) * 0.8, oy = rr(0.4, 1);
@@ -1846,6 +1907,8 @@ const DUST = [0.75, 0.52, 0.32];
             o: [ox, oy, oz], heat: 1.1, burn: rr(0.8, 1.2), fin: 0.03, spin: 1, wait: 0.05 + i * 0.06, g,
           });
         }
+        lobes(out, 2, 1.8, 0.6, [x, z, 0.1, 1.2, 0, 6]);
+        const stem = smoke.list.length;
         // A stem of smoke drawn up after the rising ball.
         for (let i = 0, n = count(7 * s); i < n; i++) {
           const a = Math.random() * TAU, ox = Math.cos(a) * 0.7, oz = Math.sin(a) * 0.7;
@@ -1855,6 +1918,7 @@ const DUST = [0.75, 0.52, 0.32];
             o: [ox, -0.5, oz], heat: 0.95, burn: rr(0.8, 1.3), fin: 0.15, wait: 0.05 + (i / n) * 1.1, g: g - 0.8,
           });
         }
+        lobes(stem, 4, 1.8, 0.6, [x, z, 0.2, 1.2, 0, 5]);
         for (let i = 0, n = count(10); i < n; i++) {
           const a = (i / n) * TAU, v = rr(7, 12) * s;
           cloud(x + Math.cos(a) * 1.5, g + 0.5, z + Math.sin(a) * 1.5, {
@@ -2108,6 +2172,8 @@ const DUST = [0.75, 0.52, 0.32];
           ground = heightAt;
           under = surface || null;
           if (under) craters.prepare();
+          smoke.near = !!under;
+          if (under && D.FPBlastFire) D.FPBlastFire.load(THREE);
           ruts.on = marks.close(!!under);
         },
 
