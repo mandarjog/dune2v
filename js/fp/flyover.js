@@ -349,7 +349,8 @@
     diffuseColor.rgb = oc; gE = vec3(0.0); gSh = gLand;`, D.AirLand ? D.AirLand.SINK : '');
     const loose = make('fly-loose', 'attribute vec4 st; varying vec4 vSt;', 'vSt = st;', HEAD + S.stoneHead + (D.AirLand ? D.AirLand.RIM_GLSL : ''), sb, '');
     const land = (key, vh, vb, fh, fb) => make(key, vh, vb, AIR_GLSL + 'uniform sampler2D tVeil; uniform float uVeil; uniform float uClock;' + fh, fb);
-    return D.FPAirRain ? D.FPAirRain.dress({ ground, stone, loose, sunk, sunkStone, outer, land }, () => new THREE.MeshStandardMaterial({ roughness: 1 })) : { ground, stone, loose, sunk, sunkStone, outer, land };
+    const all = D.FPAirRain ? D.FPAirRain.dress({ ground, stone, loose, sunk, sunkStone, outer, land }, () => new THREE.MeshStandardMaterial({ roughness: 1 })) : { ground, stone, loose, sunk, sunkStone, outer, land };
+    return D.AirYard ? D.AirYard.twins(all, () => new THREE.MeshStandardMaterial({ roughness: 1 })) : all;
   }
 
   // ---------- the desert beyond the map ----------
@@ -811,6 +812,7 @@
       const wet = s.rain || 0;
       D.FPRain.shade(s, S.lit || (S.lit = D.FPRain.lights(S.THREE, S.sun, S.hemi, S.scene)), 1);
       if (D.FPAirRain) D.FPAirRain.tend(world, S);
+      if (D.AirYard) D.AirYard.wear();
       const more = 1 + s.wind * 0.45 + smog * 0.7;
       const exp2 = mix(L(0.00048, 0.0007) * more + wet * 0.0009, 0.004, st);
       // Units and smoke use the plain curve, matched to the terrain's across their range.
@@ -937,6 +939,7 @@
           const add = (geo, m) => { const o = new THREE.Mesh(geo, m); o.receiveShadow = true; probe.add(o); };
           add(W.parts.find((P) => !P.stone).o.geometry, W.mats.ground);
           if (D.FPAirRain) D.FPAirRain.probe(W).forEach(([g, m]) => add(g, m));
+          if (D.AirYard) D.AirYard.probe(W).forEach(([g, m]) => add(g, m));
           const st = W.parts.find((P) => P.stone);
           if (st) add(st.o.geometry, W.mats.stone);
           for (const o of [W.outer.group.children[0], W.outer.group.children[W.outer.group.children.length - 1]]) add(o.geometry, o.material);
@@ -1015,6 +1018,7 @@
       if (D.AirHurt) D.AirHurt.enter(THREE, { game, scene: S.scene, camera: S.camera, fx: S.fx, sun: S.sun, dir, units: S.units });
       if (D.AirDust) D.AirDust.enter(THREE, { game, camera: S.camera, terrain: W.ground, fx: S.fx, dir });
       if (D.AirRuts) D.AirRuts.enter(THREE, { game, scene: S.scene, camera: S.camera, renderer: S.renderer, terrain: W.ground, fx: S.fx, sun: S.sun, units: S.units, breeze: S.breeze });
+      if (D.AirYard) D.AirYard.enter(THREE, { game, views: S.buildings, world: W, renderer: S.renderer, camera: S.camera, scene: S.scene, composer: S.composer });
       return owner;
     },
 
@@ -1040,6 +1044,7 @@
       if (D.AirField) D.AirField.update(dt);
       if (D.AirHurt) D.AirHurt.update(dt);
       if (D.AirRuts) D.AirRuts.update(dt);
+      if (D.AirYard) D.AirYard.update(dt);
       if ((cullIn -= dt) <= 0) (cullIn = 0.25), cull();
     },
 
@@ -1083,6 +1088,7 @@
       if (D.AirHurt) D.AirHurt.leave();
       if (D.AirDust) D.AirDust.leave();
       if (D.AirRuts) D.AirRuts.leave();
+      if (D.AirYard) D.AirYard.leave();
       if (D.AirField) D.AirField.leave();
       if (D.AirSite) D.AirSite.leave();
       if (D.AirRoofs) D.AirRoofs.leave();
