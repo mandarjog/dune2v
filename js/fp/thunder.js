@@ -387,5 +387,5 @@
     return api;
   }
 
-  D.FPThunder = { create, grow };
+  D.FPThunder = { create, grow, deck: () => pano };
 })(typeof window !== 'undefined' ? window : globalThis);
