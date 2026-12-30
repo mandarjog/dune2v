@@ -145,6 +145,7 @@
         if (g) K.parts.push({ path: [K.tree.children.length - 1], batch: batch(g, mat([0.2, 0.8, 0, 0.42]), true, true), geo: g });
       }
     });
+    if (D.AirRide) D.AirRide.rig(K, src, mounts, K.parts.map((p) => p.geo), null);
     // Found only once a flight comes close enough to see them.
     const spotKey = 'far:' + info.nation + ':' + type, spotSrc = () => ({
       at: free[0] && free[0].t.position.toArray(),
@@ -228,6 +229,7 @@
     for (const m of free) { const g = mergeUnder(m.t, null); if (g) geos.push(g); }
     if (geos.length !== K.parts.length || !geos[0]) { if (K.making) D.FPWW1.numberSpots(src, true); return null; }
     for (let i = 0; i < geos.length; i++) { yield; geos[i] = withLite(geos[i], K.parts[i].geo); }
+    if (D.AirRide) D.AirRide.rig(K, src, mounts, geos, K.parts);
     yield;
     const parts = geos.map((g, i) => {
       const p = K.parts[i];
@@ -1275,13 +1277,13 @@
       const burnt = N ? C.nearBurnt : C.burnt;
       const hurt = air && !C.wreck && D.AirHurt ? D.AirHurt.take(v, o, C, N, dt) : null;
       const fade = air && !C.wreck && !v.aloft && D.AirSteady ? D.AirSteady.hull(C, N, hurt, dt) : null;
-      (N || C.K).parts.forEach((p, i) => (C.wreck ? burnt[i] : fade ? fade[i] : hurt ? hurt[i] : p.batch).add(p.path.length ? o.children[p.path[0]].matrixWorld : o.matrixWorld, C.wear));
+      (N || C.K).parts.forEach((p, i) => (C.wreck ? burnt[i] : fade ? fade[i] : hurt ? hurt[i] : p.batch).add(p.path.length ? o.children[p.path[0]].matrixWorld : o.matrixWorld, air && C.K.airGuns ? D.AirRide.tint(v, C, i) : C.wear));
       if (air && !C.wreck && v.u && air.distanceTo(o.position) < 70) {
         for (const s of N ? N.marks : C.K.marks()) if (!s.host || C.K.parts[s.host]) numbers.add(s.host ? o.children[C.K.parts[s.host].path[0]].matrixWorld : o.matrixWorld, s, v.u.id, air);
       }
       const own = C.K.shade;
       tmp.makeScale(own[0], 1, own[1]).setPosition(0, 0.25, own[2]).premultiply(o.matrixWorld);
-      if (!v.aloft && !(air && D.AirShade && D.AirShade.hull(C.K, o.matrixWorld))) drawn.blob.add(tmp);
+      if (!v.aloft && !(air && D.AirShade && D.AirShade.hull(C.K, (v.airRide && D.AirRide.ground(v, o)) || o.matrixWorld))) drawn.blob.add(tmp);
       if (air) {
         if (!C.wreck && v.flag != null) {
           const s = v.info.staff || [0, C.K.info.height, 0];

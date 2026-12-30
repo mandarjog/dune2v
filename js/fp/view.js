@@ -1984,6 +1984,7 @@
       v.obj.position.set(x, y + bob, z);
       v.obj.rotation.y = F().yaw(v.hull);
       if (drive && me && !cmd && D.FPRide.seatHull) D.FPRide.seatHull(v, dt, x, z, terrain.heightAt, D.Combat.isImmobile(u) ? (u.id % 2 ? 0.06 : -0.06) : 0);
+      else if (drive && cmd && cmd.air && D.AirRide && D.AirRide.pose(game, v, dt, x, z, terrain.heightAt, units, buildings, dist)) {}
       else if (!v.info.infantry && (dist < 160 || (cmd && cmd.air && dist < 1e5)) && !(cmd && v.still && speed01 < 0.01)) {
         const t = groundTilt(x, z, v.hull, v.info.len);
         const k = Math.min(1, dt * 8);
@@ -1998,11 +1999,12 @@
       } else if (cmd && speed01 >= 0.05) v.still = false;
       if (v.parts.mounts) {
         v.kick = Math.max(0, v.kick - dt * 2.5);
-        const m = D.FPWW1.aim(v.parts.mounts, F().angleDiff(F().yaw(v.hull), F().yaw(v.aim)), v.kick, isMe ? Math.max(-0.12, Math.min(0.3, st.pitch)) : null);
+        const laidAir = !!(v.airRide && D.AirRide.laid(v));
+        const m = laidAir ? null : D.FPWW1.aim(v.parts.mounts, F().angleDiff(F().yaw(v.hull), F().yaw(v.aim)), v.kick, isMe ? Math.max(-0.12, Math.min(0.3, st.pitch)) : null);
         if (m) v.parts.muzzle = m.muzzle;
         if (drive && me && !cmd && D.FPRide.layGuns) D.FPRide.layGuns(v, dt, m);
         else if (isMe && v.jolt) D.FPJolt.barrel(v, m);
-        v.onTarget = !v.parts.fixed || !!m;
+        if (!laidAir) v.onTarget = !v.parts.fixed || !!m;
         v.parts.contact.visible = dist < 160;
       } else if (v.parts.turret) v.parts.turret.rotation.y = F().yaw(v.aim) - F().yaw(v.hull);
       if (v.parts.gun && !v.parts.mounts) {
