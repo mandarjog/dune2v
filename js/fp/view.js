@@ -1603,6 +1603,7 @@
 
   /** Drive a computer-controlled vehicle's hull after its simulated position. */
   function driveHull(u, v, def, x, z, dt, me, mp) {
+    if (D.FPRollout && me && !cmd && (!v.drive || v.drive.transit)) { const out = D.FPRollout.drive(u, v, def, x, z, dt); if (out) return out; }
     if (!v.drive) {
       v.drive = D.FPDrive.create(x, z, v.hull);
       v.driveOpts = { type: u.type, top: (def.speed || 1) * F().TILE, free: drivable, avoid: null, face: null };
@@ -1651,7 +1652,7 @@
     // On the ground, hulls keep out of one another.
     if (!cmd && !st.flight) {
       const list = [];
-      for (const v of units.values()) if (v.drive) list.push(v.drive);
+      for (const v of units.values()) if (v.drive && v.drive.transit !== true) list.push(v.drive);
       if (D.Crash && me && me.pilot) {
         st.firm = st.firm || D.Crash.crowd();
         D.Crash.frame(game, me, st.firm, F().toWorldX(mp.x), F().toWorldZ(mp.y), mp.f, list.slice());
@@ -1694,6 +1695,7 @@
     if (D.FPRuins) D.FPRuins.clear();
     if (D.FPSite) D.FPSite.clear();
     if (D.Crash) D.Crash.clear();
+    if (D.FPRollout) D.FPRollout.clear();
     if (D.FPWorm.clear) D.FPWorm.clear();
   }
 
@@ -1915,6 +1917,7 @@
 
   function syncUnits(dt, alpha, me) {
     const mp = me ? interp(me, alpha) : null;
+    if (D.FPRollout && me && !cmd && !st.flight) D.FPRollout.frame(THREE, dt, { game, units, buildings, terrain, fx, eye: camera.position, me, free: drivable });
     findCramped(dt, me, mp);
     pennants.begin(dt, Math.min(1, Math.hypot(breeze.x, breeze.z) / 12));
     const live = new Set();
@@ -1977,14 +1980,14 @@
         v.aim = F().turnToward(v.aim, aiming ? u.facing : v.hull, 4 * dt);
       }
 
-      const y = terrain.heightAt(x, z);
+      const y = (v.apron || terrain.heightAt)(x, z);
       const step = mps * dt * (drive ? 1 : game.speedMult || 1);
       v.walk += step;
       let bob = 0;
       if (!v.info.infantry && !cmd && !isMe && speed01 > 0.05) bob = Math.sin(v.walk * 1.7) * 0.03 * speed01;
       v.obj.position.set(x, y + bob, z);
       v.obj.rotation.y = F().yaw(v.hull);
-      if (drive && me && !cmd && D.FPRide.seatHull) D.FPRide.seatHull(v, dt, x, z, terrain.heightAt, D.Combat.isImmobile(u) ? (u.id % 2 ? 0.06 : -0.06) : 0);
+      if (drive && me && !cmd && D.FPRide.seatHull) D.FPRide.seatHull(v, dt, x, z, v.apron || terrain.heightAt, D.Combat.isImmobile(u) ? (u.id % 2 ? 0.06 : -0.06) : 0);
       else if (drive && cmd && cmd.air && D.AirRide && D.AirRide.pose(game, v, dt, x, z, terrain.heightAt, units, buildings, dist)) {}
       else if (!v.info.infantry && (dist < 160 || (cmd && cmd.air && dist < 1e5)) && !(cmd && v.still && speed01 < 0.01)) {
         const t = groundTilt(x, z, v.hull, v.info.len);
@@ -2044,8 +2047,9 @@
       if (v.parts.mounts) {
         if (dist < 160) {
           const ground = mps > 0.2 ? groundKind({ x: F().toMapX(x), y: F().toMapY(z) }) : 'sand';
-          tankTrail(v, x, y, z, mps, dirSign, speed01, dist, isMe, dt, ground);
-          if (!cmd && dist < 80) runTracks(v, x, z, dt, isMe, topSpeed);
+          if (v.indoors) D.FPRollout.roll(v, x, z, dt);
+          else tankTrail(v, x, y, z, mps, dirSign, speed01, dist, isMe, dt, ground);
+          if (!cmd && dist < 80 && !v.indoors) runTracks(v, x, z, dt, isMe, topSpeed);
           // Cloth streams with the air going past it.
           const d = F().dir(v.hull);
           const wx = breeze.x - d.x * dirSign * mps * 0.6, wz = breeze.z - d.z * dirSign * mps * 0.6;
@@ -2086,6 +2090,7 @@
     if (!cmd && D.FPGather) D.FPGather.sync(THREE, game, units, dt, camera.position, !st.flight);
     for (const [id, v] of units) {
       if (!live.has(id)) {
+        if (v.drive && v.drive.transit === true) D.FPRollout.gone(v);
         if (v.drive) wrecks.push(v);
         if (cmd && cmd.gone) cmd.gone(v);
         if (st.time - st.enteredAt < 0.1 || !leaveRemains(v)) dropView(v);
@@ -2153,6 +2158,7 @@
     if (!cmd && !st.flight && D.FPYard) D.FPYard.sync(THREE, game, terrain, buildings, dt, camera.position);
     for (const [id, v] of buildings) {
       if (!live.has(id)) {
+        if (D.FPRollout) D.FPRollout.shut(id);
         if (!cmd && !st.flight && D.FPRuins && st.time - st.enteredAt >= 0.1 && D.FPRuins.fall(THREE, game, v, terrain, fx, camera.position, true)) {
           buildings.delete(id);
           continue;

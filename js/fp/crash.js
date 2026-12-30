@@ -191,6 +191,7 @@
       this.cells.clear();
       for (const u of this.game.units) {
         if (u.hp <= 0 || ((Math.abs(u.x - me.x) > RANGE || Math.abs(u.y - me.y) > RANGE) && !this.drawn.has(u)) || !isVehicle(u)) continue;
+        if (D.FPRollout && D.FPRollout.has(u)) continue; // still driving out of its factory
         const b = this.body(u);
         b.ox = u.x; b.oy = u.y; b.oh = b.h;
         this.list.push(b);
@@ -671,7 +672,7 @@
       return b && !u.pilot ? b.h : u.facing;
     },
     shown(u) {
-      return !!(live && live.drawn.has(u));
+      return !!(live && live.drawn.has(u)) || !!(D.FPRollout && D.FPRollout.has(u));
     },
     arrived(u) {
       const b = live && live.bodies.get(u);
