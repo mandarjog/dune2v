@@ -678,27 +678,28 @@
   /** `group` and `tex` come from the weather layer that owns this. */
   function create(THREE, group, tex) {
     const drops = rainfall(THREE, group), shower = downpour(THREE, group), bolts = lightning(THREE, group), glass = windshield(THREE, group, tex);
+    const thunder = D.FPThunder ? D.FPThunder.create(THREE, group, tex, bolts.angle) : null;
     const api = {
       tex, GLOOM, flash: 0, wet: false, drift: { x: 0, y: 0 },
       glass: glass.G,
-      aim: bolts.angle,
+      aim: bolts.angle, thunder,
       /** facing: the map bearing the camera looks along. */
       update(s, cam, terrain, mode, R, dt, facing) {
         api.flash = s.flash || 0;
-        if (!(s.rain > 0.01) && !api.wet) return;
+        if (!(s.rain > 0.01) && !api.wet) return void (thunder && thunder.hide());
         api.wet = s.rain > 0.01;
         api.drift.x += s.dir.x * 0.006 * (dt || 0);
         api.drift.y += s.dir.y * 0.006 * (dt || 0);
         drops.update(mode === 0 ? DRY : s, cam, terrain.heightAt(cam.x, cam.z), mode, R, dt);
         shower.update(s, cam, terrain, mode === 0, dt);
-        bolts.update(s, cam, terrain, mode, R, facing);
+        bolts.update(thunder && thunder.update(s, mode === 0, dt, facing) ? DRY : s, cam, terrain, mode, R, facing);
         WET_U.uWetBolt.value[0] = mode === 2 ? 0 : bolts.angle.x; WET_U.uWetBolt.value[1] = mode === 2 ? -1 : bolts.angle.z;
       },
       shield(s, o, dust, dt) {
         if (s) glass.update(s, o, dust, dt);
         else glass.hide();
       },
-      reset: glass.reset,
+      reset: () => { glass.reset(); if (thunder) thunder.hide(); },
     };
     return api;
   }

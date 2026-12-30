@@ -25,6 +25,8 @@ Other textures from [Poly Haven](https://polyhaven.com), released under CC0.
 
 Skies seen from the ground (pano_sunset.jpg, pano_overcast.jpg) are tonemapped and regraded from [Poly Haven](https://polyhaven.com) HDRIs, CC0: [evening_road_01_puresky](https://polyhaven.com/a/evening_road_01_puresky) and [overcast_soil_puresky](https://polyhaven.com/a/overcast_soil_puresky).
 
+Thunderstorm sky seen from the ground (pano_storm.jpg) is tonemapped and regraded from the [Poly Haven](https://polyhaven.com) HDRI [farmland_overcast](https://polyhaven.com/a/farmland_overcast), CC0.
+
 Soldier model (soldier_ww1): ["World War I Soldier" by Mint](https://mint.gg/free-3d-models/world-war-i-soldier), CC0, re-rigged.
 Soldier animations: [Mesh2Motion](https://github.com/Mesh2Motion/mesh2motion-app), CC0, retargeted.
 
