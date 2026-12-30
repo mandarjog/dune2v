@@ -783,6 +783,74 @@
     for (let i = 0; i < 2; i++) gb.tube(P.dark, r * 1.26, 0.05, x, 0, -len * (0.72 + i * 0.1), 12);
   }
 
+  /** A turned part along the bore. pts are [radius, distance forward of the trunnion], breech first. */
+  function turned(gb, mat, pts, x, y, seg) {
+    const g = new THREE.LatheGeometry(pts.map((p) => new THREE.Vector2(p[0], p[1])), seg || 12);
+    g.rotateX(-Math.PI / 2);
+    return gb.add(g, mat, x || 0, y || 0, 0);
+  }
+
+  /** Head and guns of a defensive turret. The guns pitch about a trunnion and slide back in their cradles. */
+  function emplacement(root, P, y, lrt) {
+    const t = turretGroup(root, y, 0);
+    const tb = new Builder(y);
+    const gunSteel = { m: P.steel.m, c: new THREE.Color('#5a5750'), camo: 0 };
+    const bore = { m: P.steel.m, c: new THREE.Color('#0c0b0a'), camo: 0 };
+    const iron = { m: P.armor.m, c: new THREE.Color('#1c1a17'), camo: 0 };
+    // Race ring between the concrete and the head.
+    tb.cyl(iron, 1.75, 1.9, 0.26, 0, 0.1, 0, 0, 0, 0, 20);
+    const out = [[-1.0, -1.75], [1.0, -1.75], [1.65, -0.85], [1.65, 1.25], [1.15, 1.9], [-1.15, 1.9], [-1.65, 1.25], [-1.65, -0.85]];
+    const H = 1.25, taper = 0.2, y0 = 0.2;
+    tb.plan(P.armor, out, H, y0, taper);
+    const band = (h) => 1 - (taper * (h - y0)) / H + 0.012;
+    for (const s of [-1, 1]) {
+      const lean = Math.atan((taper * 1.65) / H);
+      tb.box(P.stripe, 0.14, 0.24, 1.8, s * 1.65 * band(0.8), 0.8, 0.2, 0, 0, s * lean, 0.02);
+    }
+    tb.box(P.armor2, 1.9, 0.6, 0.5, 0, 0.72, 1.95, 0, 0, 0, 0.06);
+    // Commander's cupola and a loader's hatch.
+    const roof = y0 + H + 0.04;
+    tb.cyl(P.armor2, 0.42, 0.48, 0.24, 0.55, roof + 0.1, 0.55, 0, 0, 0, 16);
+    tb.cyl(iron, 0.455, 0.47, 0.07, 0.55, roof + 0.13, 0.55, 0, 0, 0, 16);
+    tb.cyl(P.plate, 0.36, 0.4, 0.07, 0.55, roof + 0.25, 0.55, 0, 0, 0, 16);
+    tb.cyl(P.plate, 0.36, 0.38, 0.08, -0.6, roof + 0.03, 0.45, 0, 0, 0, 14);
+    tb.box(P.armor2, 0.34, 0.2, 0.3, -0.6, roof + 0.08, -0.6, 0, 0, 0, 0.03);
+    tb.box(iron, 0.24, 0.07, 0.04, -0.6, roof + 0.1, -0.755, 0, 0, 0, 0);
+    t.add(tb.build('turretBody'));
+
+    const gy = 0.82, gz = -1.5, len = lrt ? 6.1 : 3.7;
+    const gun = gunGroup(t, gy, gz);
+    const xs = lrt ? [0] : [-0.46, 0.46];
+    const r = lrt ? 0.28 : 0.135;
+    gun.userData = { lay: { xs, len, heavy: lrt, reach: -gz } };
+    // Mantlet and cradles pitch with the guns but stay put in recoil.
+    const cb = new Builder(y + gy);
+    const mw = lrt ? 1.25 : 1.75, mr = lrt ? 0.5 : 0.4;
+    cb.axle(P.armor2, mr, mw, 0, 0, 0, 16);
+    for (const s of [-1, 1]) cb.axle(P.plate, mr * 0.62, 0.12, s * (mw / 2 + 0.04), 0, 0, 14);
+    const cl = lrt ? 2.5 : 1.55;
+    for (const x of xs) {
+      const c = r * 1.55;
+      turned(cb, P.armor2, [[c, 0.1], [c, cl * 0.55], [c * 0.9, cl * 0.6], [c * 0.9, cl - 0.08], [c * 0.8, cl], [r * 0.9, cl]], x, 0, 12);
+      turned(cb, P.stripe, [[c * 0.9, cl * 0.72], [c * 0.95, cl * 0.73], [c * 0.95, cl * 0.84], [c * 0.9, cl * 0.85]], x, 0, 12);
+      // Recoil cylinder over the bore.
+      const ry = c + r * 0.42, rr = r * 0.5;
+      turned(cb, P.plate, [[rr, 0.2], [rr, cl * 0.9], [rr * 0.6, cl * 0.95], [0, cl * 0.95]], x, ry, 10);
+      cb.box(P.armor2, r * 1.1, c + rr, 0.14, x, c * 0.75, -cl * 0.78, 0, 0, 0, 0.02);
+    }
+    gun.add(cb.build('cradle'));
+    for (const x of xs) {
+      const gb = new Builder(y + gy);
+      const mb = lrt ? 0.75 : 0.46, e = len - mb, k = r * 1.5;
+      turned(gb, gunSteel, [[r * 1.15, -0.6], [r * 1.15, cl + 0.5], [r * 1.02, cl + 0.6], [r * 0.92, e - 0.1], [r * 1.05, e], [k, e + 0.06], [k, e + mb * 0.36], [r * 1.0, e + mb * 0.38], [r * 1.0, e + mb * 0.62], [k, e + mb * 0.64], [k, len - 0.04], [k * 0.9, len], [r * 0.62, len]], x, 0, 12);
+      const mid = cl + (e - cl) * 0.55;
+      turned(gb, P.dark, [[r * 0.9, mid], [r * 1.14, mid + 0.03], [r * 1.14, mid + r], [r * 0.9, mid + r + 0.03]], x, 0, 12);
+      turned(gb, bore, [[r * 0.62, len], [r * 0.6, len - 0.3], [0, len - 0.3]], x, 0, 12);
+      gun.add(gb.build('barrel'));
+    }
+    muzzle(gun, xs[0], 0, -len - 0.1);
+  }
+
   function squad(type, owner) {
     const root = new THREE.Group();
     const spots = type === 'saboteur' ? [[0, 0]] : [[-0.7, -0.4], [0.8, 0.6]];
@@ -1138,20 +1206,7 @@
         const th = lrt ? 7 : 2.5;
         b.cyl(P.wall, 3, 4, th, 0, base + th / 2, 0, 0, Math.PI / 8, 0, 8);
         b.cyl(P.trim, 3.1, 3.15, 0.4, 0, base + th - 0.4, 0, 0, Math.PI / 8, 0, 8);
-        const t = turretGroup(root, base + th, 0);
-        const tb = new Builder(base + th);
-        tb.plan(P.armor, [[-0.6, -1.9], [0.6, -1.9], [1.6, -0.8], [1.6, 1.3], [1.1, 1.9], [-1.1, 1.9], [-1.6, 1.3], [-1.6, -0.8]], 1.3, 0, 0.2);
-        tb.box(P.stripe, 3.0, 0.2, 1.6, 0, 0.7, 0.3);
-        tb.box(P.plate, 1.2, 0.1, 1.2, -0.4, 1.38, 0.6);
-        tb.box(P.light, 0.3, 0.1, 0.05, 0.8, 1.0, -1.3, 0, 0, 0, 0);
-        t.add(tb.build('turretBody'));
-        const gun = gunGroup(t, 0.75, -1.6);
-        const gb = new Builder(base + th + 0.75);
-        const len = lrt ? 6 : 3.6;
-        const G = Object.assign({}, P, { hull: P.armor, hull2: P.armor2, accent: P.stripe });
-        for (const x of lrt ? [0] : [-0.45, 0.45]) cannon(gb, G, x, len, lrt ? 0.28 : 0.13);
-        gun.add(gb.build('barrel'));
-        muzzle(gun, 0, 0, -len - 0.1);
+        emplacement(root, P, base + th, lrt);
         height = th + 2.5;
         break;
       }

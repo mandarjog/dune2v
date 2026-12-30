@@ -2089,7 +2089,8 @@
       if (close) v.marks = v.marks || D.FPModels.numbers(b.type, b.owner, b.tileW, b.tileH);
       if (D.FPScars && D.FPScars.sync(game, b, v, dt) && !cmd && dist < 220) D.FPScars.smoke(v, fx, dt);
       if (cmd) cmd.building(b, v, dt);
-      if (v.parts.turret && b._aimFacing != null) {
+      if (v.parts.turret && D.FPTurrets) D.FPTurrets.sync(game, b, v, dt, terrain.heightAt, over(), game.replay || game.multiplayer ? 1 : Math.max(0.25, Math.min(3, Number(game.speedMult) || 1)));
+      else if (v.parts.turret && b._aimFacing != null) {
         v.aim = F().turnToward(v.aim, b._aimFacing, 2.5 * dt);
         v.parts.turret.rotation.y = F().yaw(v.aim);
       }
@@ -2210,7 +2211,8 @@
   }
 
   function consumeFx() {
-    for (const f of game.fx || []) {
+    const late = D.FPTurrets && D.FPTurrets.due;
+    for (const f of late && late.length ? late.splice(0).concat(game.fx || []) : game.fx || []) {
       if (seenFx.has(f)) continue;
       seenFx.add(f);
       const mx = f.x != null ? f.x : f.x0;
@@ -2223,11 +2225,12 @@
       if (cmd && !cmd.sees(wx, wz, mx, my)) continue;
       if (f.type === 'muzzle') {
         const kind = f.wk || 'bullet';
+        if (late && D.FPTurrets.hold(buildings.get(f.src), f)) continue;
         const p = muzzleOf(f.src, f.x, f.y);
         const v = sourceView(f.src);
         const d = F().dir(v ? v.aim : 0);
         if (v) v.kick = 1;
-        if (dist < (cmd ? 400 : 250)) fx.muzzle(p, { x: d.x, y: 0, z: d.z }, kind, !!(v && v.info.infantry));
+        if (dist < (cmd ? 400 : 250)) fx.muzzle(p, v && v.lay ? D.FPTurrets.bore(v) : { x: d.x, y: 0, z: d.z }, kind, !!(v && v.info.infantry));
         snd.shot(kind, p, f.src === st.unitId);
       } else if (f.type === 'tracer') {
         const kind = f.wk || 'bullet';
@@ -2298,6 +2301,7 @@
       if (over() && !cmd.sees(F().toWorldX(s.x), F().toWorldZ(s.y), s.x, s.y) && s.owner !== D.Game.me(game)) continue;
       let start = shellStart.get(s.id);
       if (!start) {
+        if (s.fromTurret && D.FPTurrets && D.FPTurrets.waits(buildings.get(s.src), s)) continue;
         const m = muzzleOf(s.src, s.x, s.y);
         start = { m, x: s.x, y: s.y, len: Math.max(0.1, Math.hypot(s.tx - s.x, s.ty - s.y)) };
         const wall = !s.ground && s.targetId != null && buildings.get(s.targetId);
