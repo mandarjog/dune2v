@@ -179,6 +179,8 @@ In 3D every army fields First World War tanks and infantry: Atreides are America
 | Harvester | Holt Gas-Electric | A7V Überlandwagen | Mark IX |
 | MCV | Christie M1919 | A7V/U | Gun Carrier Mark I |
 
+While you drive, vehicles around you have solid hulls. Ramming one stops you and damages both, more so the faster the hit and the lighter the hull. Other drivers brake and steer around one another, and parked friends pull out of your way when they have room.
+
 Destroyed tanks stay on the field as burning wrecks, and fallen soldiers lie where they dropped. Tanks throw up dust, puff exhaust and leave ruts in the sand that slowly fill back in, and long fights thicken the haze.
 
 The sky drifts between **Sunset** and **Overcast**. Each change takes three minutes, and the sky holds at each extreme for one minute. Each game starts at one of them at random. In **Mass armies (test)**, or with `?debug=1`, the **Sky** button and the **L** key jump to the other one. `?mood=sunset` or `?mood=overcast` starts with that sky and also enables the switch.
@@ -187,7 +189,7 @@ Wind gusts blow dust across the map from time to time, alternating between south
 
 ### Ornithopter reconnaissance (single player)
 
-Click **Ornithopter** or press **O** to take off from your base. Steer with the mouse, **S** slows the craft down to about 11 km/h and it keeps that pace, **W** speeds it up again, **Shift** boosts, **A/D** bank, **Space/C** climb and descend, **V** switches to the cockpit, and pressing **Esc** twice lands.
+Click **Ornithopter** or press **O** to take off from your base. Steer with the mouse, **S** slows the craft down to about 11 km/h and it keeps that pace, **W** speeds it up again, **Shift** boosts, **A/D** bank, **Space/C** climb and descend, **V** switches to the cockpit, and pressing **Esc** twice lands. Boarding again in the same game picks up where you left off, with the same heading and speed, still hovering if you were.
 
 **H** hovers in place. While hovering, **W/S** and **Q/E** drift forward, back and sideways. Hold the right mouse button to look around, **Z** zooms and the wheel moves the camera. Click or press **F** to send your twelve nearest troops against the enemy or to the ground under the crosshair, or click a map to send them there. **T** drops you into the vehicle under the crosshair, or the nearest one below.
 

@@ -1255,6 +1255,8 @@
         if (scanning) D.Combat.endScan();
       }
 
+      if (D.Crash && D.Pilot) for (const u of game.units) if (u.pilot && u.hp > 0) D.Crash.begin(game, u);
+
       for (const u of game.units) {
         if (u.hp <= 0) continue;
         if (u.pilot && D.Pilot) {
@@ -1376,7 +1378,7 @@
           const slotAbandoned = !!(u._groupGoalTried || u._altGoalTried);
           if (
             order.type !== 'attack-ground' &&
-            (d < arrive || (slotAbandoned && groupD < arrive + 0.4) || (game.wrecks && game.wrecks.arrived(u, order.x, order.y)))
+            (d < arrive || (slotAbandoned && groupD < arrive + 0.4) || (game.wrecks && game.wrecks.arrived(u, order.x, order.y)) || (D.Crash && D.Crash.arrived(u)))
           ) {
             u.path = [];
             clearStuck(u);

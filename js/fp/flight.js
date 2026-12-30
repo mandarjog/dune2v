@@ -20,6 +20,7 @@
   const RECON_RADIUS = 14; // tiles
   const DRIFT = 14; // m/s in a hover
   const RISE = 12;
+  const left = new WeakMap(); // map -> the flight as it was left
 
   function clamp(v, a, b) {
     return Math.max(a, Math.min(b, v));
@@ -95,6 +96,21 @@
         spotted: new Set(),
         owner: me,
       };
+    },
+
+    /** Keep the flight as it stands, to be taken up again later in the same game. */
+    park(game, f) {
+      if (game && game.map && f) left.set(game.map, f);
+    },
+
+    /** Take up the flight where it was left, at the same heading and speed, or launch the first one. */
+    resume(game, groundAt) {
+      const f = left.get(game.map);
+      if (!f || f.owner !== D.Game.me(game)) return D.FPFlight.launch(game, groundAt);
+      f.wantHeading = f.heading;
+      f.y = Math.max(f.y, groundAt(f.x, f.z) + MIN_ALT * 0.6);
+      f.resumed = true;
+      return f;
     },
 
     steer(f, dHeading, dPitch) {

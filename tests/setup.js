@@ -26,6 +26,7 @@ const files = [
   'js/fp/flight.js',
   'js/fp/drive.js',
   'js/fp/wrecks.js',
+  'js/fp/crash.js',
   'js/fp/ride.js',
   'js/fp/controls.js',
   'js/fp/mood.js',

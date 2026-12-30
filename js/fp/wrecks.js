@@ -490,6 +490,10 @@
   D.FPWrecks = {
     SOLID_UNTIL,
     clear,
+    /** Waypoints around circles [{x, y, r}] on `map`, or null. */
+    around(map, cs, ax, ay, bx, by, room) {
+      return Field.prototype.plan.call({ map }, cs, ax, ay, bx, by, room);
+    },
     segDist,
 
     /** Register one wreck for as long as `owner` is piloted. */

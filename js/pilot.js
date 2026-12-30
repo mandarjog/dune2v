@@ -144,7 +144,10 @@
     };
     for (const o of near) {
       if (o === u || o.owner !== u.owner || o.pilot || D.Combat.isImmobile(o)) continue;
-      const gap = body(u).r + body(o).r, rx = o.x - u.x, ry = o.y - u.y, d = Math.hypot(rx, ry);
+      const solid = D.Crash && D.Crash.covers(u, o);
+      // A drawn hull finds its own way round.
+      if (solid && D.Crash.shown(o)) continue;
+      const gap = solid ? (D.Crash.size(u.type)[0] + D.Crash.size(o.type)[0]) / 10 : body(u).r + body(o).r, rx = o.x - u.x, ry = o.y - u.y, d = Math.hypot(rx, ry);
       if (d > gap + 1.2 || d < 1e-4) continue;
       const pace = Math.max(0.6, D.Orders.speedOf(game, o)) * dt;
       if (moving) {
@@ -182,6 +185,7 @@
     SQUAD_RADIUS,
     SWITCH_RADIUS,
     BODY_RADIUS,
+    canStand,
 
     /** The weapon as the commander fires it: same damage, longer reach. */
     weaponOf(u) {
@@ -485,7 +489,7 @@
       const lx = o.x - leader.x;
       const ly = o.y - leader.y;
       const ld = Math.hypot(lx, ly) || 1e-3;
-      const keep = body(o).r + body(leader).r + 0.5;
+      const keep = (D.Crash && D.Crash.covers(o, leader) ? (D.Crash.size(o.type)[0] + D.Crash.size(leader.type)[0]) / 10 : body(o).r + body(leader).r) + 0.5;
       if (ld < keep) {
         const push = (keep - ld) / keep;
         mx += (lx / ld) * push * 2;
@@ -516,6 +520,10 @@
       }
       const map = game.map;
       makeWay(game, u, near);
+      if (D.Crash) {
+        D.Crash.resolve(game, u);
+        if (u.hp <= 0) return;
+      }
       for (let iter = 0; iter < 3; iter++) {
         for (let i = 0; i < near.length; i++) {
           const a = near[i];
@@ -524,6 +532,7 @@
             const b = near[j];
             const bb = body(b);
             const min = ba.r + bb.r;
+            if (D.Crash && Math.abs(b.x - a.x) < min && D.Crash.covers(a, b)) continue;
             let dx = b.x - a.x;
             if (dx > min || dx < -min) continue;
             let dy = b.y - a.y;

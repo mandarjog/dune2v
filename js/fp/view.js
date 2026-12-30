@@ -1578,6 +1578,7 @@
     }
     const s = v.drive;
     v.driveOpts.top = D.Orders.speedOf(game, u) * F().TILE;
+    const firm = !!(me && !cmd && st.firm && D.Crash.bind(game, me, u, s, v.driveOpts, st.firm));
     if (D.Combat.isImmobile(u)) {
       v.sx = F().toWorldX(u.x);
       v.sz = F().toWorldZ(u.y);
@@ -1598,7 +1599,7 @@
     if (stuck) o.cramped = false;
     o.avoid = me && !stuck ? { x: F().toWorldX(mp.x), z: F().toWorldZ(mp.y), r: (D.Pilot.bodyRadius(me) + D.Pilot.bodyRadius(u)) * F().TILE } : null;
     o.wrecks = game.wrecks && me && !cmd ? game.wrecks.forHull(u, s) : null;
-    o.crowd = me && !cmd && !stuck ? st.crowd : null;
+    o.crowd = firm ? st.firm : me && !cmd && !stuck ? st.crowd : null;
     // The command view runs at the game's speed; the hulls keep pace with it.
     const pace = cmd ? cmd.pace() : 1;
     D.FPDrive.step(s, x, z, dt * pace, o);
@@ -1610,11 +1611,22 @@
   }
 
   /** Flag parked hulls that overlap a neighbor, so they shuffle apart. */
-  function findCramped(dt) {
+  function findCramped(dt, me, mp) {
     // On the ground, hulls keep out of one another.
     if (!cmd && !st.flight) {
       const list = [];
       for (const v of units.values()) if (v.drive) list.push(v.drive);
+      if (D.Crash && me && me.pilot) {
+        st.firm = st.firm || D.Crash.crowd();
+        D.Crash.frame(game, me, st.firm, F().toWorldX(mp.x), F().toWorldZ(mp.y), mp.f, list.slice());
+        for (const e of D.Crash.take() || []) {
+          const p = worldPoint(e.x, e.y, 1.2), k = Math.min(1, e.v / 12);
+          fx.sparks(p.x, p.y, p.z, Math.round(8 + 22 * k), 5 + 6 * k);
+          fx.dust(p.x, p.y - 1.2, p.z, 0.4 + 0.6 * k);
+          const far = Math.hypot(p.x - camera.position.x, p.z - camera.position.z);
+          if (e.a !== me && e.b !== me && far < 80) D.FPAudio.bump((0.2 + 0.5 * k) * (1 - far / 80));
+        }
+      }
       (st.crowd || (st.crowd = D.FPDrive.crowd())).update(list);
     }
     st.crampedIn = (st.crampedIn || 0) - dt;
@@ -1640,6 +1652,7 @@
     for (const r of remains) scene.remove(r.v.obj);
     remains.length = 0;
     if (D.FPWrecks) D.FPWrecks.clear();
+    if (D.Crash) D.Crash.clear();
   }
 
   /** Leave behind what is left of a destroyed unit. */
@@ -1853,10 +1866,10 @@
   }
 
   function syncUnits(dt, alpha, me) {
-    findCramped(dt);
+    const mp = me ? interp(me, alpha) : null;
+    findCramped(dt, me, mp);
     pennants.begin(dt, Math.min(1, Math.hypot(breeze.x, breeze.z) / 12));
     const live = new Set();
-    const mp = me ? interp(me, alpha) : null;
     wrecks.length = 0;
     const cx = camera.position.x;
     const cz = camera.position.z;
@@ -2987,11 +3000,11 @@
       }
       const wait = prepare('ornithopter', () => D.FP.fly(), sky && (() => !!sky.enter(game)));
       if (wait) return wait;
-      st.flight = D.FPFlight.launch(game, terrain.heightAt);
+      st.flight = D.FPFlight.resume(game, terrain.heightAt);
       st.cockpit = false;
       st.chasing = false;
-      st.flyFov = 70;
-      st.hoverK = 0;
+      st.flyFov = 70 + Math.max(0, st.flight.speed - D.FPFlight.CRUISE) * 0.22;
+      st.hoverK = st.flight.hover ? 1 : 0;
       st.dip = 0.18;
       els.cross.classList.remove('lock', 'crew', 'track', 'far');
       st.look = st.flight.heading;
@@ -3008,8 +3021,8 @@
       els.exit.textContent = 'Land';
       scene.fog.density = fogDensity();
       camera.position.set(st.flight.x, st.flight.y + 6, st.flight.z);
-      toast('Ornithopter launched');
-      D.FPVoice.say('takeoff', true);
+      toast(st.flight.resumed ? (st.flight.hover ? 'Back in the ornithopter · hovering' : 'Back in the ornithopter') : 'Ornithopter launched');
+      if (!st.flight.resumed) D.FPVoice.say('takeoff', true);
       return Promise.resolve(true);
     },
 
@@ -3036,6 +3049,7 @@
       if (flight) {
         if (craft) scene.remove(craft);
         craft = null;
+        if (st.map === game.map) D.FPFlight.park(game, st.flight);
         if (markers) markers.visible = false;
         st.flight = null;
         st.recon = [];

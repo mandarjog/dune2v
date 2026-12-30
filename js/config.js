@@ -52,6 +52,8 @@
       boostScale: 1.6,
       boostSec: 6,
       boostRecover: 8,
+      // Damage each of two equal hulls takes when one rams the other at a combat tank's pace on sand.
+      crashDamage: 16,
     },
 
     /**
