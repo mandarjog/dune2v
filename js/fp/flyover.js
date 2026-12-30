@@ -210,14 +210,14 @@
     return m;
   }
 
-  const LIFT_V = FIELD_GLSL.replace('uniform vec2 uEdge;', 'uniform vec2 uEdge; uniform sampler2D tN;') + (D.AirLand ? D.AirLand.TAME_V : 'vec3 dropAt(vec2 p){ return vec3(0.0); } float held(vec2 p, float y){ return y; }') + `
+  const LIFT_V = FIELD_GLSL.replace('uniform vec2 uEdge;', 'uniform vec2 uEdge; uniform sampler2D tN;') + (D.AirLand && D.AirRim ? D.AirRim.TAME_V : D.AirLand ? D.AirLand.TAME_V : 'vec3 dropAt(vec2 p){ return vec3(0.0); } float held(vec2 p, float y){ return y; }') + `
     float gWay = 0.0; varying float vWay;`;
   const GROUND_V = `
     transformed.y = held(position.xz, transformed.y);
     gWay = giveWay(position.xz); vWay = gWay;
     if (gWay > 0.0) transformed.y = mix(transformed.y, outAt(position.xz).r, gWay);`;
   const STONE_V = `
-    if (dropAt(position.xz).z > 0.01) transformed.y = -60.0;
+    ${D.AirLand && D.AirRim ? D.AirRim.STONE_V : 'if (dropAt(position.xz).z > 0.01) transformed.y = -60.0;'}
     gWay = giveWay(position.xz); vWay = gWay;
     if (gWay > 0.0) {
       float under = textureLod(tRel0, churnUv(position.xz, uField), 0.0).r;
@@ -390,7 +390,8 @@
           const qx = x + gn(x / 110, z / 110 + 5) * 45 + gn(x / 35, z / 35) * 10, qz = z + gn(x / 110 + 31, z / 110) * 45 + gn(x / 35 + 9, z / 35) * 10;
           const big = fbm(qx / 380 + 70, qz / 380, 3);
           // Solid at the rim, then cut by wadis until only outliers remain.
-          const m = 0.62 - o / 700 + big * 1.7 * sstep(5, 130, o) + (cl - 1) * 1.2;
+          let m = 0.62 - o / 700 + big * 1.7 * sstep(5, 130, o) + (cl - 1) * 1.2;
+          if (ground.rimOuter) m = ground.rimOuter(x, z, o, m);
           if (m > -0.25) {
             const rise = sstep(40, 700, o);
             const tall = 8 + rise * (14 + 50 * sat(0.45 + gn(x / 500 + 3, z / 500) * 2.5)) * (land ? 0.25 : 1);
@@ -704,19 +705,20 @@
     tVeil.magFilter = tVeil.minFilter = THREE.LinearFilter;
     tVeil.needsUpdate = true;
     const halfMips = D.FP.debug().renderer.extensions.has('EXT_color_buffer_float');
-    const tamed = D.AirLand ? D.AirLand.tame(THREE, ground, D.CmdTerrain.util) : null;
+    let tamed = D.AirLand ? D.AirLand.tame(THREE, ground, D.CmdTerrain.util) : null;
+    if (D.AirLand && D.AirRim) tamed = D.AirRim.wear(THREE, ground, map, D.CmdTerrain.util, tamed);
     const rel = tamed ? tamed.rel : G.tRel.value;
-    const tF = mipped(G.tF.value), tG = mipped(G.tG.value), tRel = halfMips || tamed ? mipped(rel) : G.tRel.value;
+    const tF = mipped((tamed && tamed.f) || G.tF.value), tG = mipped((tamed && tamed.g) || G.tG.value), tRel = halfMips || tamed ? mipped(rel) : G.tRel.value;
     if (tamed && !halfMips) { tRel.generateMipmaps = false; tRel.minFilter = THREE.LinearFilter; }
     const U = Object.assign({}, G, airUniforms(), {
       tF: { value: tF }, tG: { value: tG }, tRel: { value: tRel }, tRel0: tamed ? { value: tRel } : G.tRel,
-      tDrop: { value: tamed ? tamed.drop : null }, uDrop: { value: tamed ? 1 : 0 },
+      tDrop: { value: tamed ? tamed.drop : null }, uDrop: (tamed && tamed.mode) || { value: tamed ? 1 : 0 },
       uSun: { value: new THREE.Vector3(0, 1, 0) },
       uOut: { value: new THREE.Vector4() }, tOut: { value: null }, uEdge: G.uMap,
       tVeil: { value: tVeil }, uVeil: { value: 0 }, uClock: { value: 0 },
     });
     const mats = materials(THREE, U);
-    const outer = outerWorld(THREE, tamed ? Object.assign({}, ground, { heightAt: tamed.heightAt }) : ground, map, mats.outer, mats.loose, D.AirLand ? mats.land : null);
+    const outer = outerWorld(THREE, tamed ? Object.assign({}, ground, { heightAt: tamed.heightAt, rimOuter: tamed.outer }) : ground, map, mats.outer, mats.loose, D.AirLand ? mats.land : null);
     U.tOut.value = outer.tex;
     U.uOut.value.copy(outer.rect);
     const parts = ground.group.children.filter((o) => o !== ground.kit.far).map((o) => {
@@ -725,6 +727,7 @@
     });
     world = { ground, map, U, mats, outer, parts, veil, tamed, veilNow: new Float32Array(map.width * map.height), tex: [tVeil, tF, tG].concat(tRel !== G.tRel.value ? [tRel] : [], tamed ? [tamed.drop] : []), ms: performance.now() - t0 };
     if (D.AirRock) world.rock = D.AirRock.build(THREE, world);
+    if (tamed && tamed.seat) tamed.seat(world.rock);
     if (D.AirScrub) world.scrub = D.AirScrub.build(THREE, world);
     return world;
   }
