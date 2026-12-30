@@ -1163,20 +1163,36 @@
   const seg = { t0: 0, t1: 0 };
   const out = { x: 0, z: 0, d: 0 };
 
-  function gatherHulls(root) {
+  function obstacle(id, x, z, heading, l, w, type, v) {
+    const h = pool[hulls.length] || (pool[hulls.length] = {});
+    h.id = id; h.x = x; h.z = z; h.c = Math.cos(heading); h.n = Math.sin(heading); h.l = l;
+    // Gun sponsons stand out from the flanks of tanks.
+    h.w = w + (type === 'combatTank' || type === 'siegeTank' ? 0.3 : 0);
+    h.v = v;
+    hulls.push(h);
+    return h;
+  }
+
+  function gatherHulls(root, game) {
     hulls.length = 0;
     const crowd = D.FPIdle.hulls;
     if (!crowd) return hulls;
-    probe.x = root.position.x; probe.z = root.position.z;
+    const X = (probe.x = root.position.x), Z = (probe.z = root.position.z);
     for (const s of crowd.gather(probe)) {
       if (s.unit && s.unit.hp <= 0) continue;
-      const c = Math.cos(s.heading), n = Math.sin(s.heading);
-      const h = pool[hulls.length] || (pool[hulls.length] = {});
-      h.id = s; h.x = s.x; h.z = s.z; h.c = c; h.n = n; h.l = s.hl;
-      // Gun sponsons stand out from the flanks of tanks.
-      h.w = s.hw + (s.type === 'combatTank' || s.type === 'siegeTank' ? 0.3 : 0);
-      h.v = s.speed || 0;
-      hulls.push(h);
+      obstacle(s, s.x, s.z, s.heading, s.hl, s.hw, s.type, s.speed || 0);
+    }
+    if (!game) return hulls;
+    // Burnt-out hulls, for as long as they stand. Each keeps the identity it had alive.
+    const W = game.wrecks && game.wrecks.list;
+    if (W) for (let i = 0; i < W.length; i++) {
+      const r = W[i].key, v = r && r.v;
+      if (!v || !v.obj || !v.u || r.sink >= 0.35) continue;
+      const p = v.obj.position;
+      if (Math.abs(p.x - X) > 16 || Math.abs(p.z - Z) > 16) continue;
+      const d = v.drive, type = v.u.type;
+      const size = D.Crash ? D.Crash.size(type) : d && d.hl ? [d.hl, d.hw] : null;
+      if (size) obstacle(d || r, p.x, p.z, v.hull || 0, size[0], size[1], type, 0);
     }
     return hulls;
   }
@@ -1513,6 +1529,44 @@
     return true;
   }
 
+  // ---------- shots at men who have stepped aside ----------
+
+  const marked = []; // squads with a man off his place
+  const shells = new Map(); // projectile -> { q, i, s }
+  const shift = { x: 0, z: 0 };
+  const offBy = (m) => (m.dodge && m.dodge.on && m.s.holder.visible ? Math.hypot(m.x - m.homeX, m.z - m.homeZ) : 0);
+
+  /** The man of squad q a shot should find: the one who feels the hit, if he is aside. */
+  function pick(q, next) {
+    const ss = q.ss, n = ss.length;
+    let i = n > 1 && ss[1].holder.visible ? (((q.hits || 0) - (next ? 0 : 1) + n) % n) : 0;
+    if (offBy(ss[i].idle) > 0.3) return i;
+    for (let j = 0; j < n; j++) if (offBy(ss[j].idle) > offBy(ss[i].idle)) i = j;
+    return i;
+  }
+
+  /** How far to move a shot at squad q so that it finds man i. Eases out as he falls back in. */
+  function shiftTo(q, i) {
+    const m = q.ss[i].idle, k = q.on ? ease(offBy(m) / 0.25) : 0;
+    if (k <= 0) return null;
+    shift.x = (m.x * q.c + m.z * q.sn) * k; shift.z = (-m.x * q.sn + m.z * q.c) * k;
+    return shift;
+  }
+
+  function squadAt(x, z) {
+    let best = null, bd = 1.2;
+    const now = performance.now();
+    for (let i = marked.length - 1; i >= 0; i--) {
+      const q = marked[i];
+      const dead = q.u.hp <= 0;
+      if (dead && !q.died) q.died = now;
+      if (!q.on || (dead ? now - q.died > 1000 : !q.ss.some((s) => offBy(s.idle) > 0))) { q.marked = false; marked.splice(i, 1); continue; }
+      const d = Math.hypot(q.u.x * 10 - x, q.u.y * 10 - z);
+      if (d < bd) { bd = d; best = q; }
+    }
+    return best;
+  }
+
   // ---------- the world around ----------
 
   const world = { fights: [], by: null, left: 0 };
@@ -1624,8 +1678,9 @@
         q.cx += (vx - q.cx) * kc; q.cz += (vz - q.cz) * kc;
         if (!moving && Math.hypot(q.vx, q.vz) < 0.3) q.vx = q.vz = 0;
       }
-      gatherHulls(root);
+      gatherHulls(root, game);
       q.aside = false;
+      let away = false;
       for (const s of ss) {
         const m = s.idle;
         if (!s.holder.visible) {
@@ -1637,6 +1692,7 @@
         restore(m);
         const aside = dodge(m, q, dt, fresh);
         if (aside && m.dodge.go) q.aside = true;
+        if (aside) away = true;
         stepMan(m, dt, q, near);
         if (D.FPIdle.hulls) note(m, q);
         const was = s.cur;
@@ -1650,6 +1706,9 @@
         leadTurn(m, dt, q);
         react(m, dt, q);
       }
+      if (away && !q.marked) {
+        for (let i = marked.length - 1; i >= 0; i--) { const o = marked[i]; if (o.game !== game || !o.on || (o.u.hp <= 0 && q.seen - o.seen > 2000) || (o.u.hp > 0 && !o.ss.some((e) => offBy(e.idle) > 0))) { o.marked = false; marked.splice(i, 1); } }
+        q.marked = true; q.u = u; q.ss = ss; q.game = game; marked.push(q); }
       // Shots leave from where the first man stands.
       if (q.muzzle === undefined) {
         q.muzzle = root.getObjectByName('muzzle') || null;
@@ -1657,6 +1716,32 @@
       }
       if (q.muzzle) { q.muzzle.position.x = lead.idle.x + q.mzx; q.muzzle.position.z = lead.idle.z + q.mzz; }
       if (lead.at && lead.at.x === null) D.FPSoldiers.plant(ss, root, terrain, dist);
+    },
+
+    /** Shift (x, z) for a shell in flight at unit u, or null. */
+    shellAt(s, u) {
+      if (!marked.length && !shells.size) return null;
+      let e = shells.get(s.id);
+      if (!e) {
+        const q = marked.find((o) => o.u === u);
+        if (!q) return null;
+        if (shells.size > 32) shells.delete(shells.keys().next().value);
+        shells.set(s.id, (e = { q, s, i: pick(q, true) }));
+      }
+      if (offBy(e.q.ss[e.i].idle) < 0.25) e.i = pick(e.q, true);
+      return shiftTo(e.q, e.i);
+    },
+
+    /** Shift (x, z) that brings a shot landing at world (x, z) onto the drawn man, or null. peek leaves a landed shell on record. */
+    shotAt(x, z, peek) {
+      if (!marked.length && !shells.size) return null;
+      for (const [id, e] of shells) {
+        const live = e.q.game.projectiles;
+        if (live && live.includes(e.s)) continue;
+        if (Math.hypot(e.s.tx * 10 - x, e.s.ty * 10 - z) < 0.5) { if (!peek) shells.delete(id); return shiftTo(e.q, e.i) || shiftTo(e.q, pick(e.q, false)); }
+      }
+      const q = squadAt(x, z);
+      return q && shiftTo(q, pick(q, false));
     },
 
     /** Hand the bones back to the mixer, as before a fall. */

@@ -215,6 +215,60 @@ describe('soldier turning and combat reactions', () => {
       assert.ok(home(t), 'back in place');
     });
 
+    // A burnt-out tank as the view registers it with the simulation.
+    const wreck = (t, h) => {
+      t.game.wrecks = { list: [{ key: { sink: 0, v: { obj: { position: { x: h.x, z: h.z } }, u: { type: 'combatTank', hp: 0 }, hull: h.heading, drive: h } } }] };
+      return t.game.wrecks.list[0].key;
+    };
+
+    it('runs round a wreck and falls back in', () => {
+      for (const [dz, heading] of [[0, 0], [0.8, 0.4], [-1, 1.57]]) {
+        const h = tank(68, 50 + dz, heading), t = stage([]);
+        wreck(t, h);
+        t.run(10, 0);
+        let least = 1e9;
+        const r = t.run(260, 7, (now) => { for (const p of now) least = Math.min(least, skin(h, p)); });
+        assert.ok(least > 0.3, 'stays out of the wreck: ' + least);
+        assert.ok(r.jump < 0.25, 'no snapping: ' + r.jump);
+        t.run(150, 7);
+        assert.ok(home(t), 'back in place');
+      }
+    });
+
+    it('goes back to his place once the wreck on it has sunk', () => {
+      const h = tank(50, 151.6, 0), t = stage([]), w = wreck(t, h);
+      t.root.position.z = 150;
+      t.run(60, 0);
+      for (const s of t.ss) assert.ok(skin(h, t.at(s)) > 0.3);
+      w.sink = 0.5;
+      t.run(240, 0);
+      assert.ok(home(t), 'back in place');
+    });
+
+    it('sends shots after the man who stepped aside', () => {
+      const t = stage([tank(50, 50.5, 0.7)]);
+      t.run(30, 0);
+      const near = (o) => Math.min(...t.ss.map((s) => Math.hypot(t.at(s).x - 50 - o.x, t.at(s).z - 50 - o.z)));
+      const o = D.FPIdle.shotAt(50, 50);
+      assert.ok(o && Math.hypot(o.x, o.z) > 1.5 && near(o) < 0.01, 'a round lands on a drawn man');
+      assert.equal(D.FPIdle.shotAt(56, 50), null, 'a round elsewhere is left alone');
+      const shell = { id: 77, tx: 5, ty: 5 };
+      t.game.projectiles = [shell];
+      const fly = Object.assign({}, D.FPIdle.shellAt(shell, t.u));
+      assert.ok(near(fly) < 0.01);
+      // The killing blow still lands where the shell was flying.
+      t.u.hp = 0; t.game.projectiles = [];
+      const end = D.FPIdle.shotAt(50, 50);
+      assert.ok(Math.hypot(end.x - fly.x, end.z - fly.z) < 0.01);
+    });
+
+    it('leaves shots at men in their places alone', () => {
+      const t = stage([tank(60, 58, 0)]);
+      t.u.x = 9; t.u.y = 9;
+      t.run(10, 0);
+      assert.equal(D.FPIdle.shotAt(90, 90), null);
+    });
+
     it('leaves men alone when no hull is in the way', () => {
       const t = stage([tank(60, 58, 0)]);
       t.run(10, 0);

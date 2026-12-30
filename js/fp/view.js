@@ -2045,6 +2045,7 @@
 
   /** What a shot aimed at this spot in the simulation strikes. */
   function struck(mx, my) {
+    if (D.FPIdle && D.FPIdle.hulls && D.FPIdle.shotAt(F().toWorldX(mx), F().toWorldZ(my), true)) return 'soft';
     for (const v of units.values()) {
       if (Math.abs(v.u.x - mx) < 0.25 && Math.abs(v.u.y - my) < 0.25) return v.info.infantry ? 'soft' : 'armor';
     }
@@ -2169,6 +2170,9 @@
     const z = F().toWorldZ(my);
     let best = null;
     let bd = 3;
+    // A soldier who has stepped round a hull is struck where he is drawn.
+    const man = D.FPIdle && D.FPIdle.hulls && D.FPIdle.shotAt(x, z);
+    if (man) return new THREE.Vector3(x + man.x, terrain.heightAt(x + man.x, z + man.z) + (lift || 0), z + man.z);
     const near = (v) => {
       if (!v.drive) return;
       const d = Math.hypot(v.sx - x, v.sz - z);
@@ -2309,6 +2313,9 @@
       if (tv && tv.drive) {
         p.x += (tv.drive.x - tv.sx) * k;
         p.z += (tv.drive.z - tv.sz) * k;
+      } else if (tv && D.FPIdle && D.FPIdle.hulls) {
+        const man = D.FPIdle.shellAt(s, tv.u);
+        if (man) { p.x += man.x * k; p.z += man.z * k; }
       }
       if (wall) {
         p.x += (end.x - F().toWorldX(s.tx)) * k;
