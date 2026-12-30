@@ -772,7 +772,7 @@
   const MAN = 4.3;
   let made = 0;
 
-  // ---------- squads seen from the command camera ----------
+  // ---------- squads seen from the command camera and the ornithopter ----------
   // Each man keeps his own place on the ground and turns where he stands, so a squad
   // that changes course does not wheel about its middle. Brief shoves neither turn
   // the men nor throw them in and out of a run.
@@ -784,34 +784,70 @@
   };
   const wrap = (a) => { a = (a + Math.PI) % (Math.PI * 2); return (a < 0 ? a + Math.PI * 2 : a) - Math.PI; };
   const yawOf = (dx, dz) => Math.atan2(-dx, -dz);
-  const PERMS = [null, [[0]], [[0, 1], [1, 0]], [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]];
-  let frameNo = 0;
+  let frameNo = 0, airFrame = 0; // the tactical map draws its own frames between those of a flight
 
   /** Stand every man in his slot of the formation. */
   function muster(C, x, z, yaw) {
     const sp = C.s * 1.15, c = Math.cos(yaw), s = Math.sin(yaw);
-    const Q = (C.q = { x, z, vx: 0, vz: 0, run: false, go: 0, dwell: 1, aim: 0, head: yaw, lay: yaw, want: yaw, held: 0, seen: frameNo, top: 7, men: [] });
+    const Q = (C.q = { x, z, vx: 0, vz: 0, run: false, go: 0, dwell: 1, aim: 0, head: yaw, lay: yaw, want: yaw, held: 0, seen: frameNo, top: 7, course: yaw, steady: 0, men: [] });
     C.men.forEach((m, i) => {
       const id = (m.look ? m.look[3] * 977 : 3) + i * 13 + 1;
       const ox = (m.x * c + m.z * s) * sp, oz = (-m.x * s + m.z * c) * sp;
-      Q.men.push({ ox, oz, tx: ox, tz: oz, yaw: yaw + m.yaw, rate: 7 + hash(id, 21) * 3, lag: hash(id, 22) * 0.12, dx: 0, dz: 0, hull: null, side: 0, step: 0, id });
+      Q.men.push({ ox, oz, tx: ox, tz: oz, yaw: yaw + m.yaw, rate: 7 + hash(id, 21) * 3, lag: hash(id, 22) * 0.12, dx: 0, dz: 0, hull: null, side: 0, step: 0, drift: 0, id });
     });
     return Q;
   }
 
-  /** Give each man the nearest slot of the formation laid along a new course. */
+  /** Take up a squad again that was out of sight: its men stand as they stood. */
+  function resume(C, Q, x, z, yaw) {
+    Object.assign(Q, { x, z, vx: 0, vz: 0, run: false, go: 0, dwell: 1, aim: 0, head: yaw, want: yaw, held: 0, course: yaw, steady: 0 });
+    Q.men.forEach((M, i) => { M.yaw = yaw + C.men[i].yaw; M.tx = M.ox; M.tz = M.oz; M.dx = M.dz = M.step = M.drift = 0; M.hull = null; });
+    return Q;
+  }
+
+  // Where each squad's men stood when last drawn, so that another view finds them there.
+  let kept = new Map(), keptFor = null;
+  function keep(g, id, C) {
+    if (keptFor !== g) (kept = new Map()), (keptFor = g);
+    if (kept.size > 2000) kept.clear();
+    kept.set(id, C);
+  }
+  function recall(g, id, C) {
+    const O = keptFor === g ? kept.get(id) : null;
+    if (!O || O === C || !O.q || O.q.men.length !== C.q.men.length) return;
+    const k = C.s / O.s;
+    C.q.lay = O.q.lay;
+    C.q.men.forEach((M, i) => { M.ox = M.tx = O.q.men[i].ox * k; M.oz = M.tz = O.q.men[i].oz * k; });
+  }
+
+  /**
+   * On a new course each man runs on in the lane he finds himself in. Only where
+   * one would tread on another's heels do the two ease apart sideways.
+   */
   function reform(C, Q, yaw) {
-    const sp = C.s * 1.15, c = Math.cos(yaw), s = Math.sin(yaw), n = C.men.length;
+    const n = Q.men.length, c = Math.cos(yaw), s = Math.sin(yaw);
     Q.lay = yaw;
-    if (n < 2 || !PERMS[n]) return;
-    const S = C.men.map((m) => [(m.x * c + m.z * s) * sp, (-m.x * s + m.z * c) * sp]);
-    let best = null, low = Infinity;
-    for (const P of PERMS[n]) {
-      let d = 0;
-      for (let i = 0; i < n; i++) d += Math.hypot(S[P[i]][0] - Q.men[i].ox, S[P[i]][1] - Q.men[i].oz);
-      if (d < low) (low = d), (best = P);
+    for (const M of Q.men) (M.tx = M.ox), (M.tz = M.oz);
+    if (n < 2) return;
+    // Across the course (x) and along it (z, growing toward the rear).
+    const L = Q.men.map((M) => ({ M, x: M.ox * c - M.oz * s, z: M.ox * s + M.oz * c })).sort((a, b) => a.x - b.x);
+    const gap = C.s * 0.55;
+    let tight = false;
+    for (let i = 1; i < n; i++) if (L[i].x - L[i - 1].x < gap * 0.8) tight = true;
+    if (!tight) return;
+    const mid = L.reduce((a, l) => a + l.x, 0) / n;
+    for (let it = 0; it < 12; it++) for (let i = 1; i < n; i++) {
+      const lack = gap - (L[i].x - L[i - 1].x);
+      if (lack > 0) (L[i - 1].x -= lack / 2), (L[i].x += lack / 2);
     }
-    for (let i = 0; i < n; i++) (Q.men[i].tx = S[best[i]][0]), (Q.men[i].tz = S[best[i]][1]);
+    // Stay about the middle of the squad and no further out than the formation reaches.
+    const off = L.reduce((a, l) => a + l.x, 0) / n - mid * 0.5, most = C.s * 1.1;
+    for (const l of L) {
+      l.x -= off;
+      const r = Math.hypot(l.x, l.z);
+      if (r > most) l.z *= Math.sqrt(Math.max(0, most * most - l.x * l.x)) / Math.max(1e-6, Math.abs(l.z));
+      l.M.tx = l.x * c + l.z * s; l.M.tz = -l.x * s + l.z * c;
+    }
   }
 
   /** Advance a living squad. `top` is its usual full speed, `face` the yaw its unit looks along. */
@@ -842,20 +878,25 @@
         Q.want = want;
         if (Q.held > (Q.aim > 0 ? (Q.run ? 0.2 : 0.12) : 0.04)) (Q.head = want), (Q.held = 0);
       }
-      if (Q.run && Q.dwell > 0.8 && net > top * 0.5 && Math.abs(wrap(Q.head - Q.lay)) > 1.2) reform(C, Q, Q.head);
+      // Lanes are chosen once the new course has settled.
+      if (Math.abs(wrap(Q.head - Q.course)) < 0.15) Q.steady += dt;
+      else (Q.course = Q.head), (Q.steady = 0);
+      if (Q.run && Q.dwell > 0.8 && Q.steady > 0.3 && net > top * 0.5 && Math.abs(wrap(Q.head - Q.lay)) > 0.5) reform(C, Q, Q.head);
       for (let i = 0; i < Q.men.length; i++) {
         const M = Q.men[i], m = C.men[i];
         // Men close up on their course while running and keep their own stance at rest.
-        const to = Q.head + m.yaw * (Q.run ? 0.3 : Q.aim > 0 ? 0.4 : 1);
+        let to = Q.head + m.yaw * (Q.run ? 0.3 : Q.aim > 0 ? 0.4 : 1);
+        const ex = M.tx - M.ox, ez = M.tz - M.oz, e = Math.hypot(ex, ez);
+        if (Q.run && e > 1e-3 && net > top * 0.35) {
+          // Ease across into his lane, gathering and shedding pace, facing the way he goes.
+          const most = net * 0.15;
+          M.drift = Math.min(most, e * 1.5 + 0.02 * C.s, M.drift + most * 1.5 * dt);
+          const g = Math.min(1, (M.drift * dt) / e);
+          M.ox += ex * g; M.oz += ez * g;
+          to += wrap(yawOf(Q.vx + (ex / e) * M.drift, Q.vz + (ez / e) * M.drift) - yawOf(Q.vx, Q.vz));
+        } else M.drift = 0;
         const d = wrap(to - M.yaw), lim = Math.min(M.rate, Math.abs(d) * 10 + 0.8) * dt;
         M.yaw = wrap(M.yaw + Math.max(-lim, Math.min(lim, d)));
-        if (Q.run) {
-          const ex = M.tx - M.ox, ez = M.tz - M.oz, e = Math.hypot(ex, ez);
-          if (e > 1e-3) {
-            const g = Math.min(1, (Math.min(e * 1.5, net * 0.2) * dt) / e);
-            M.ox += ex * g; M.oz += ez * g;
-          }
-        }
       }
     }
     C.anim = Q.run ? 'run' : Q.aim > 0 ? 'fire' : 'carry';
@@ -1049,6 +1090,7 @@
       burnClock.value = (burnClock.value + dt) % 1000;
       aliveN = 0; wrecksSeen = wreckN; wreckN = 0;
       if (!air && (hullN || dt > 0)) swapHulls(), frameNo++;
+      else if (air && dt > 0) airFrame++;
       drawn.U.uT.value = (drawn.U.uT.value + dt) % 1000;
       for (const b of batches) b.end();
       if (D.AirMen) D.AirMen.end();
@@ -1062,14 +1104,21 @@
 
     animate(v, dt, mps, aiming) {
       const C = v.obj.crowd;
-      if (!air && v.u) {
+      if (v.u) {
         const u = v.u, g = D.Loop && D.Loop.game, def = D.config.units[u.type];
         const pace = g && !g.replay ? Math.max(0.25, Math.min(3, Number(g.speedMult) || 1)) : 1;
-        const p = v.obj.position, face = D.FPFrame.yaw(u.facing || 0);
-        // Back in view after a while: start afresh where the squad now stands.
-        if (C.q && frameNo - C.q.seen > 3) C.q = null;
-        const rate = march(C, Math.max(0, dt), p.x, p.z, mps, ((def && def.speed) || 0.7) * 10 * pace, face, aiming);
-        C.q.seen = frameNo;
+        const p = v.obj.position, face = D.FPFrame.yaw(u.facing || 0), now = air ? airFrame : frameNo;
+        // Back in view after a while: pick up where the squad now stands, its men as they were.
+        if (C.q && now - C.q.seen > 3) resume(C, C.q, p.x, p.z, face);
+        const fresh = !C.q;
+        // The flight hands over speeds at the simulation's own pace.
+        let rate = march(C, Math.max(0, dt), p.x, p.z, air ? mps * pace : mps, ((def && def.speed) || 0.7) * 10 * pace, face, aiming);
+        C.q.seen = now;
+        if (g && (fresh || C.q.lay !== C.laid)) {
+          if (fresh) recall(g, u.id, C);
+          keep(g, u.id, C); C.laid = C.q.lay;
+        }
+        if (air && C.q.run) rate = Math.max(0.8, Math.min(1.8, Math.max(mps, Math.hypot(C.q.vx, C.q.vz) / pace) / (4.5 * AIR_MAN * 1.3 * 0.6)));
         for (let i = 0; i < C.men.length; i++) C.men[i].t += Math.max(0, dt) * (C.q.men[i].step > 0.5 && !C.q.run ? 0.7 : rate);
         return;
       }
@@ -1161,24 +1210,22 @@
       }
       return;
     }
-    if (!air && !C.owner) {
-      if (!v.held && !v.aloft && !v.fallen) return drawSquad(v, o, C, dt);
-      C.q = null;
-    }
+    if (!air && !C.owner && !v.held && !v.aloft && !v.fallen) return drawSquad(v, o, C, dt);
+    // Seen from the air, or taken by a sandworm: each man is where he stood on his own.
+    const Q = C.q || muster(C, o.position.x, o.position.z, o.rotation.y);
     if (C.dead >= 0) C.dead += dt;
     const name = C.dead >= 0 ? 'die' : C.anim;
     const list = C.set[name], dur = crowd.dur[name];
-    const yaw = o.rotation.y, cy = Math.cos(yaw), sy = Math.sin(yaw);
     const grow = air ? reach(o.position, 300, 1.7) : 1;
     const full = !!air && !!D.AirMen && !v.aloft && D.AirMen.wants(C, o.position);
-    for (const m of C.men) {
+    for (let i = 0; i < C.men.length; i++) {
+      const m = C.men[i], M = Q.men[i];
       let f;
       if (C.dead >= 0) f = Math.max(0, Math.min(list.length - 1, Math.floor(((C.dead - m.delay) / (dur * 0.8)) * list.length)));
       else f = Math.floor(((m.t / dur) % 1) * list.length) % list.length;
-      const sp = C.s * 1.15;
-      const x = o.position.x + (m.x * cy + m.z * sy) * sp, z = o.position.z + (-m.x * sy + m.z * cy) * sp;
+      const x = o.position.x + M.ox + M.dx, z = o.position.z + M.oz + M.dz;
       const k = C.s * m.k * grow;
-      tmp2.makeRotationY(yaw + m.yaw).scale(V3(k));
+      tmp2.makeRotationY(M.yaw).scale(V3(k));
       tmp.multiplyMatrices(air || (name === 'die' && f > 3) ? ID : tilt, tmp2).setPosition(x, o.position.y, z);
       if (full) {
         const y = D.AirMen.ground(x, z, o.position, name === 'die');
@@ -1189,6 +1236,16 @@
       (name === 'carry' ? C.set[m.stand][0] : list[f]).add(tmp, C.col, name === 'die' ? 0.5 : air ? 0.9 : 1.1, m.look);
       if (name !== 'die' && !v.aloft) drawn.foot.add(tmp.makeScale(k * 1.2, 1, k * 1.2).setPosition(x, o.position.y + 0.3, z));
     }
+    if (C.dead < 0) aimFrom(v, o, Q, air ? AIR_MAN : MAN);
+  }
+  /** Shots leave from the first man, wherever he stands. */
+  function aimFrom(v, o, Q, reachOut) {
+    if (!v.parts || !v.parts.muzzle) return;
+    const M = Q.men[0], c = Math.cos(o.rotation.y), s = Math.sin(o.rotation.y);
+    const wx = M.ox + M.dx - Math.sin(M.yaw) * reachOut, wz = M.oz + M.dz - Math.cos(M.yaw) * reachOut;
+    const mz = v.parts.muzzle;
+    mz.position.x = wx * c - wz * s; mz.position.z = wx * s + wz * c;
+    mz.updateMatrixWorld(true);
   }
   let fE, fQ, fQ2, fUp, fN, fM;
   function drawSquad(v, o, C, dt) {
@@ -1243,14 +1300,7 @@
         drawn.foot.add(tmp.multiplyMatrices(fM, tmp2).setPosition(p.x + ox, y, p.z + oz));
       }
     }
-    if (!dead && v.parts && v.parts.muzzle) {
-      // Shots leave from the first man, wherever he stands.
-      const M = Q.men[0], c = Math.cos(o.rotation.y), s = Math.sin(o.rotation.y);
-      const wx = M.ox + M.dx - Math.sin(M.yaw) * MAN, wz = M.oz + M.dz - Math.cos(M.yaw) * MAN;
-      const mz = v.parts.muzzle;
-      mz.position.x = wx * c - wz * s; mz.position.z = wx * s + wz * c;
-      mz.updateMatrixWorld(true);
-    }
+    if (!dead) aimFrom(v, o, Q, MAN);
   }
   function V3(k) {
     if (!_v) (_v = new THREE.Vector3()), (ID = new THREE.Matrix4());

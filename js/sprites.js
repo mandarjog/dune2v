@@ -928,7 +928,8 @@
     const c = cached(`s:${type}:${col}:${s.toFixed(1)}:${dir}:${frame}`, s, s, m, (g) => {
       g.translate(s / 2, s / 2);
       const h = q.size * s;
-      const spots = q.at.map((p, i) => ({ x: p[0] * s * dir, y: p[1] * s + h * 0.3, i })).sort((a, b) => a.y - b.y);
+      // Each man turns where he stands; the squad's places stay put.
+      const spots = q.at.map((p, i) => ({ x: p[0] * s, y: p[1] * s + h * 0.3, i })).sort((a, b) => a.y - b.y);
       for (const p of spots) {
         g.fillStyle = 'rgba(20,12,4,0.38)';
         g.beginPath();

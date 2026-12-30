@@ -945,6 +945,78 @@
     if (ss[0].at) ss[0].at.x = null;
   }
 
+  // ---------- men seen from afar ----------
+  // Out of reach of the full behavior each man still keeps his place on the ground
+  // and turns where he stands. The first man remembers the squad's heading in afar.
+
+  function afarOf(ss, root) {
+    const lead = ss[0];
+    if (lead.afar) return lead.afar;
+    const A = (lead.afar = { yaw: root.rotation.y, muzzle: root.getObjectByName('muzzle') || null, mzx: 0, mzz: 0, paced: false });
+    for (const s of ss) {
+      const m = s.idle, p = s.holder.position;
+      s.berth = m ? { x: m.slotX, z: m.slotZ, yaw: m.homeYaw, hx: m.homeX, hz: m.homeZ } : { x: p.x, z: p.z, yaw: s.holder.rotation.y, hx: p.x, hz: p.z };
+    }
+    if (A.muzzle) {
+      const q = lead.squadIdle;
+      if (q && q.muzzle) (A.mzx = q.mzx), (A.mzz = q.mzz);
+      else (A.mzx = A.muzzle.position.x - lead.berth.x), (A.mzz = A.muzzle.position.z - lead.berth.z);
+    }
+    return A;
+  }
+
+  /** Carry distant men against a turn of their root, and on toward their own heading and place. */
+  function holdAfar(ss, root, dt) {
+    const A = afarOf(ss, root), a = wrap(root.rotation.y - A.yaw);
+    A.yaw = root.rotation.y;
+    const c = a ? Math.cos(a) : 1, sn = a ? Math.sin(a) : 0;
+    let moved = !!a;
+    for (let i = 0; i < ss.length; i++) {
+      const h = ss[i].holder, p = h.position, b = ss[i].berth;
+      if (a) {
+        const X = p.x, Z = p.z, hx = b.hx, hz = b.hz;
+        p.x = X * c - Z * sn; p.z = X * sn + Z * c;
+        b.hx = hx * c - hz * sn; b.hz = hx * sn + hz * c;
+        h.rotation.y = wrap(h.rotation.y - a);
+      }
+      if (dt <= 0) continue;
+      const dy = wrap(b.yaw - h.rotation.y);
+      if (Math.abs(dy) > 1e-3) {
+        const lim = Math.min(i ? 6.5 : 8, Math.abs(dy) * 9 + 0.6) * dt;
+        h.rotation.y = wrap(h.rotation.y + clamp(dy, -lim, lim));
+      }
+      // Left aside by a hull or a stroll, he walks back to his place.
+      const ex = b.hx - p.x, ez = b.hz - p.z, e = Math.hypot(ex, ez);
+      if (e > 1e-3) { const k = Math.min(1, (Math.min(3, e * 2 + 0.2) * dt) / e); p.x += ex * k; p.z += ez * k; moved = true; }
+    }
+    if (moved && ss[0].at) ss[0].at.x = null;
+    if (A.muzzle) { A.muzzle.position.x = ss[0].holder.position.x + A.mzx; A.muzzle.position.z = ss[0].holder.position.z + A.mzz; }
+  }
+
+  /** Hand a squad between the near and the far way of holding its ground, without moving a man. */
+  function leaveNear(ss, q, root) {
+    const swing = wrap(root.rotation.y - q.yaw);
+    if (swing) (holdGround(ss, q, swing), (q.yaw = root.rotation.y));
+    afarOf(ss, root).yaw = root.rotation.y;
+    for (const s of ss) {
+      const m = s.idle, x = m.x, z = m.z, yaw = m.yaw;
+      restore(m); calm(m); home(m); m.down = false; m.calm = 0; m.spin = 0;
+      s.berth.hx = m.homeX; s.berth.hz = m.homeZ;
+      s.holder.position.x = x; s.holder.position.z = z; s.holder.rotation.y = yaw;
+    }
+  }
+  function comeNear(ss, q, root) {
+    const A = ss[0].afar;
+    if (!A) return;
+    holdAfar(ss, root, 0);
+    for (const s of ss) {
+      const m = s.idle, b = s.berth, h = s.holder;
+      m.slotX = b.x; m.slotZ = b.z; m.homeYaw = b.yaw; m.homeX = b.hx; m.homeZ = b.hz;
+      m.x = m.tx = h.position.x; m.z = m.tz = h.position.z; m.yaw = h.rotation.y; m.tyaw = b.yaw; m.spin = 0;
+    }
+    if (A.muzzle) (q.muzzle = A.muzzle), (q.mzx = A.mzx), (q.mzz = A.mzz);
+  }
+
   /** Head and shoulders lead the body into a turn. Laid over the clip. */
   function leadTurn(m, dt, q) {
     const want = q.busy && m.low <= 0 ? clamp(wrap(m.tyaw - m.yaw) * 0.7, -0.8, 0.8) : 0;
@@ -2015,8 +2087,9 @@
       if (dist > FAR + (lead.squadIdle && lead.squadIdle.on ? 6 : 0)) {
         if (lead.squadIdle && lead.squadIdle.on) {
           lead.squadIdle.on = lead.squadIdle.aside = false;
-          for (const s of ss) { restore(s.idle); calm(s.idle); home(s.idle); s.idle.down = false; s.idle.calm = 0; }
+          leaveNear(ss, lead.squadIdle, root);
         }
+        holdAfar(ss, root, lead.afar && lead.afar.paced ? 0 : Math.min(dt, 0.25));
         for (const s of ss) D.FPSoldiers.update(s, dt, speed, aiming);
         return;
       }
@@ -2026,8 +2099,9 @@
       if (!q) {
         q = lead.squadIdle = { on: true, busy: false, alert: 0, tx: 0, tz: -10, scan: 0, hp: u.hp, order: u.order, since: 0, still: 0, yaw: root.rotation.y, px: root.position.x, pz: root.position.z, mx: 0, mz: 0, seen: 0 };
         ss.forEach((s, i) => make(s, i, ss));
+        comeNear(ss, q, root);
       }
-      if (!q.on) { q.cd = undefined; q.yaw = root.rotation.y; q.px = root.position.x; q.pz = root.position.z; }
+      if (!q.on) { q.cd = undefined; q.yaw = root.rotation.y; q.px = root.position.x; q.pz = root.position.z; q.swung = 0; comeNear(ss, q, root); }
       q.on = true;
       dt = Math.min(dt, 0.25);
       const swing = wrap(root.rotation.y - q.yaw);
@@ -2042,7 +2116,8 @@
       q.hp = u.hp;
 
       const moving = (q.moving = speed > 0.2);
-      const turned = Math.abs(wrap(root.rotation.y - q.yaw)) > 0.02;
+      const turned = Math.abs(wrap(root.rotation.y - q.yaw) + (q.swung || 0)) > 0.02;
+      q.swung = 0;
       const c = Math.cos(root.rotation.y), sn = Math.sin(root.rotation.y);
       const X = root.position.x - q.px, Z = root.position.z - q.pz;
       q.mx = X * c - Z * sn; q.mz = X * sn + Z * c;
@@ -2111,6 +2186,26 @@
       }
       if (q.muzzle) { q.muzzle.position.x = lead.idle.x + q.mzx; q.muzzle.position.z = lead.idle.z + q.mzz; }
       if (lead.at && lead.at.x === null) D.FPSoldiers.plant(ss, root, terrain, dist);
+    },
+
+    /**
+     * Every frame, also between the sparser updates of distant squads: hold each
+     * man on his ground while the root turns under him.
+     */
+    steady(ss, root, dt) {
+      const lead = ss[0], q = lead.squadIdle;
+      if (q && q.on) {
+        const swing = wrap(root.rotation.y - q.yaw);
+        if (!swing) return;
+        holdGround(ss, q, swing);
+        q.swung = (q.swung || 0) + swing;
+        q.yaw = root.rotation.y;
+        q.c = Math.cos(q.yaw); q.sn = Math.sin(q.yaw);
+        if (q.muzzle) { q.muzzle.position.x = lead.idle.x + q.mzx; q.muzzle.position.z = lead.idle.z + q.mzz; }
+        return;
+      }
+      holdAfar(ss, root, Math.max(0, Math.min(dt, 0.25)));
+      lead.afar.paced = true;
     },
 
     /** Shift (x, z) for a shell in flight at unit u, or null. */

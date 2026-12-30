@@ -1990,6 +1990,7 @@
       if (v.parts.soldiers.length) {
         const ss = v.parts.soldiers;
         for (let i = 1; i < ss.length; i++) ss[i].holder.visible = dist < 60;
+        if (D.FPIdle && D.FPIdle.steady) D.FPIdle.steady(ss, v.obj, dt);
         D.FPSoldiers.plant(ss, v.obj, terrain, dist);
       }
       if (v.parts.soldiers.length && dist < 110) {
