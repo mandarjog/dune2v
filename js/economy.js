@@ -509,6 +509,7 @@
           ty >= b.tileY &&
           ty < b.tileY + b.tileH
         ) {
+          if (D.Orders && D.Orders.stepsOff && D.Orders.stepsOff(game, u)) continue;
           const dest = D.Economy.findEscapeTile(game, b.tileX + b.tileW / 2, b.tileY + b.tileH / 2);
           if (dest) {
             u.x = dest.x;

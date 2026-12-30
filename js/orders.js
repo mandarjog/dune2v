@@ -1151,6 +1151,7 @@
         ? D.Path.nearestWalkable(game.map, u.x, u.y, 5)
         : null;
     if (!n) return false;
+    if (stepsOff(game, u)) return false;
     u.x = n.gx + 0.5;
     u.y = n.gy + 0.5;
     return true;
@@ -1304,6 +1305,222 @@
     u._noProgressSec = 0;
     clearStuck(u);
     return true;
+  }
+
+  const stepping = new WeakMap(); // unit -> its way off a building put down on it, or { retry }
+  const walkers = new WeakMap(); // game -> units walking off, so that the common case skips the lookup
+  let steppers = null;
+
+  /** Whether the ground under `u` is blocked; the cheap test made for every unit each tick. */
+  function onBlocked(map, u) {
+    const x = Math.floor(u.x), y = Math.floor(u.y);
+    if (x < 0 || y < 0 || x >= map.width || y >= map.height) return false;
+    return map.blocked[y * map.width + x] !== 0;
+  }
+
+  /**
+   * Single player: the way off a building that was put down on `u`. Only that
+   * building and the unit's own non-wall buildings may be crossed. Null when
+   * there is none.
+   */
+  function wayOff(game, u) {
+    const map = game.map, w = map.width, x = Math.floor(u.x), y = Math.floor(u.y);
+    const mine = (b) => b.owner === u.owner && b.type !== 'wall';
+    const under = (b) => b.type !== 'concrete' && x >= b.tileX && y >= b.tileY && x < b.tileX + b.tileW && y < b.tileY + b.tileH;
+    const b = (game.buildings || []).find(under);
+    if (!b) return null;
+    const pass = new Set();
+    const open = (o) => { for (let j = 0; j < o.tileH; j++) for (let i = 0; i < o.tileW; i++) pass.add((o.tileY + j) * w + o.tileX + i); };
+    open(b);
+    const start = y * w + x;
+    let from, exits;
+    const search = () => {
+      from = new Map([[start, -1]]);
+      exits = [];
+      const q = [start];
+      for (let h = 0; h < q.length; h++) {
+        const a = q[h] % w, c = (q[h] - a) / w;
+        for (let d = 0; d < 4; d++) {
+          const nx = a + (d === 0 ? 1 : d === 1 ? -1 : 0), ny = c + (d === 2 ? 1 : d === 3 ? -1 : 0), i = ny * w + nx;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= map.height || from.has(i) || Math.abs(nx - x) + Math.abs(ny - y) > 8) continue;
+          const free = D.Map.isWalkable(map, nx, ny);
+          if (!free && !pass.has(i)) continue;
+          from.set(i, q[h]);
+          if (free) exits.push({ tx: nx, ty: ny, i });
+          else q.push(i);
+        }
+      }
+    };
+    search();
+    if (!exits.length) {
+      for (const o of game.buildings) if (o.type !== 'concrete' && mine(o) && Math.abs(o.tileX - x) < 12 && Math.abs(o.tileY - y) < 12) open(o);
+      search();
+      if (!exits.length) return null;
+    }
+    const at = (i) => ({ x: (i % w) + 0.5, y: Math.floor(i / w) + 0.5 });
+    // Whether a straight walk stays on the tiles that may be crossed.
+    const fits = (p, q) => {
+      const n = Math.ceil(Math.hypot(q.x - p.x, q.y - p.y) * 8), end = Math.floor(q.y) * w + Math.floor(q.x);
+      for (let k = 1; k < n; k++) {
+        const i = Math.floor(p.y + ((q.y - p.y) * k) / n) * w + Math.floor(p.x + ((q.x - p.x) * k) / n);
+        if (i !== end && !pass.has(i)) return false;
+      }
+      return true;
+    };
+    // Off its own building a unit looks for open ground. Off a wall or an enemy
+    // building it only steps to the nearest edge, wherever it was headed.
+    const roomy = mine(b) && openGround(game, exits);
+    let pick = null, least = Infinity;
+    for (const e of exits) {
+      const chain = [];
+      for (let k = e.i; k !== start; k = from.get(k)) chain.unshift(at(k));
+      const end = chain[chain.length - 1];
+      const way = fits(u, end) ? [end] : [at(start)].concat(chain);
+      let cost = 0, p = u;
+      for (const q of way) { cost += Math.hypot(q.x - p.x, q.y - p.y); p = q; }
+      if (roomy) {
+        if (!roomy(e.tx, e.ty)) cost += 100;
+        if (unitNear(game, end.x, end.y, 0.6, u)) cost += 0.75;
+      }
+      if (cost < least) { least = cost; pick = way; }
+    }
+    return pick;
+  }
+
+  /** Whether `u` is walking, or is about to walk, off a building put down on it. */
+  function stepsOff(game, u) {
+    if (!D.Map || !game.map || !ownOrders(game) || u.pilot) return false;
+    if (D.Combat && D.Combat.isImmobile && D.Combat.isImmobile(u)) return false;
+    if (leaving.has(u)) return false;
+    const s = stepping.get(u);
+    if (s && s.way) return true;
+    return !D.Map.isWalkable(game.map, Math.floor(u.x), Math.floor(u.y)) && !!wayOff(game, u);
+  }
+
+  /**
+   * Single player, every side alike: a unit caught under a new building walks
+   * off it at once, at its own pace. True while it is busy doing so.
+   */
+  function stepOff(game, u, dt) {
+    const map = game.map;
+    let s = stepping.get(u);
+    if (!s && D.Map.isWalkable(map, Math.floor(u.x), Math.floor(u.y))) return false;
+    if (s && s.way) {
+      const end = s.way[s.way.length - 1];
+      if (!end || !D.Map.isWalkable(map, Math.floor(end.x), Math.floor(end.y))) {
+        stepping.delete(u);
+        steppers.delete(u);
+        if (u.path === s.way) u.path = [];
+        if (u.order && u.order.post) {
+          if (u.order.post.auto) delete u.order.post;
+          else u.order.post.lost = true;
+        }
+        u._lastRepathTick = -999;
+        s = null;
+      }
+    }
+    if (!s || !s.way) {
+      if (D.Map.isWalkable(map, Math.floor(u.x), Math.floor(u.y))) return false;
+      if (leaving.has(u)) {
+        if (leaving.get(u).order === u.order) return false;
+        leaving.delete(u);
+      }
+      const now = game.tick | 0;
+      if (s && now < s.retry && now >= s.retry - 40) return false;
+      const way = wayOff(game, u);
+      if (!way) {
+        stepping.set(u, { retry: now + 40 });
+        return false;
+      }
+      stepping.set(u, (s = { way }));
+      steppers.add(u);
+    }
+    u.path = s.way;
+    D.Orders.followPath(game, u, dt);
+    u._noProgressSec = 0;
+    if (u.stuck) clearStuck(u);
+    return true;
+  }
+
+  /** Whether the straight walk between two points runs well inside a blocked tile. */
+  function runsThrough(map, a, b) {
+    const x0 = Math.floor(a.x), y0 = Math.floor(a.y), x1 = Math.floor(b.x), y1 = Math.floor(b.y);
+    if (x0 === x1 && y0 === y1) return false;
+    if (Math.abs(x1 - x0) <= 1 && Math.abs(y1 - y0) <= 1 && D.Map.isWalkable(map, x1, y1) &&
+        D.Map.isWalkable(map, x1, y0) && D.Map.isWalkable(map, x0, y1)) return false;
+    if (!D.Map.isWalkable(map, x1, y1)) return true;
+    if (clearLine(map, a.x, a.y, b.x, b.y)) return false;
+    const dx = b.x - a.x, dy = b.y - a.y, n = Math.ceil(Math.hypot(dx, dy) * 10);
+    for (let k = 1; k <= n; k++) {
+      const x = a.x + (dx * k) / n, y = a.y + (dy * k) / n, tx = Math.floor(x), ty = Math.floor(y);
+      if (D.Map.isWalkable(map, tx, ty)) continue;
+      // Brushing past a corner is left alone.
+      const fx = x - tx, fy = y - ty, m = 0.1;
+      if ((fx < m && D.Map.isWalkable(map, tx - 1, ty)) || (fx > 1 - m && D.Map.isWalkable(map, tx + 1, ty)) ||
+          (fy < m && D.Map.isWalkable(map, tx, ty - 1)) || (fy > 1 - m && D.Map.isWalkable(map, tx, ty + 1))) continue;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Single player, every side alike: a route laid before a building went up on
+   * it is laid again around that building. With no way around, the route is
+   * dropped and the ordinary recovery takes over.
+   */
+  const mended = new WeakMap(); // unit -> { wp, n }: the leg last checked and how many buildings stood then
+  function mendRoute(game, u) {
+    const map = game.map, path = u.path, wp = path[0];
+    // Once per leg is enough, unless a building has come or gone since.
+    const seen = mended.get(u), n = game.buildings ? game.buildings.length : 0;
+    if (seen && seen.wp === wp && seen.n === n) return;
+    if (seen) { seen.wp = wp; seen.n = n; } else mended.set(u, { wp, n });
+    if (!runsThrough(map, u, wp) && !(path.length > 1 && runsThrough(map, wp, path[1]))) return;
+    if (!D.Map || !D.Path) return;
+    const x = Math.floor(u.x), y = Math.floor(u.y);
+    if (!D.Map.isWalkable(map, x, y) || leaving.has(u) || (stepping.get(u) || {}).way || !ownOrders(game)) return;
+    const o = u.order, end = path[path.length - 1];
+    const free = D.Map.isWalkable(map, Math.floor(end.x), Math.floor(end.y));
+    const moving = o && (o.type === 'move' || o.type === 'attack-move');
+    if (o && o.post && !free) {
+      if (o.post.auto) delete o.post;
+      else o.post.lost = true;
+      u.path = [];
+      return;
+    }
+    let goal = end;
+    if (moving && !free) {
+      // The place itself was built over: stop at the nearest free tile beside it.
+      const taken = new Set();
+      for (const v of game.units) if (v !== u && v.hp > 0 && v.owner === u.owner) {
+        const p = v.order && v.order.x != null ? v.order : v;
+        taken.add(Math.floor(p.y) * map.width + Math.floor(p.x));
+      }
+      const spots = [];
+      for (let j = -4; j <= 4; j++) for (let i = -4; i <= 4; i++) {
+        const tx = Math.floor(end.x) + i, ty = Math.floor(end.y) + j;
+        if (D.Map.isWalkable(map, tx, ty)) spots.push({ tx, ty, c: Math.hypot(tx + 0.5 - end.x, ty + 0.5 - end.y) + 0.05 * Math.hypot(tx - u.x, ty - u.y) + (taken.has(ty * map.width + tx) ? 10 : 0) });
+      }
+      const roomy = spots.length && openGround(game, spots);
+      let best = null;
+      for (const c of spots) if (roomy(c.tx, c.ty) && (!best || c.c < best.c)) best = c;
+      if (best) goal = { x: best.tx + 0.5, y: best.ty + 0.5 };
+    }
+    const way = D.Path.find(map, u.x, u.y, goal.x, goal.y);
+    u._lastRepathTick = game.tick;
+    if (!way || !way.length) {
+      if (o && o.post) {
+        if (o.post.auto) delete o.post;
+        else o.post.lost = true;
+      }
+      u.path = [];
+      return;
+    }
+    const last = way[way.length - 1], prev = way.length > 1 ? way[way.length - 2] : u;
+    if (free && clearLine(map, prev.x, prev.y, end.x, end.y)) way[way.length - 1] = { x: end.x, y: end.y };
+    else if (moving && Math.hypot(last.x - o.x, last.y - o.y) > 0.3) { o.x = last.x; o.y = last.y; }
+    if (runsThrough(map, u, way[0])) way.unshift({ x: x + 0.5, y: y + 0.5 });
+    u.path = way;
   }
 
   /**
@@ -1802,6 +2019,7 @@
   D.Orders = {
     stuckMessage,
     openGround,
+    stepsOff,
     isIdleWorker,
     isIdleArmy,
 
@@ -2197,6 +2415,11 @@
       afoot = false;
       if (D.Pilot && D.Pilot.beginFoot) for (const u of game.units) if (u.pilot && u.hp > 0) { D.Pilot.beginFoot(game, u); afoot = true; }
       posts = !!(D.Combat && D.Entities && game.map) && ownOrders(game);
+      if (posts) {
+        steppers = walkers.get(game);
+        if (!steppers) walkers.set(game, (steppers = new Set()));
+        for (const u of steppers) if (u.hp <= 0) steppers.delete(u);
+      }
 
       for (const u of game.units) {
         if (u.hp <= 0) continue;
@@ -2226,6 +2449,8 @@
             (D.config.units.saboteur && D.config.units.saboteur.hpRegenPerSec) || 0;
           if (regen > 0) u.hp = Math.min(u.hpMax, u.hp + regen * dt);
         }
+
+        if (posts && ((steppers.size && steppers.has(u)) || onBlocked(game.map, u)) && stepOff(game, u, dt)) continue;
 
         // Harvester FSM takes over when harvest order active or internal state active
         if (u.type === 'harvester' && u.harvest && u.order && u.order.type === 'harvest') {
@@ -2606,6 +2831,7 @@
       if (!u.path.length) return;
       if (afoot && D.Pilot.walk(game, u, dt)) return;
       if (game.wrecks) game.wrecks.route(u);
+      if (posts && game.map && game.map.blocked) mendRoute(game, u);
       let remaining = D.Orders.speedOf(game, u) * dt;
       while (remaining > 0 && u.path.length) {
         const wp = u.path[0];
