@@ -779,6 +779,7 @@
     pace: () => 1,
     building(b, v, d) {
       const c = S.camera.position, p = v.obj.position;
+      if (D.AirRoofs) D.AirRoofs.sync(THREE, b, v, game);
       if (Math.abs(p.x - c.x) + Math.abs(p.z - c.z) < 600) D.Command.smoke(game, S.fx, b, v, d);
     },
     light(s) {
@@ -1017,6 +1018,7 @@
     },
     end(dt) {
       D.CmdUnits.end(dt);
+      if (D.AirRoofs) D.AirRoofs.tend(THREE, game, S.buildings);
       if ((cullIn -= dt) <= 0) (cullIn = 0.25), cull();
     },
 
@@ -1056,6 +1058,7 @@
       W.ground.U.uFogOn.value = saved.fog;
       D.CmdUnits.end(0);
       if (D.AirMen) D.AirMen.leave();
+      if (D.AirRoofs) D.AirRoofs.leave();
       D.CmdUnits.setAir(null);
       D.CmdUnits.group().visible = false;
       S.fx.setAir(false);
