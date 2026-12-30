@@ -743,11 +743,13 @@
     /** Smoke from a badly hurt building seen from the ground. */
     smoke(v, fx, dt) {
       const R = v.worn;
+      const own = R && fx.breach && fx.breach(v); // drawn by js/fp/breach.js
       if (!R || R.W.s.x < 0.5 || (R.emit -= dt) > 0) return;
       const hurt = R.W.s.x;
       R.emit = 0.3;
       const p = api.vent(v, new THREE.Vector3());
-      if (p) fx.burn(p.x, p.y, p.z, hurt > 0.7 ? 0.6 : 0.4);
+      if (p && own) fx.breach(v, p, hurt > 0.7 ? 0.6 : 0.4);
+      else if (p) fx.burn(p.x, p.y, p.z, hurt > 0.7 ? 0.6 : 0.4);
     },
   };
   D.FPScars = api;

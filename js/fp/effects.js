@@ -1804,6 +1804,8 @@ const DUST = [0.75, 0.52, 0.32];
       const gunOn = () => !!gunfire && closeUp() && !!D.FPBlastFire.tex && !!D.FPGunfire.tex;
       /** Run the older effect for the inset alone. */
       const forInset = (fn) => { lane = 1; try { fn(); } finally { lane = 0; } };
+      let breach = null; // js/fp/breach.js, made below
+      const breachOn = () => !!breach && gunOn() && fuel.on() && smoke.U.fuelOn.value > 0;
 
       // ---------- lights ----------
       const lights = [];
@@ -1903,6 +1905,10 @@ const DUST = [0.75, 0.52, 0.32];
       bitMesh.setColorAt(0, pc);
       scene.add(bitMesh);
       const pm = new THREE.Matrix4(), pq = new THREE.Quaternion(), pe = new THREE.Euler(), pp = new THREE.Vector3(), ps = new THREE.Vector3();
+      if (D.FPBreach && gunfire && fires && fuel) breach = D.FPBreach.create(THREE, scene, {
+        cloud: (x, y, z, o) => { if (smoke.list.length > 2300) return o; o.lane = 2; return cloud(x, y, z, o); },
+        budget, groundAt, dust: () => GC.bedrock, wind: windV, gun: gunfire.list, flames: smoke.flames, material: bitMesh.material,
+      });
       function bit(b, r, g, bl) {
         if (bits.length >= BITS) bits.shift();
         b.rot = Math.random() * 6;
@@ -1910,6 +1916,7 @@ const DUST = [0.75, 0.52, 0.32];
         b.gg = g;
         b.b = bl;
         b.flat = b.flat || 1;
+        if (lane) b.s = 0; // kept only for its dice; js/fp/breach.js throws its own
         if (K.on) b.s *= 3;
         else if (K.air) b.s *= 1.8;
         bits.push(b);
@@ -2946,6 +2953,11 @@ const DUST = [0.75, 0.52, 0.32];
 
         /** A shell bursting against a building. `n` points out of the wall. */
         wallHit(p, n, heavy, stone) {
+          if (!lane && breachOn()) {
+            forInset(() => plain.wallHit(p, n, heavy, stone));
+            breach.hit(p, n, heavy, stone, cam);
+            return;
+          }
           const s = heavy ? 1.4 : 1, g = groundAt(p.x, p.z, p.y - 3);
           const { x, y, z } = p;
           const grit = stone ? [0.42, 0.37, 0.31] : [0.2, 0.18, 0.16];
@@ -2974,6 +2986,12 @@ const DUST = [0.75, 0.52, 0.32];
           }
           blaze(x + n.x * 2, y, z + n.z * 2, 110 * s, 0.25, 110 * (0.4 + 0.6 * s), 0.8, Math.max(2.5, y - g), 30 + 8 * s);
           smog = Math.min(1, smog + 0.015 * s);
+        },
+
+        /** Keep a building's fire going in js/fp/breach.js; with `p`, leave the older smoke to the inset. */
+        breach(v, p, k) {
+          if (p) { forInset(() => plain.burn(p.x, p.y, p.z, k)); return true; }
+          return breachOn() && breach.feed(v);
         },
 
         /** Something destroyed in an explosion. */
@@ -3273,6 +3291,7 @@ const DUST = [0.75, 0.52, 0.32];
             if (smoke.gun) gunfire.update(dt, cam); else if (gunfire.list.length) gunfire.clear();
           }
           if (fires) fires.update(dt, cam);
+          if (breach) { if (breachOn()) breach.update(dt, cam); else if (breach.busy) breach.clear(); }
           smoke.update(dt, cam);
           glow.update(dt);
 
@@ -3349,6 +3368,7 @@ const DUST = [0.75, 0.52, 0.32];
           shells.clear();
           if (rounds) rounds.clear();
           if (gunfire) gunfire.clear();
+          if (breach) breach.clear();
           smog = 0;
           for (const s of lights) { if (s.glow > 0) unlit(s); s.l.intensity = s.life = 0; }
           for (const m of scorches) {
@@ -3362,6 +3382,7 @@ const DUST = [0.75, 0.52, 0.32];
       };
       const shells = new Map();
       const plain = { muzzle: api.muzzle, impact: api.impact };
+      plain.wallHit = api.wallHit; plain.burn = api.burn;
       return api;
     },
   };
