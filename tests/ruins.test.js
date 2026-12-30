@@ -70,6 +70,42 @@ describe('building ruins', () => {
     }
   });
 
+  it('breaks even a single block into pieces that move apart and end under the ground', () => {
+    const W = world();
+    assert.ok(destroy(W, 3, 0, 'one'));
+    const r = D.FPRuins.stats().list[0];
+    assert.ok(r.parts.length >= 4, 'several pieces');
+    const parts = r.parts.slice();
+    run(0.9);
+    const moved = parts.map((s) => new THREE.Vector3(s.x, s.y + 2, s.z).applyMatrix4(s.holder.matrix).sub(new THREE.Vector3(s.x, s.y + 2, s.z)));
+    assert.ok(moved.some((m) => m.distanceTo(moved[0]) > 0.5), 'pieces move on their own');
+    while (r.age + 0.05 < r.end) D.FPRuins.update(0.05);
+    for (const s of parts) for (const m of s.holder.children) {
+      if (!m.geometry) continue;
+      m.geometry.computeBoundingBox();
+      const bb = m.geometry.boundingBox.clone().applyMatrix4(s.holder.matrix);
+      assert.ok(bb.max.y < 0.5, 'buried before it is removed: ' + bb.max.y);
+    }
+    run(0.2);
+    assert.equal(r.obj, null);
+  });
+
+  it('gives every piece and the heap its own damage', () => {
+    const W = world(), obj = tpl.two.clone(true), worn = { s: new THREE.Vector4() }, bind = () => {};
+    obj.position.set(10, 0, 10); W.scene.add(obj);
+    for (const o of obj.children[0].children) (o.worn = worn), (o.onBeforeRender = bind);
+    W.game.fx.push({ kill: 'building', x: 1, y: 1 });
+    assert.ok(D.FPRuins.fall(THREE, W.game, { obj, info: obj.userData, id: 5 }, terrain, null, { x: 10, z: 40 }));
+    const r = D.FPRuins.stats().list[0];
+    let n = 0;
+    for (const root of [r.obj, r.grp]) root.traverse((o) => {
+      if (!o.isMesh || !o.material.userData.bldg) return;
+      n++;
+      assert.ok(o.worn); assert.equal(o.onBeforeRender, bind);
+    });
+    assert.ok(n > 4);
+  });
+
   it('ignores buildings removed without being destroyed', () => {
     assert.equal(destroy(world(), 1, 0, 'one', false), false);
   });

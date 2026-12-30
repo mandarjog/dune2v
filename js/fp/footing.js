@@ -244,6 +244,8 @@
       cache.set(s.b.id, e);
       banks.push(e.B);
     }
+    F.gone = new Map();
+    for (const [id, e] of F.cache) if (!cache.has(id)) F.gone.set(id, e.B);
     F.cache = cache;
     F.banks = banks;
     let n = 0;
@@ -273,10 +275,35 @@
       const F = live.get(terrain);
       if (!F) return;
       F.cache = new Map();
+      F.gone = null;
       F.banks = [];
       F.key = null;
       F.wait = 0;
       F.mesh.visible = false;
+    },
+    /** The bank just taken from around building `id`, as a mesh of its own that can settle away. */
+    take(terrain, id) {
+      const F = live.get(terrain), B = F && F.gone && F.gone.get(id);
+      if (!B || !(B.grow > 0)) return null;
+      F.gone.delete(id);
+      const T = F.THREE, geo = new T.BufferGeometry(), R = ROWS.length, idx = [], full = B.grow;
+      for (const [name, f, size] of ATTRS) geo.setAttribute(name, new T.BufferAttribute(B[f], size));
+      for (let c = 0; c < B.C; c++) {
+        const a = c * R, b = ((c + 1) % B.C) * R;
+        for (let r = 0; r < R - 1; r++) idx.push(a + r, a + r + 1, b + r, b + r, a + r + 1, b + r + 1);
+      }
+      geo.setIndex(idx);
+      const mesh = new T.Mesh(geo, F.mesh.material);
+      mesh.receiveShadow = true; mesh.frustumCulled = false; mesh.renderOrder = -1;
+      F.mesh.parent.add(mesh);
+      return {
+        mesh,
+        settle(k) {
+          shape(B, full * (1 - k));
+          for (const name of ['position', 'normal', 'bank']) geo.attributes[name].needsUpdate = true;
+        },
+        dispose() { mesh.removeFromParent(); geo.dispose(); },
+      };
     },
     /** Keep the banks in step with the buildings standing on this ground. */
     sync(THREE, game, terrain, views) {
