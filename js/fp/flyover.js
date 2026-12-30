@@ -217,13 +217,13 @@
   }
 
   const LIFT_V = FIELD_GLSL.replace('uniform vec2 uEdge;', 'uniform vec2 uEdge; uniform sampler2D tN;') + (D.AirLand ? D.AirLand.TAME_V : 'vec3 dropAt(vec2 p){ return vec3(0.0); } float held(vec2 p, float y){ return y; }') + `
-    float gWay = 0.0; varying float vWay;`;
+    float gWay = 0.0; varying float vWay;` + (D.AirLand ? D.AirLand.RIM_GLSL : '');
   const GROUND_V = `
     transformed.y = held(position.xz, transformed.y);
     gWay = giveWay(position.xz); vWay = gWay;
-    if (gWay > 0.0) transformed.y = mix(transformed.y, outAt(position.xz).r, gWay);`;
+    if (gWay > 0.0) transformed.y = mix(transformed.y, outAt(position.xz).r, gWay);` + (D.AirLand ? D.AirLand.RIM_CUT : '');
   const STONE_V = `
-    if (dropAt(position.xz).z > 0.01) transformed.y = -60.0;
+    if (dropAt(position.xz).z > 0.01) transformed.y = -60.0;` + (D.AirLand ? D.AirLand.RIM_BURY : '') + `
     gWay = giveWay(position.xz); vWay = gWay;
     if (gWay > 0.0) {
       float under = textureLod(tRel0, churnUv(position.xz, uField), 0.0).r;
@@ -281,6 +281,7 @@
       ['vec2 nx = texture(tB, vec3(q.z, q.y, 4.0)).xy * 2.0 - 1.0, nz = texture(tB, vec3(q.x, q.y, 4.0)).xy * 2.0 - 1.0;', 'vec2 nx = tapN(4.0, q.zy, qx.zy, qy.zy), nz = tapN(4.0, q.xy, qx.xy, qy.xy);'],
       ['vec2 cn = cny * w3.y + vec2(nx.y, nx.x) * w3.x + nz * w3.z;', 'vec2 cn = cny * w3.y + vec2(0.0, nx.x) * w3.x + vec2(nz.x, 0.0) * w3.z;'],
       ['float cm = smoothstep(0.3, 0.42,', 'float cm = smoothstep(0.3 - soft * 0.15, 0.42 + soft * 0.15,'],
+      ...(D.AirLand ? [['col = mix(col, cc, cm);', D.AirLand.RIM_TINT + ' col = mix(col, cc, cm);']] : []),
       ['dn = mix(dn, cn * 1.5, cm);', 'dn = mix(dn, cn * 1.5, cm); wallY = mix(wallY, (nx.y * w3.x + nz.y * w3.z) * 1.3, cm);'],
       ['\n    }\n    if (uPits > 0.5 && G.a > 0.004) {', `
       // Beyond the shadow map, let the relief shade itself further out.
@@ -306,10 +307,10 @@
       gR = mix(gR, orr, k);
       gSh = mix(gSh, gLand, k);
       gE *= 1.0 - k;
-    }`],
+    }` + (D.AirLand ? D.AirLand.RIM_SHADE : '')],
     ]);
 
-    const ground = make('fly-ground', LIFT_V, '', HEAD + OUTER + gh + 'uniform sampler2D tRel0; varying float vWay;', gb, S.groundLift + GROUND_V);
+    const ground = make('fly-ground', LIFT_V, '', HEAD + OUTER + gh + 'uniform sampler2D tRel0; varying float vWay;' + (D.AirLand ? D.AirLand.RIM_GLSL : ''), gb, S.groundLift + GROUND_V);
 
     // ---- broken stone ----
     const sb = sub(S.stoneBody, [
@@ -321,9 +322,10 @@
       ['vec2 nz = texture(tB, vec3(su, 4.0)).xy * 2.0 - 1.0;', ''],
       ['rc *= 1.0 + sin(q.y * 6.0 + a.g * 4.0) * 0.1 * steep;', 'rc *= 1.0 + sin(q.y * 2.5 + a.g * 4.0) * 0.1 * steep * (1.0 - smoothstep(0.2, 0.8, gFoot));'],
       ['gR = 0.82;', 'gR = 0.95;'],
+      ...(D.AirLand ? [['rc = warm(rc, a.b - 0.5)', D.AirLand.RIM_TINT_STONE + ' rc = warm(rc, a.b - 0.5)']] : []),
       ['vec3(nz.x, nz.y, -nz.x) * steep * 0.8);', 'sideN * steep * 1.1);\n    gN = normalize(mix(normalize(gN), n, soft * 0.6));'],
     ]);
-    const stone = make('fly-stone', 'attribute vec4 st; varying vec4 vSt;' + LIFT_V + 'uniform sampler2D tRel0;', 'vSt = st;', HEAD + S.stoneHead + 'varying float vWay;', sb, S.stoneLift + STONE_V);
+    const stone = make('fly-stone', 'attribute vec4 st; varying vec4 vSt;' + LIFT_V + 'uniform sampler2D tRel0;', 'vSt = st;', HEAD + S.stoneHead + 'varying float vWay;' + (D.AirLand ? D.AirLand.RIM_GLSL : ''), sb + (D.AirLand ? D.AirLand.RIM_SHADE : ''), S.stoneLift + STONE_V);
     const sunk = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
     sunk.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, U);
@@ -343,7 +345,7 @@
     vec3 on = normalize(vec3(O.b, sqrt(max(0.05, 1.0 - dot(O.ba, O.ba))), O.a));
     vec3 oc; outerSurf(vW, on, O.g, wdx, wdy, oc, gN, gR);
     diffuseColor.rgb = oc; gE = vec3(0.0); gSh = gLand;`, D.AirLand ? D.AirLand.SINK : '');
-    const loose = make('fly-loose', 'attribute vec4 st; varying vec4 vSt;', 'vSt = st;', HEAD + S.stoneHead, sb, '');
+    const loose = make('fly-loose', 'attribute vec4 st; varying vec4 vSt;', 'vSt = st;', HEAD + S.stoneHead + (D.AirLand ? D.AirLand.RIM_GLSL : ''), sb, '');
     const land = (key, vh, vb, fh, fb) => make(key, vh, vb, AIR_GLSL + 'uniform sampler2D tVeil; uniform float uVeil; uniform float uClock;' + fh, fb);
     return { ground, stone, loose, sunk, sunkStone, outer, land };
   }
@@ -530,7 +532,7 @@
       group.add(m);
     }
     group.add(boulders(THREE, loose, heightAt, (x, z) => ROCK[Math.min(N - 1, Math.max(0, ((z - oz) / cell) | 0)) * N + Math.min(N - 1, Math.max(0, ((x - ox) / cell) | 0))], W, H));
-    let L = null;
+    let L = null, escarp = null;
     if (land) {
       const under = (x, z) => {
         const e = Math.max(-x, x - W, -z, z - H);
@@ -538,9 +540,11 @@
         return e < 90 ? mix(ground.heightAt(x, z), heightAt(x, z), sstep(32, 90, e)) : heightAt(x, z);
       };
       L = D.AirLand.build(THREE, W, H, under, rim, land, blur);
+      escarp = D.AirLand.buildRim(THREE, W, H, under, rim, land, blur, L);
+      if (escarp) group.add(escarp.group);
       group.add(L.group);
     }
-    return { group, tex, rect: new THREE.Vector4(ox, oz, 1 / span, 1 / span), heightAt, land: L };
+    return { group, tex, rect: new THREE.Vector4(ox, oz, 1 / span, 1 / span), heightAt, land: L, escarp };
   }
 
   /** Fallen blocks strewn over the rock just beyond the map. */
@@ -699,6 +703,7 @@
     world.outer.group.traverse((o) => o.geometry && o.geometry.dispose());
     world.outer.tex.dispose();
     if (world.outer.land) world.outer.land.mat.dispose();
+    if (world.outer.escarp) world.outer.escarp.mat.dispose();
     for (const m of Object.values(world.mats)) if (m.dispose) m.dispose();
     for (const t of world.tex) t.dispose();
     world = null;
@@ -725,17 +730,19 @@
       uSun: { value: new THREE.Vector3(0, 1, 0) },
       uOut: { value: new THREE.Vector4() }, tOut: { value: null }, uEdge: G.uMap,
       tVeil: { value: tVeil }, uVeil: { value: 0 }, uClock: { value: 0 },
+      tRim: { value: null }, uRim: { value: new THREE.Vector4() },
     });
     const mats = materials(THREE, U);
     const outer = outerWorld(THREE, tamed ? Object.assign({}, ground, { heightAt: tamed.heightAt }) : ground, map, mats.outer, mats.loose, D.AirLand ? mats.land : null);
     if (outer.land) Object.assign(U, outer.land.U);
+    if (outer.escarp) Object.assign(U, outer.escarp.U);
     U.tOut.value = outer.tex;
     U.uOut.value.copy(outer.rect);
     const parts = ground.group.children.filter((o) => o !== ground.kit.far).map((o) => {
       o.geometry.computeBoundingBox();
       return { o, box: o.geometry.boundingBox.clone(), mat: o.material, depth: o.customDepthMaterial, cast: o.castShadow, stone: o.material === ground.kit.stone };
     });
-    world = { ground, map, U, mats, outer, parts, veil, tamed, veilNow: new Float32Array(map.width * map.height), tex: [tVeil, tF, tG].concat(tRel !== G.tRel.value ? [tRel] : [], outer.land ? [outer.land.tex] : [], tamed ? [tamed.drop] : []), ms: performance.now() - t0 };
+    world = { ground, map, U, mats, outer, parts, veil, tamed, veilNow: new Float32Array(map.width * map.height), tex: [tVeil, tF, tG].concat(tRel !== G.tRel.value ? [tRel] : [], outer.land ? [outer.land.tex] : [], outer.escarp ? [outer.escarp.tex] : [], tamed ? [tamed.drop] : []), ms: performance.now() - t0 };
     return world;
   }
 
@@ -925,6 +932,7 @@
           if (st) add(st.o.geometry, W.mats.stone);
           for (const o of [W.outer.group.children[0], W.outer.group.children[W.outer.group.children.length - 1]]) add(o.geometry, o.material);
           if (W.outer.land && W.outer.land.group.children[0]) probe.add(new THREE.Mesh(W.outer.land.group.children[0].geometry, W.outer.land.mat));
+          if (W.outer.escarp && W.outer.escarp.group.children[0]) probe.add(new THREE.Mesh(W.outer.escarp.group.children[0].geometry, W.outer.escarp.mat));
           add(handles.backdrop.sky.geometry, B.sky);
           add(handles.backdrop.horizon.geometry, B.hor);
           if (D.FPCraft) probe.add(D.FPCraft.get(THREE, D.Game.me(g)).clone());
@@ -950,6 +958,7 @@
         setup(D.FP.debug().THREE);
         worldFor(ground, g.map);
         const ride = Object.assign({}, ground, { heightAt: world.tamed ? world.tamed.rideAt : ground.rideAt });
+        if (world.outer.escarp) ride.heightAt = world.outer.escarp.ride(ride.heightAt);
         S = D.FP.command.take(owner, ride);
       } catch (e) {
         failed = true;

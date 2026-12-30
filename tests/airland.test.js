@@ -61,3 +61,49 @@ describe('country beyond the map in flight', () => {
     assert.equal(t.heightAt(-90, -90), 10);
   });
 });
+
+describe('escarpment behind the rim in flight', () => {
+  const out = (W, H, x, z) => { const a = Math.max(-x, x - W), b = Math.max(-z, z - H); return a > 0 && b > 0 ? Math.hypot(a, b) : Math.max(a, b); };
+  // A field ringed by a 12 m embankment.
+  const bank = (W, H) => (x, z) => { const e = out(W, H, x, z); return e < -12 ? 0 : e < 0 ? e + 12 : e < 60 ? 12 : e < 90 ? 12 - ((e - 60) * 7) / 30 : 5; };
+  const rimOf = (W, H, has) => D.AirLand.buildRim(THREE, W, H, bank(W, H), has, () => new THREE.MeshStandardMaterial(), D.CmdTerrain.util.blur, null);
+
+  it('varies in height along the rim and stays off the field', () => {
+    const W = 640, H = 640, R = rimOf(W, H, () => 1);
+    assert.ok(R.group.children.length > 0 && R.group.children.length <= 8);
+    for (const m of R.group.children) {
+      assert.ok(!m.castShadow && !m.material.transparent);
+      const P = m.geometry.attributes.position.array;
+      for (let i = 0; i < P.length; i += 3) {
+        assert.ok(Number.isFinite(P[i + 1]));
+        assert.ok(out(W, H, P[i], P[i + 2]) > -14, 'rock over the field');
+      }
+    }
+    const tops = [];
+    for (let u = 20; u < W - 20; u += 20) { let t = 0; for (let e = 0; e < 200; e += 8) t = Math.max(t, R.heightAt(u, -e)); tops.push(t); }
+    assert.ok(Math.max(...tops) > 25 && Math.max(...tops) - Math.min(...tops) > 10);
+    assert.ok(Math.max(...tops) < 70);
+  });
+
+  it('leaves heights inside the map and the ground under its boulders alone', () => {
+    const W = 480, H = 640, R = rimOf(W, H, () => 1), g = bank(W, H), ride = R.ride(g);
+    for (let x = 0; x <= W; x += 5) for (const z of [0, 3, 10, 200, H]) assert.equal(ride(x, z), g(x, z));
+    const { width, height, data } = R.tex.image, U = R.U.uRim.value, dec = THREE.DataUtils.fromHalfFloat;
+    let cut = 0;
+    for (let j = 0; j < height; j++) for (let i = 0; i < width; i++) {
+      const k = (j * width + i) * 4, e = out(W, H, U.x + (i + 0.5) / width / U.z, U.y + (j + 0.5) / height / U.w);
+      if (dec(data[k]) > 0) { cut++; assert.ok(e > D.AirLand.RIM_KEEP); }
+      if (dec(data[k + 2]) > 0.5) assert.ok(e > D.AirLand.RIM_KEEP);
+    }
+    assert.ok(cut > 0 && D.AirLand.RIM_KEEP > 12);
+  });
+
+  it('is absent where no cliffs bound the map', () => {
+    assert.equal(rimOf(640, 640, () => 0), null);
+    const R = rimOf(640, 640, (x) => (x > 320 ? 1 : 0));
+    for (const m of R.group.children) {
+      const P = m.geometry.attributes.position.array;
+      for (let i = 0; i < P.length; i += 3) assert.ok(P[i] > 200);
+    }
+  });
+});

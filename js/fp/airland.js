@@ -279,7 +279,7 @@
     vec3 stone = mix(vec3(0.225, 0.145, 0.097), vec3(0.35, 0.245, 0.168), smoothstep(0.3, 0.7, fm));
     stone *= mix(vec3(1.0), vec3(1.06, 0.95, 0.9), smoothstep(0.4, 0.65, n1.r));
     stone *= mix(1.0, 0.86 + 0.28 * fb, steep);
-    vec3 col = stone * clamp(1.0 + tone * 0.2, 0.55, 1.5) * (0.9 + 0.2 * n2.g);
+    vec3 col = stone * clamp(1.0 + tone * mix(0.13, 0.22, steep), 0.55, 1.5) * (0.88 + 0.24 * n2.g);
 
     float rel = mix(0.7, 1.0, steep);
     vec3 cN = normalize(cn + (c1.xyz * 1.1 + c2.xyz * 0.6) * rel);
@@ -606,5 +606,428 @@
   /** Sine of the elevation at which the desert, seen from height y, has given way to the ranges. */
   const dip = (y) => { const h = Math.max(0, y - 4); return -h / Math.hypot(FOOT, h); };
 
-  D.AirLand = { NEAR, REACH, FOOT, LAND_GLSL, RANGE_GLSL, TAME_V, SINK_V, SINK, layout, build, dip, tame };
+  // ---------- the rim of the map ----------
+  // The map's border cliffs make a straight embankment of one height and width. For the flight
+  // its face and boulders stay, and behind them the embankment gives way to an escarpment:
+  // tables close behind the rim, buttes set back in open bays, and spurs running outward.
+  const RIM_OUT = 270; // how far beyond the map the escarpment may reach
+  const RIM_KEEP = 22; // the face of the old rim and the boulders soldiers walk round stay as they are out to here
+
+  const RIM_GLSL = `
+    uniform sampler2D tRim; uniform vec4 uRim;
+    vec4 rimAt(vec2 p){ return textureLod(tRim, (p - uRim.xy) * uRim.zw, 0.0); }`;
+  // Red: how far the old embankment is let down. Green: the floor it comes down to.
+  // Blue: 1 where stones are buried, up to 0.4 for sand drifted over the kept face. Alpha: shade.
+  const RIM_CUT = 'if (uRim.z > 0.0) { vec4 rq = rimAt(position.xz); if (rq.r > 0.0) transformed.y = mix(transformed.y, min(transformed.y, rq.g), rq.r); }';
+  const RIM_BURY = 'if (uRim.z > 0.0 && rimAt(position.xz).b > 0.7) transformed.y = -60.0;';
+
+  const RIM_HEAD = ROCK_HEAD + `
+    varying vec2 vR; // x: share of blown sand, y: height above the floor of the field
+    vec4 rimTap(float L, vec3 p, vec3 bw, vec3 dx, vec3 dy, float s) {
+      vec4 r = vec4(0.0);
+      if (bw.x > 0.0) r += textureGrad(tA, vec3(p.zy / s, L), dx.zy / s, dy.zy / s) * bw.x;
+      if (bw.z > 0.0) r += textureGrad(tA, vec3(p.xy / s, L), dx.xy / s, dy.xy / s) * bw.z;
+      if (bw.y > 0.0) r += textureGrad(tA, vec3(p.xz / s, L), dx.xz / s, dy.xz / s) * bw.y;
+      return r;
+    }`;
+
+  const RIM_BODY = `
+    vec3 cn = normalize(vWN);
+    vec2 wp = vW.xz;
+    vec3 cdx = dFdx(vW), cdy = dFdy(vW);
+    float px = max(length(cdx), length(cdy));
+    vec4 n1 = textureGrad(tN, wp / 410.0, cdx.xz / 410.0, cdy.xz / 410.0);
+    vec4 n2 = textureGrad(tN, wp / 97.0 + 0.37, cdx.xz / 97.0, cdy.xz / 97.0);
+    vec4 n3 = textureGrad(tN, wp / 29.0 + 0.71, cdx.xz / 29.0, cdy.xz / 29.0);
+    vec3 bw = pow(abs(cn), vec3(5.0)); bw /= (bw.x + bw.y + bw.z);
+    bw = max(bw - 0.08, 0.0); bw /= (bw.x + bw.y + bw.z);
+    vec4 c1 = cragAt(vW, bw, cdx, cdy, 1.0 / 52.0, 0.13);
+    float k2 = 1.0 - smoothstep(0.35, 1.0, px);
+    vec4 c2 = vec4(0.0);
+    if (k2 > 0.0) c2 = cragAt(vW, bw, cdx, cdy, 1.0 / 17.0, 0.61) * k2;
+    float tone = c1.w + c2.w * 0.6;
+    float steep = smoothstep(0.08, 0.35, 1.0 - cn.y);
+    // Grain of the scanned cliff face, and of scree on the slopes.
+    vec4 fa = rimTap(4.0, vW, bw, cdx, cdy, 21.0);
+    const mat2 R = mat2(0.8628, 0.5055, -0.5055, 0.8628);
+    vec2 guv = R * wp / 13.0, gx = R * cdx.xz / 13.0, gy = R * cdy.xz / 13.0;
+    vec4 ga = textureGrad(tA, vec3(guv, 3.0), gx, gy);
+    vec2 gn2 = transpose(R) * ((textureGrad(tB, vec3(guv, 3.0), gx, gy).xy * 2.0 - 1.0) * vec2(1.0, -1.0));
+    vec4 ta = textureGrad(tA, vec3(wp.yx / 31.0, 1.0), cdx.zx / 31.0, cdy.zx / 31.0);
+
+    float along = (wp.x + wp.y * 0.7) / 700.0;
+    float fy = vW.y / 95.0 + (n1.g - 0.5) * 0.3 + c1.w * 0.006;
+    float fm = textureGrad(tN, vec2(fy, along), vec2(cdx.y / 95.0, 0.0), vec2(cdy.y / 95.0, 0.001)).r;
+    float fb = textureGrad(tN, vec2(fy * 2.7 + 0.4, along * 2.0), vec2(cdx.y / 35.0, 0.0), vec2(cdy.y / 35.0, 0.001)).g;
+    vec3 stone = mix(vec3(0.185, 0.118, 0.08), vec3(0.29, 0.195, 0.132), smoothstep(0.3, 0.7, fm));
+    stone *= mix(vec3(1.0), vec3(1.06, 0.95, 0.9), smoothstep(0.4, 0.65, n1.r));
+    stone *= mix(1.0, 0.84 + 0.32 * fb, steep);
+    vec4 grain = mix(ta, fa, steep);
+    vec3 col = stone * clamp(1.0 + tone * mix(0.13, 0.22, steep), 0.55, 1.5) * (0.88 + 0.24 * n2.g);
+    col *= clamp(1.0 + (grain.r - 0.5) * 1.1, 0.5, 1.6) * mix(0.8, 1.1, smoothstep(0.1, 0.8, grain.g));
+    col = warm(col, (grain.b - 0.5) * 0.6);
+
+    vec3 cN = normalize(cn + (c1.xyz * 1.15 + c2.xyz * 0.7) * mix(0.55, 1.05, steep));
+    cN = normalize(cN + vec3(0.0, (fb - 0.5) * 0.8 * steep, 0.0));
+    float rag = tone * 0.07 + (n2.r - 0.5) * 0.35 + (n3.g - 0.5) * 0.2;
+    float scree = smoothstep(0.72, 0.93, mix(cn.y, cN.y, 0.5) + rag);
+    vec3 grit = mix(uSand * 0.7, uRock * 1.05, 0.5) * clamp(1.0 + (ga.r - 0.5) * 1.3, 0.5, 1.6) * clamp(1.0 + tone * 0.1, 0.75, 1.3) * (0.9 + 0.2 * n2.g);
+    grit = warm(grit, (ga.b - 0.5) * 0.7);
+    // Caps keep more bare rock than the fans below them.
+    float capK = smoothstep(6.0, 14.0, vR.y);
+    scree *= mix(0.85, 0.25 + 0.6 * smoothstep(0.42, 0.58, n2.g * 0.7 + n1.r * 0.3), capK);
+    col = mix(col, grit, scree);
+    cN = normalize(mix(cN, normalize(cn + vec3(gn2.x, 0.0, gn2.y) * 1.1 + c1.xyz * 0.4), scree * 0.8));
+
+    vec3 sand = uSand * (0.88 + 0.24 * n1.r) * (0.95 + 0.1 * n2.g) * 0.97;
+    float lie = smoothstep(0.7, 0.92, cn.y);
+    float drift = smoothstep(0.42, 0.62, vR.x * lie + rag * 1.1 + (ga.g - 0.5) * 0.35 + (n3.r - 0.5) * 0.3);
+    float foot = max(drift, (1.0 - smoothstep(0.15, 2.0, vE.z + rag * 2.0)) * smoothstep(0.5, 0.8, cn.y));
+    foot = max(foot, 1.0 - smoothstep(0.0, 0.5, vE.z));
+    col = mix(col, sand, foot);
+    gN = normalize(mix(cN, normalize(mix(cn, vec3(0.0, 1.0, 0.0), 0.35) + vec3(gn2.x, 0.0, gn2.y) * 0.15), foot));
+    float eK = smoothstep(0.0, 6.0, vE.z) * (1.0 - foot * 0.6);
+    col *= mix(1.0, mix(0.86, 1.06, smoothstep(0.55, 1.05, vE.x)), eK) * (1.0 + 0.12 * vE.w * eK);
+    float turn = dot(gN, uSun) - dot(cn, uSun);
+    eDirect = mix(1.0, mix(0.25, 1.15, vE.y), uLandLow) * clamp(1.0 + turn * 0.7 * eK, 0.65, 1.35);
+    eAmb = mix(mix(0.74, 1.35, smoothstep(0.55, 1.05, vE.x)), mix(0.9, 1.2, smoothstep(0.5, 1.08, vE.x)), uLandLow) * (1.0 + mix(0.26, 0.12, uLandLow) * vE.w * eK);
+    eAmb = mix(1.0, eAmb, 0.3 + 0.7 * eK);
+    diffuseColor.rgb = col; gR = mix(0.95, 1.0, foot); gE = vec3(0.0);`;
+
+  /** Tables and buttes of rock behind the rim, in loose groups with open saddles between. */
+  function headlands(W, H) {
+    const seed = Math.floor(W * 7 + H * 13) + 5;
+    let k = 0;
+    const rnd = () => hash(seed + k++, 4243);
+    const list = [];
+    // Each side: origin, direction along, direction outward, length.
+    const sides = [[0, 0, 1, 0, 0, -1, W], [W, 0, 0, 1, 1, 0, H], [W, H, -1, 0, 0, 1, W], [0, H, 0, -1, -1, 0, H]];
+    const add = (S, u, out, ra, ro, top, turn) => {
+      const x = S[0] + S[2] * u + S[4] * out, z = S[1] + S[3] * u + S[5] * out;
+      const bearing = Math.atan2(z - H / 2, x - W / 2);
+      const low = 1 - 0.3 * smooth(0.6, 0.97, Math.cos(bearing - SUN_AZ));
+      const ang = Math.atan2(S[3], S[2]) + turn;
+      list.push({ x, z, ax: Math.cos(ang), az: Math.sin(ang), ra, ro, top: top * low * 1.12, tilt: (rnd() - 0.5) * 0.16, s: rnd() * 90 });
+    };
+    let n = Math.floor(rnd() * 4);
+    for (const S of sides) {
+      const len = S[6];
+      let u = -60 + rnd() * 80;
+      while (u < len + 20) {
+        const kind = n++ % 4, sg = rnd() < 0.5 ? -1 : 1, v = 0.85 + rnd() * 0.3;
+        if (kind === 0) {
+          // A broad table rising straight out of the rim, with a lower wing.
+          add(S, u + 110, 45, 140 * v, 66, 36 * v, (rnd() - 0.5) * 0.3);
+          add(S, u + 110 + sg * 140, 80, 65, 45, 24 * v, sg * 0.5);
+          add(S, u + 100 - sg * 40, 120, 60, 45, 26, sg * 0.8);
+          u += 290 * v;
+        } else if (kind === 1) {
+          // A spur running out into the desert.
+          add(S, u + 60, 95, 100 * v, 48, 32 * v, 1.0 * sg + (rnd() - 0.5) * 0.5);
+          add(S, u + 60 + sg * 60, 30, 65, 42, 24, sg * 0.3);
+          u += 200;
+        } else if (kind === 2) {
+          // Buttes set back behind an open bay.
+          add(S, u + 70, 115, 60 * v, 46, 40 * v, rnd() * 3);
+          add(S, u + 70 + sg * 90, 95, 34, 30, 28, rnd() * 3);
+          add(S, u + 70 - sg * 75, 150, 45, 34, 24, rnd() * 3);
+          u += 210;
+        } else {
+          // A lower broken shelf.
+          add(S, u + 80, 32, 90 * v, 46, 23 * v, (rnd() - 0.5) * 0.4);
+          add(S, u + 80 + sg * 60, 100, 60, 42, 30 * v, -sg * 0.6);
+          u += 210;
+        }
+        u += 10 + rnd() * 60;
+      }
+    }
+    return list;
+  }
+
+  /** Height of one table above its footing: talus, a sheer fluted wall, a bench and a level cap. */
+  function table(m, x, z) {
+    const dx = x - m.x, dz = z - m.z;
+    const na = (dx * m.ax + dz * m.az) / m.ra, no = (dz * m.ax - dx * m.az) / m.ro;
+    if (na > 1.8 || na < -1.8 || no > 1.8 || no < -1.8) return 0;
+    const r0 = Math.pow(Math.pow(Math.abs(na), 3) + Math.pow(Math.abs(no), 3), 1 / 3);
+    if (r0 > 1.8) return 0;
+    const per = (m.ra + m.ro) * 0.5, ang = Math.atan2(no, na), ca = Math.cos(ang), sa = Math.sin(ang);
+    const lobe = (noise(ca * 1.5 + m.s, sa * 1.5 + m.s * 0.7) - 0.5) * 0.7 + (noise(ca * 3.8 + m.s, sa * 3.8 + 3.3) - 0.5) * 0.3;
+    const u = ang * per + m.s * 10, v = r0 * per, w = 30;
+    let fl = flutes(u, v, w);
+    if (ang > 2.4) fl += (flutes(u - 6.2832 * per, v, w) - fl) * smooth(2.4, 3.14, ang);
+    const r = r0 + lobe + (0.5 - fl) * 0.2;
+    const sk = Math.max(0, 1 - Math.max(r - 0.78, 0) / 0.62);
+    const ew = 2.6 / per;
+    const wall = smooth(0.8 + ew, 0.8 - ew, r + (0.5 - fl) * 0.08);
+    const bench = smooth(1.0 + ew, 1.0 - ew, r + lobe * 0.5);
+    const upper = smooth(0.56 + ew, 0.56 - ew, r0 + lobe * 1.4 + (0.5 - fl) * 0.1);
+    const cap = 1 + m.tilt * na;
+    return m.top * (0.3 * sk * sk * (0.7 + 0.55 * fl) + 0.14 * bench + 0.46 * wall * cap + 0.14 * upper * cap);
+  }
+
+  /**
+   * Build the escarpment around a W by H field. `ground(x, z)` is the surface as drawn,
+   * `rim(x, z)` how much cliff bounds the map. `land` is the result of build(), whose shade
+   * on the outer sand takes this in too. Returns null for a map without a rim of cliffs.
+   */
+  function buildRim(THREE, W, H, ground, rim, make, blur, land) {
+    const cl = (v, a, b) => (v < a ? a : v > b ? b : v);
+    const step = 4 * Math.max(1, Math.max(W, H) / 1000);
+    const x0 = -RIM_OUT, z0 = -RIM_OUT;
+    const nx = Math.ceil((W + 2 * RIM_OUT) / step) + 1, nz = Math.ceil((H + 2 * RIM_OUT) / step) + 1, N = nx * nz;
+    const outOf = (x, z) => { const ox = Math.max(-x, x - W), oz = Math.max(-z, z - H); return ox > 0 && oz > 0 ? Math.hypot(ox, oz) : Math.max(ox, oz); };
+
+    // Coarse fields: how much rim there is, the floor of the field and the top of the old rim.
+    const C = 20, cw = Math.ceil((W + 2 * RIM_OUT) / C) + 1, ch = Math.ceil((H + 2 * RIM_OUT) / C) + 1;
+    let has0 = new Float32Array(cw * ch), flo0 = new Float32Array(cw * ch), lip0 = new Float32Array(cw * ch), any = 0;
+    for (let j = 0; j < ch; j++) for (let i = 0; i < cw; i++) {
+      const x = x0 + i * C, z = z0 + j * C, k = j * cw + i;
+      const ex = cl(x, 0, W), ez = cl(z, 0, H);
+      // Nearest point of the border and the way in from it.
+      let bx = ex, bz = ez, ix = 0, iz = 0;
+      const dl = ex, dr = W - ex, dt = ez, db = H - ez, dm = Math.min(dl, dr, dt, db);
+      if (dm === dl) (bx = 0), (ix = 1); else if (dm === dr) (bx = W), (ix = -1); else if (dm === dt) (bz = 0), (iz = 1); else (bz = H), (iz = -1);
+      has0[k] = rim(bx, bz); any = Math.max(any, has0[k]);
+      flo0[k] = ground(cl(bx + ix * 40, 0, W), cl(bz + iz * 40, 0, H));
+      lip0[k] = ground(bx - ix * (RIM_KEEP - 8), bz - iz * (RIM_KEEP - 8));
+    }
+    if (any < 0.5) return null;
+    has0 = blur(has0, cw, ch, 1); flo0 = blur(blur(flo0, cw, ch, 2), cw, ch, 2); lip0 = blur(blur(lip0, cw, ch, 1), cw, ch, 1);
+    const coarse = (F, x, z) => {
+      const fx = cl((x - x0) / C, 0, cw - 1.001), fz = cl((z - z0) / C, 0, ch - 1.001);
+      const i = fx | 0, j = fz | 0, a = fx - i, b = fz - j, k = j * cw + i;
+      return (F[k] * (1 - a) + F[k + 1] * a) * (1 - b) + (F[k + cw] * (1 - a) + F[k + cw + 1] * a) * b;
+    };
+
+    // Rock of the tables.
+    const RK = new Float32Array(N);
+    for (const m of headlands(W, H)) {
+      const R = Math.max(m.ra, m.ro) * 1.8 + 20;
+      const i0 = Math.max(1, ((m.x - R - x0) / step) | 0), i1 = Math.min(nx - 2, ((m.x + R - x0) / step) | 0);
+      const j0 = Math.max(1, ((m.z - R - z0) / step) | 0), j1 = Math.min(nz - 2, ((m.z + R - z0) / step) | 0);
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const x = x0 + i * step, z = z0 + j * step;
+        if (outOf(x, z) < -12) continue;
+        const wx = x + (noise(x / 60, z / 60 + 7) - 0.5) * 26, wz = z + (noise(x / 60 + 40, z / 60) - 0.5) * 26;
+        const v = table(m, wx, wz);
+        if (v <= 0) continue;
+        const k = j * nx + i, h = RK[k], q = Math.max(4 - Math.abs(v - h), 0) / 4;
+        RK[k] = Math.max(h, v) + (h > 0 ? q * q : 0);
+      }
+    }
+
+    const G0 = new Float32Array(N), Y = new Float32Array(N), UP = new Float32Array(N), CUT = new Float32Array(N), FL = new Float32Array(N), DR = new Float32Array(N), HT = new Float32Array(N), E = new Float32Array(N);
+    const COV = new Uint8Array(N);
+    for (let j = 0; j < nz; j++) {
+      const z = z0 + j * step;
+      for (let i = 0; i < nx; i++) {
+        const x = x0 + i * step, k = j * nx + i, e = (E[k] = outOf(x, z));
+        if (e < -80) continue;
+        const g = (G0[k] = Y[k] = ground(x, z));
+        if (e < -12 || i === 0 || j === 0 || i === nx - 1 || j === nz - 1) continue;
+        const has = coarse(has0, x, z);
+        if (has < 0.1) continue;
+        const floor = coarse(flo0, x, z), lip = coarse(lip0, x, z);
+        const wob = (fbm(x / 50 + 3, z / 50, 2) - 0.5) * 40;
+        let h = RK[k];
+        if (h > 0.05) {
+          const by = h / 6 + (noise(x / 90, z / 90) - 0.5) * 1.2, fr = by - Math.floor(by);
+          h += ((smooth(0.3, 0.75, fr) - fr) * 6 * 0.35 + (fbm(x / 14 + 9, z / 14, 2) - 0.5) * 1.8) * smooth(3, 10, h);
+          // Rise out of the old rim rather than stand on the field.
+          h = Math.max(0, h) * smooth(-8, 2, e - 14 * noise(x / 24 + 5, z / 24) - 5 * noise(x / 10, z / 10 + 3)) * smooth(0.2, 0.8, has) * (1 - smooth(RIM_OUT - 45, RIM_OUT - 10, e));
+        }
+        const base = floor + 1.5 + (g - floor - 1.5) * smooth(50, 140, e);
+        // Behind the kept face the embankment falls away into the saddles.
+        const deep = 30 + 110 * smooth(0.3, 0.7, fbm(x / 160 + 21, z / 160, 2));
+        const fall = smooth(deep * 0.45, deep + 20, e + wob * 1.5);
+        const shelf = Math.max(base, lip + (base - lip) * fall);
+        const cut = smooth(0.6, 0.95, has) * smooth(RIM_KEEP, RIM_KEEP + 8, e) * (1 - smooth(96, 108, e));
+        const drop = Math.min(g, Math.min(shelf, base)) - 2;
+        const g1 = g + (Math.min(g, drop) - g) * cut;
+        CUT[k] = cut; FL[k] = drop;
+        const y = Math.max(shelf, base + h + Math.max(0, shelf - base) * 0.5 * smooth(0, 10, h)) + (h < 3 ? (noise(x / 25, z / 25 + 9) - 0.5) * 1.5 : 0);
+        if (cut > 0.01) {
+          COV[k] = 1;
+          // Meet the kept face at its own height.
+          const join = smooth(RIM_KEEP, RIM_KEEP + 14, e);
+          const yy = y + (Math.max(g, y) - y) * smooth(80, 98, e);
+          Y[k] = Math.max(g1 + 0.3, Math.max(g, yy) + (yy - Math.max(g, yy)) * join);
+        } else if (h > 0.5 && y > g + 0.4) {
+          COV[k] = 1;
+          // Over the map's own edge the rock stays below the lowest the craft may fly.
+          Y[k] = Math.min(y, g + 3 + Math.max(0, e + 4) * 2.2);
+        } else continue;
+        UP[k] = Math.max(0, Y[k] - g1);
+        HT[k] = Y[k] - base;
+        // Sand drifts over the low ground between the tables.
+        DR[k] = Math.max(cl(1.1 - h / 5, 0, 1) * (0.55 + 0.6 * noise(x / 45 + 3, z / 45 + 77)) * (0.45 + 0.55 * smooth(0.0, 0.8, fall)), 0.62 * smooth(0.55, 0.8, fbm(x / 55 + 60, z / 55, 2)));
+      }
+    }
+    const Y0 = Y.slice();
+    for (let j = 1; j < nz - 1; j++) for (let i = 1; i < nx - 1; i++) {
+      const k = j * nx + i;
+      if (!COV[k] || HT[k] < 8) continue;
+      const ex = Y0[k] - (Y0[k - 1] + Y0[k + 1] + Y0[k - nx] + Y0[k + nx]) * 0.25, lim = step * 0.7;
+      if (ex > lim) Y[k] -= (ex - lim) * 0.7;
+      else if (ex < -lim * 1.8) Y[k] -= (ex + lim * 1.8) * 0.5;
+    }
+    const V = new Float32Array(N);
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      const k = j * nx + i;
+      V[k] = COV[k] ? Y[k] : G0[k] - 1.5;
+      if (CUT[k] > 0 || i === 0 || j === 0 || i === nx - 1 || j === nz - 1) continue;
+      for (const o of [1, -1, nx, -nx, nx + 1, -nx - 1, nx - 1, 1 - nx]) if (CUT[k + o] > 0) { FL[k] = FL[k + o]; break; }
+    }
+
+    const at = (F, x, z) => {
+      const fx = cl((x - x0) / step, 0, nx - 1.001), fz = cl((z - z0) / step, 0, nz - 1.001);
+      const i = fx | 0, j = fz | 0, a = fx - i, b = fz - j, k = j * nx + i;
+      return (F[k] * (1 - a) + F[k + 1] * a) * (1 - b) + (F[k + nx] * (1 - a) + F[k + nx + 1] * a) * b;
+    };
+    const LIT = new Float32Array(N).fill(1), SH = new Float32Array(N);
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      const k = j * nx + i;
+      if (E[k] < -75) continue;
+      const x = x0 + i * step, z = z0 + j * step, y = Y[k];
+      let sh = 1, only = 1;
+      for (let r = step * 1.5; r < 130; r *= 1.35) {
+        const qx = x + SX * r, qz = z + SZ * r, t = at(Y, qx, qz), c = (y + 0.8 + r * RISE - t) / r;
+        sh = Math.min(sh, c * 8 + 0.5);
+        // On the old ground only the shade of the new rock is added.
+        if (t > at(G0, qx, qz) + 1) only = Math.min(only, c * 8 + 0.5);
+        if (sh <= 0 && (COV[k] || only <= 0)) break;
+      }
+      LIT[k] = Math.max(0, sh);
+      SH[k] = (1 - Math.max(0, only)) * smooth(-75, -45, E[k]);
+    }
+    const litS = blur(LIT, nx, nz, 1), shS = blur(SH, nx, nz, 1);
+    // Bays: stretches of rim with little new rock behind them.
+    const near = blur(blur(Float32Array.from(RK, (h, k) => (E[k] > 0 && E[k] < 70 ? smooth(8, 20, h) : 0)), nx, nz, 8), nx, nz, 8);
+    const bayAt = (k) => {
+      if (E[k] < -30 || E[k] > 120) return 0;
+      const x = x0 + (k % nx) * step, z = z0 + ((k / nx) | 0) * step;
+      return (1 - smooth(0.05, 0.25, near[k])) * (0.35 + 0.65 * smooth(0.3, 0.6, noise(x / 70 + 31, z / 70))) * smooth(0.5, 0.9, coarse(has0, x, z));
+    };
+    const enc = THREE.DataUtils.toHalfFloat;
+    const data = new Uint16Array(N * 4);
+    for (let k = 0; k < N; k++) {
+      data[k * 4] = enc(CUT[k]); data[k * 4 + 1] = enc(FL[k]);
+      data[k * 4 + 2] = enc(E[k] > RIM_KEEP + 6 && COV[k] ? 1 : 0.4 * bayAt(k));
+      data[k * 4 + 3] = enc(shS[k]);
+    }
+    const tex = new THREE.DataTexture(data, nx, nz, THREE.RGBAFormat, THREE.HalfFloatType);
+    tex.magFilter = tex.minFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    const U = { tRim: { value: tex }, uRim: { value: new THREE.Vector4(x0 - step / 2, z0 - step / 2, 1 / (nx * step), 1 / (nz * step)) } };
+
+    // Shade on the outer sand joins that of the mesas.
+    if (land && land.tex) {
+      const img = land.tex.image, L = land.U.uLand.value, LN = img.width, cell = 1 / L.z / LN;
+      for (let j = 0; j < LN; j++) for (let i = 0; i < LN; i++) {
+        const x = L.x + (i + 0.5) * cell, z = L.y + (j + 0.5) * cell;
+        if (x < x0 || z < z0 || x > W + RIM_OUT || z > H + RIM_OUT) continue;
+        const o = (j * LN + i) * 4;
+        img.data[o] = Math.min(img.data[o], (1 - at(shS, x, z)) * 255);
+      }
+      land.tex.needsUpdate = true;
+    }
+
+    loadCrag(THREE);
+    const mat = make('fly-rim', 'attribute vec4 eInfo; attribute vec2 eR; varying vec4 vE; varying float vU; varying vec2 vR;', 'vE = eInfo; vU = 1.0; vR = eR;', RIM_HEAD, RIM_BODY);
+    const prev = mat.onBeforeCompile;
+    mat.onBeforeCompile = (sh, r) => {
+      prev(sh, r);
+      sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_end>', '#include <lights_fragment_end>' + ROCK_LIGHT);
+    };
+
+    const group = new THREE.Group();
+    group.name = 'fly-rim';
+    const DIRS = [];
+    for (let q = 0; q < 8; q++) DIRS.push([Math.cos(q * 0.785 + 0.3), Math.sin(q * 0.785 + 0.3)]);
+    const R = [6, 12, 24, 44];
+    const bins = Array.from({ length: 8 }, () => ({ P: [], Nn: [], I: [], S: [], idx: [], map: new Map() }));
+    let tris = 0;
+    for (let j = 0; j < nz - 1; j++) for (let i = 0; i < nx - 1; i++) {
+      const k = j * nx + i;
+      if (!(COV[k] || COV[k + 1] || COV[k + nx] || COV[k + nx + 1])) continue;
+      const bearing = Math.atan2(z0 + j * step - H / 2, x0 + i * step - W / 2);
+      const B = bins[Math.floor(((bearing + Math.PI) / (2 * Math.PI)) * 8) % 8];
+      const v = (q) => {
+        let id = B.map.get(q);
+        if (id !== undefined) return id;
+        id = B.P.length / 3; B.map.set(q, id);
+        const x = x0 + (q % nx) * step, z = z0 + ((q / nx) | 0) * step, y = Y[q];
+        const gx = (Y[q + 1] - Y[q - 1]) / (2 * step), gz = (Y[q + nx] - Y[q - nx]) / (2 * step), l = Math.hypot(gx, 1, gz);
+        B.P.push(x, V[q], z); B.Nn.push(-gx / l, 1 / l, -gz / l);
+        let occ = 0, nb = 0;
+        for (const [cx, cz] of DIRS) {
+          let sl = 0;
+          for (let t = 0; t < 4; t++) {
+            const h = at(Y, x + cx * R[t], z + cz * R[t]);
+            if (t < 2) nb += h;
+            sl = Math.max(sl, (h - y) / R[t]);
+          }
+          occ += sl / Math.sqrt(1 + sl * sl);
+        }
+        // The seam on top of the old rim stays rock; out in the desert the mesh ends in sand.
+        const edge = E[q] < 70 ? 8 : 0;
+        B.I.push(cl(1.12 - (occ / 8) * 1.5, 0.4, 1.12), litS[q], Math.max(edge, COV[q] ? UP[q] : 0), cl((y - nb / 16) / 4, -1, 1));
+        B.S.push(COV[q] ? DR[q] : edge ? 0 : 1, HT[q]);
+        return id;
+      };
+      const a = v(k), b = v(k + 1), c = v(k + nx), d = v(k + nx + 1);
+      if (Math.abs(V[k] - V[k + nx + 1]) < Math.abs(V[k + 1] - V[k + nx])) B.idx.push(a, c, d, a, d, b);
+      else B.idx.push(a, c, b, b, c, d);
+    }
+    for (const { P, Nn, I, S, idx } of bins) {
+      if (!idx.length) continue;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(Nn, 3));
+      geo.setAttribute('eInfo', new THREE.Float32BufferAttribute(I, 4));
+      geo.setAttribute('eR', new THREE.Float32BufferAttribute(S, 2));
+      geo.setIndex(idx);
+      geo.computeBoundingSphere();
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.name = 'fly-rim';
+      mesh.matrixAutoUpdate = false;
+      mesh.renderOrder = -1;
+      group.add(mesh);
+      tris += idx.length / 3;
+    }
+    // The chase camera keeps clear of the new rock when it swings out over it.
+    // Inside the map, where units stand, heights are exactly as they were.
+    const lift = blur(Float32Array.from(Y, (y, k) => (COV[k] ? Math.max(0, y - G0[k]) : 0)), nx, nz, 2);
+    const ride = (f) => (x, z) => {
+      const g = f(x, z), e = outOf(x, z);
+      return e <= 0 ? g : g + Math.max(at(lift, x, z), at(Y, x, z) - at(G0, x, z)) * smooth(0, 6, e);
+    };
+    return { group, mat, tex, U, tris, ride, heightAt: (x, z) => at(Y, x, z) };
+  }
+
+  // The kept face of the old rim takes on some of the escarpment's sandstone.
+  const RIM_TINT = `if (uRim.z > 0.0) {
+        cc *= vec3(1.22, 1.24, 1.26);
+        // In the bays between the tables blown sand lies over the old rim.
+        vec4 rb = rimAt(p);
+        float bay = clamp(rb.b * 2.5, 0.0, 1.0);
+        float lie = smoothstep(0.75, 0.95, base.y);
+        float dr = smoothstep(0.3, 0.55, bay * (0.6 + 0.5 * lie) + (n2.r - 0.5) * 0.6 + (n3.g - 0.5) * 0.4 + (ca.g - 0.5) * -0.5);
+        cc = mix(cc, mix(uSand * 0.8, uRock, 0.25) * clamp(1.0 + (ca.r - 0.5) * 0.8, 0.6, 1.4), dr * 0.85);
+      }`;
+  const RIM_TINT_STONE = `if (uRim.z > 0.0 && isCliff) {
+      rc *= vec3(1.22, 1.24, 1.26);
+      vec4 rb = rimAt(q.xz);
+      rc = mix(rc, uSand * 0.75, clamp(rb.b * 2.5, 0.0, 1.0) * 0.6 * smoothstep(0.1, 0.8, n.y));
+    }`;
+
+  // Shade of the escarpment on the ground at its foot.
+  const RIM_SHADE = `
+    if (uRim.z > 0.0 && uLandLow > 0.0) {
+      vec2 ro = max(-vW.xz, vW.xz - uMap);
+      if (max(ro.x, ro.y) > -80.0) gSh = min(gSh, 1.0 - rimAt(vW.xz).a * uLandLow * 0.8);
+    }`;
+
+  D.AirLand = { RIM_GLSL, RIM_CUT, RIM_BURY, RIM_SHADE, RIM_TINT, RIM_TINT_STONE, RIM_OUT, RIM_KEEP, headlands, buildRim, NEAR, REACH, FOOT, LAND_GLSL, RANGE_GLSL, TAME_V, SINK_V, SINK, layout, build, dip, tame };
 })(typeof window !== 'undefined' ? window : globalThis);
