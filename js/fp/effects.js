@@ -196,13 +196,15 @@
         return;
       }`;
 
+  const FUEL = D.FPWreckFire && D.FPBlastFire && D.FPFuelFire ? D.FPFuelFire : null;
+
   const CLOUD_VERT = `
     attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iA; attribute vec4 iB; attribute vec4 iC; attribute vec4 iD;
     uniform vec3 sunDir; uniform float fogDen; uniform float pull; uniform float lift;
     varying vec4 vCol; varying vec2 vUv; varying vec3 vSun; varying float vUp; varying float vH;
     varying vec4 vK; varying float vAhead; varying vec2 vQ; varying vec4 vC; varying vec4 vT;
     varying vec4 vD; varying vec2 vR;${D.FPBlastFire ? D.FPBlastFire.DECL_V : ''}
-    void main() {${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
+    void main() {${FUEL ? FUEL.VERT : ''}${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
       vCol = iCol;
       float size = iA.x, c = cos(iA.y), s = sin(iA.y);
       vec4 mv = viewMatrix * vec4(iPos.x, iPos.y + lift, iPos.z, 1.0);
@@ -275,7 +277,7 @@
       vec2 cell = vec2(mod(f, 8.0), 7.0 - floor(f / 8.0));
       return textureGrad(wisps, (clamp(q + 0.5, 0.02, 0.98) + cell) / 8.0, dx, dy).rgb;
     }
-${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS : ''}
+${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS : ''}${FUEL ? FUEL.PARS : ''}
     /** Cooled blast smoke: torn, drifting wisps that fray further as they age. */
     vec4 wispSmoke() {
       vec2 q = vR * 0.92;
@@ -300,7 +302,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       if (vK.y > 0.0) col += vec3(0.9, 0.16, 0.02) * smoothstep(0.15, 0.6, vK.y * (0.4 + den)) * 0.7;
       return vec4(col, min(a, 1.0));
     }
-    void main() {${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
+    void main() {${FUEL ? FUEL.FRAG : ''}${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
       if (vC.w < 0.0) {
         float r2 = dot(vQ, vQ);
         if (r2 >= 1.0) discard;
@@ -404,6 +406,10 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
                   + vec3(1.0, 0.4, 0.06) * smoothstep(0.6, 1.3, h) * 2.0
                   + vec3(1.0, 0.75, 0.4) * smoothstep(1.4, 2.2, h) * 1.0;
         col = col * (1.0 - smoothstep(0.1, 0.8, h) * 0.7) + fire;
+      } else if (vK.y < 0.0) {
+        // Fire below lights the underside of the soot rising from it.
+        float under = clamp(0.45 - vQ.y * 0.75 + (t.b - 0.5) * 1.6, 0.0, 1.3);
+        col += vec3(1.0, 0.25, 0.035) * -vK.y * under * under * (0.4 + t.a * 0.6);
       }
       gl_FragColor = vec4(mix(col, fogCol, vK.w), min(a, 1.0));
       #include <tonemapping_fragment>
@@ -501,6 +507,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       this.back = p.solid ? 0.3 : 1;
       this.tall = p.tall || 1;
       this.lobe = 0; this.glow = 0; this.hub = null; this.side = 0; // see D.FPBlastFire
+      this.lit = null; this.only = 0; // the wreck fire lighting it from below; hidden in the tank view
       this.earth = p.earth || null; // [seconds held dense, seconds to fray, firelight]
     }
   }
@@ -555,6 +562,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       ambCol: { value: new THREE.Vector3(0.55, 0.58, 0.62) },
       blast: { value: null },
       blastOn: { value: 1 },
+      fuelOn: { value: 1 },
     };
     meshOf(THREE, group, geo, new THREE.ShaderMaterial({ uniforms: U, vertexShader: CLOUD_VERT, fragmentShader: CLOUD_FRAG, transparent: true, depthWrite: false,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor }), 2);
@@ -627,7 +635,8 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
           shown++;
         }
         const puffs = shown, flames = this.flames;
-        for (let i = 0; i < flames.length && shown < max; i++) (order[shown] = flames[i]), (keys[shown++] = flames[i].key);
+        const rich = front && !!FUEL && U.fuelOn.value > 0;
+        for (let i = 0; i < flames.length && shown < max; i++) if (!flames[i].fuel === !rich) (order[shown] = flames[i]), (keys[shown++] = flames[i].key);
         const rank = depth.sort(shown);
         const { iPos, iCol, iA, iB, iC, iD, iE } = arr;
         if (!U.blast.value && D.FPBlastFire) U.blast.value = D.FPBlastFire.tex;
@@ -637,6 +646,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
           const r = rank[i];
           if (r >= puffs) {
             const p = order[r];
+            if (p.fuel) { FUEL.put(p, m++, arr); continue; }
             const j = m * 4;
             iPos[m * 3] = p.x; iPos[m * 3 + 1] = p.y; iPos[m * 3 + 2] = p.z;
             iA[j] = p.w; iA[j + 1] = p.f; iA[j + 2] = p.kind; iA[j + 3] = p.h;
@@ -648,6 +658,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
             continue;
           }
           const p = order[r];
+          if (p.only && rich) continue;
           const t = p.age / p.life;
           // How far a burning lobe has played out; it hands over to wisps near the end.
           let play = 2;
@@ -681,6 +692,10 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
             iC[m * 4 + 3] = 1 + p.age + p.tex * 1.7;
           } else {
             iB[m * 4 + 1] = p.heat ? p.heat * Math.max(0, 1 - p.age / p.burn) ** 1.5 : 0;
+            if (p.lit && rich) {
+              const F = p.lit, up = p.y - F.vents[0].at.y, k = clamp01(1 - (up - 0.5) / 5.5);
+              iB[m * 4 + 1] = -0.07 * k * k * Math.min(1.6, F.light) * F.on;
+            }
             iC[m * 4 + 3] = 0;
           }
           if (p.wispy) {
@@ -1694,7 +1709,9 @@ const DUST = [0.75, 0.52, 0.32];
       const cloud = (x, y, z, o) => puff(smoke, x, y, z, o);
       const spark = (x, y, z, o) => puff(glow, x, y, z, Object.assign({ c0: FIRE, c1: EMBER, a: 1 }, o));
 
-      const fires = D.FPWreckFire && smoke.U.flames.value && smoke.U.wisps.value ? D.FPWreckFire.create(THREE, { spark, wind: windV, K, budget }) : null;
+      const fuel = FUEL ? FUEL.create({ wind: windV, budget }) : null;
+      if (fuel) fuel.on = () => !!under && !K.on && !K.air && !!D.FPBlastFire.tex && smoke.U.blastOn.value > 0;
+      const fires = D.FPWreckFire && smoke.U.flames.value && smoke.U.wisps.value ? D.FPWreckFire.create(THREE, { spark, wind: windV, K, budget, fuel }) : null;
       if (fires) smoke.flames = fires.items;
 
       // ---------- lights ----------
@@ -1723,7 +1740,7 @@ const DUST = [0.75, 0.52, 0.32];
        * at the flash, reddening and dying as the smoke cools. life, max and peak keep
        * the plain flash, which is what the tactical inset is shown.
        */
-      const HOT = new THREE.Color(1.0, 0.34, 0.08), COOL = new THREE.Color(1.0, 0.2, 0.04);
+      const LAMP_HOT = new THREE.Color(1.0, 0.34, 0.08), LAMP_COOL = new THREE.Color(1.0, 0.2, 0.04);
       function unlit(s) {
         s.glow = s.now = 0;
         s.l.position.y = s.y;
@@ -1754,7 +1771,7 @@ const DUST = [0.75, 0.52, 0.32];
         s.now = s.power;
         s.l.decay = 1.3;
         s.l.distance = reach;
-        s.l.color.copy(HOT);
+        s.l.color.copy(LAMP_HOT);
       }
 
       // ---------- scorch marks draped over the ground ----------
@@ -2898,8 +2915,8 @@ const DUST = [0.75, 0.52, 0.32];
         /** Rounds cooking off inside a burning wreck. */
         cookOff(x, y, z) {
           api.sparks(x, y, z, 14, 8);
-          if (fires) fires.flare(x, z);
-          for (let i = 0; i < 4; i++) cloud(x, y, z, { vx: rnd(2), vy: rr(3, 6), vz: rnd(2), drag: 2, rise: 2, life: 3, s0: 1.2, s1: 5, a: 0.8, c0: SOOT, c1: SOOT2, heat: 1.8, burn: 0.7, fin: 0.03 });
+          const rich = fires && fires.flare(x, z);
+          for (let i = 0; i < 4; i++) cloud(x, y, z, { vx: rnd(2), vy: rr(3, 6), vz: rnd(2), drag: 2, rise: 2, life: 3, s0: 1.2, s1: 5, a: 0.8, c0: SOOT, c1: SOOT2, heat: 1.8, burn: 0.7, fin: 0.03 }).only = rich ? 1 : 0;
           flash(x, y + 1, z, 120, 0.4);
         },
 
@@ -2946,21 +2963,23 @@ const DUST = [0.75, 0.52, 0.32];
           const far = distTo(x, z);
           if (Math.random() < budget() * 1.2 + 0.1) {
             const big = k > 0.5;
-            cloud(x + rnd(0.5 * k + 0.2), y + (big ? (fire ? 1.15 : 0.9) : 0), z + rnd(0.5 * k + 0.2), {
+            const col = cloud(x + rnd(0.5 * k + 0.2), y + (big ? (fire ? 1.15 : 0.9) : 0), z + rnd(0.5 * k + 0.2), {
               vx: rnd(1.1) + Math.sin(clock * 0.7) * 0.6, vy: rr(2.5, 4) * (0.7 + k * 0.6), vz: rnd(1.1) + Math.cos(clock * 0.5) * 0.6, drag: 0.3, rise: 0.6 + 0.9 * k,
               life: big ? rr(7, 10) : rr(3.5, 5), s0: 0.9 + k * 0.9, s1: (4 + k * 13) * rr(0.8, 1.25), a: 0.36 + 0.3 * k,
               c0: big ? SOOT : [0.09, 0.085, 0.08], c1: big ? SOOT2 : GREY, heat: big ? (fire ? 0.5 : 0.75) : 0, burn: fire ? 0.8 : 0.9, spin: 0.3, fin: big ? 0.45 : 0.35, g,
             });
+            if (fire && big) col.lit = fire;
           }
           if (fire) {
             // Soot curling straight out of the openings ties the column to the hull.
             const V = fire.vents[Math.random() < 0.6 ? 0 : 1 + Math.floor(Math.random() * 3)];
             if (!K.on && far < 70 && V.now > 0.2 && Math.random() < budget()) {
               const S = V;
-              cloud(S.at.x + S.nx * 0.35 + rnd(0.3), S.at.y + (S.v.side ? 0.7 : 1.0), S.at.z + S.nz * 0.35 + rnd(0.3), {
+              const curl = cloud(S.at.x + S.nx * 0.35 + rnd(0.3), S.at.y + (S.v.side ? 0.7 : 1.0), S.at.z + S.nz * 0.35 + rnd(0.3), {
                 vx: S.nx * 0.8 + rnd(0.4), vy: rr(2.2, 3.2), vz: S.nz * 0.8 + rnd(0.4), drag: 0.6, rise: 1.6, life: rr(1.3, 2), s0: 0.7, s1: rr(2.6, 3.6), a: 0.5,
                 c0: SOOT, c1: SOOT, heat: 0.45, burn: 0.5, spin: 0.6, fin: 0.3, g,
               });
+              curl.lit = fire;
             }
           } else if (k > 0.42 && far < 160) {
             for (let i = 0; i < (k > 0.5 ? 2 : 1); i++) {
@@ -3140,7 +3159,7 @@ const DUST = [0.75, 0.52, 0.32];
               if (s.glow > 0) {
                 const t = 1 - s.glow / s.span, left = 1 - t;
                 s.now = s.l.intensity = s.power * Math.pow(left, 1.6) * (0.75 + 0.25 * Math.exp(-t * 10));
-                s.l.color.lerpColors(HOT, COOL, Math.min(1, t * 1.8));
+                s.l.color.lerpColors(LAMP_HOT, LAMP_COOL, Math.min(1, t * 1.8));
                 continue;
               }
               unlit(s);

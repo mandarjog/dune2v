@@ -170,6 +170,8 @@
     const fires = new Map();
     const items = [];
     let clock = 0;
+    // Seen from the tank, fuel burns as D.FPFuelFire draws it. The plain flames are kept for the inset.
+    const fuel = host.fuel || null;
 
     const tongue = (v, i) => {
       const a = Math.random() * TAU, r = i ? rr(0.4, 1) * v.spread : 0;
@@ -222,10 +224,12 @@
         return F;
       },
       flare(x, z) {
+        let lit = false;
         for (const F of fires.values()) {
           const p = F.obj.position;
-          if (Math.hypot(p.x - x, p.z - z) < 5) (F.flare = 1), (F.burst = 1);
+          if (Math.hypot(p.x - x, p.z - z) < 5) { F.flare = 1; F.burst = 1; if (fuel && fuel.on() && fuel.flare(F)) lit = true; }
         }
+        return lit;
       },
       /** How strongly the fire nearest (x, z) burns just now. */
       glowAt(x, z) {
@@ -241,6 +245,8 @@
         clock += dt;
         items.length = 0;
         const K = host.K, W = host.wind;
+        const rich = !!fuel && fuel.on();
+        if (fuel) fuel.begin(dt);
         const ws = Math.hypot(W.x, W.z), lean = Math.min(0.35, ws * 0.045) / Math.max(ws, 0.01);
         for (const F of fires.values()) {
           F.fed -= dt;
@@ -342,8 +348,11 @@
             q.vf = (q.seed * 64 + clock * 14) % 64;
             items.push(q);
           }
+          if (rich) fuel.draw(F, dt, cam, size, lean, detail, items);
         }
+        if (fuel) fuel.end(cam, items);
         for (const T of items) {
+          if (T.fuel) continue;
           // Sorted among the smoke, some in front of it and some behind.
           const y = T.y + ((T.kind & 3) === 2 ? 0 : T.h * 0.3);
           const d = Math.max(0, Math.sqrt((T.x - cam.x) ** 2 + (y - cam.y) ** 2 + (T.z - cam.z) ** 2) - 1.2 - T.bias);
@@ -353,6 +362,7 @@
       clear() {
         for (const F of [...fires.values()]) drop(F);
         items.length = 0;
+        if (fuel) fuel.clear();
       },
     };
   }
