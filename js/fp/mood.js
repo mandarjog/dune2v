@@ -29,6 +29,9 @@
       airCool: [0.8, 0.82, 0.92],
       airPlain: [0.97, 0.86, 0.74],
       airK: 1.0,
+      hazeTint: [1.06, 1.3, 1.5],
+      hazeGlow: [0.62, 0.27, 0.03],
+      hazeK: 0.75,
       dust: [0.72, 0.5, 0.32],
       shadowTint: [0.93, 0.97, 1.07],
       lightTint: [1.07, 1.0, 0.9],
@@ -59,6 +62,9 @@
       airCool: [0.88, 0.92, 1.0],
       airPlain: [0.96, 0.9, 0.84],
       airK: 1.0,
+      hazeTint: [1.16, 1.33, 1.52],
+      hazeGlow: [0.05, 0.05, 0.05],
+      hazeK: 0.7,
       dust: [0.5, 0.4, 0.3],
       shadowTint: [0.94, 0.97, 1.04],
       lightTint: [1.06, 1.0, 0.92],
@@ -113,7 +119,35 @@
     // Where the open desert runs out, the air carries the color of the sand.
     vec3 gPlain(vec3 air){ return air * mix(vec3(1.0), gPlainC.rgb, gSun.w); }
   `;
+  // Dust hanging low over the battlefield. gHaze: tint of the air it is seen through, and how much of it there is.
+  // gHazeGlow: sunlight thrown forward by the dust, and a slow clock that carries its banks along.
+  const GROUND_HAZE = `
+    uniform vec4 gHaze; uniform vec4 gHazeGlow;
+    // Share of the view veiled by low dust along a ray from the eye. The first meters stay clear,
+    // and the veil levels off so that far targets keep their outline.
+    float gHazeK(vec3 ray, float d){
+      float x = max(d - 22.0, 0.0);
+      float path = x * x / (x + 70.0);
+      // Thickest at the sand; roofs and cliff tops stand out above it.
+      float h1 = max(cameraPosition.y + ray.y, -0.5), h0 = max(cameraPosition.y, 0.0);
+      float low = exp(-h1 / 7.0) * 0.75 + exp(-(h0 + h1) / 30.0) * 0.25;
+      vec2 q = (cameraPosition.xz + ray.xz * 0.8) * 0.021 + vec2(gHazeGlow.w, gHazeGlow.w * 0.6);
+      float bank = 0.82 + 0.22 * sin(q.x + 1.3 * sin(q.y * 0.7)) * sin(q.y * 1.1 + 0.8 * sin(q.x * 0.9));
+      return 0.44 * gHaze.w * (1.0 - exp(-path * (0.3 + 0.8 * low) * bank / 200.0));
+    }
+    vec3 gHazeC(vec3 fog, vec3 d){
+      float f = gFacing(d);
+      float w = max(f, 0.0);
+      float s = max(dot(d, gSun.xyz), 0.0);
+      // Dust throws sunlight forward in a broad lobe and a tight one.
+      float fwd = w * w * 0.55 + w * w * w * w * w * 0.5 + pow(s, 12.0) * 0.4;
+      vec3 c = fog * mix(gHaze.rgb, vec3(1.0), 0.6 * w * w);
+      return c + gHazeGlow.rgb * fwd;
+    }
+  `;
   const airU = {
+    gHaze: { value: new Float32Array([1, 1, 1, 0]) },
+    gHazeGlow: { value: new Float32Array(4) },
     gSun: { value: new Float32Array([0, 1, 0, 0]) },
     gGlow: { value: new Float32Array(4) },
     gCool: { value: new Float32Array([1, 1, 1, 0]) },
@@ -129,7 +163,7 @@
     for (const key in THREE.ShaderLib) if (THREE.ShaderLib[key].uniforms.fogColor) Object.assign(THREE.ShaderLib[key].uniforms, airU);
     C.fog_pars_vertex += '\n#ifdef USE_FOG\nvarying vec3 vGRay;\n#endif\n';
     C.fog_vertex += '\n#ifdef USE_FOG\nvGRay = (vec4(mvPosition.xyz, 0.0) * viewMatrix).xyz;\n#endif\n';
-    C.fog_pars_fragment += '\n#if defined( USE_FOG ) && defined( FOG_EXP2 )\nvarying vec3 vGRay;\n' + GROUND_AIR + '#endif\n';
+    C.fog_pars_fragment += '\n#if defined( USE_FOG ) && defined( FOG_EXP2 )\nvarying vec3 vGRay;\n' + GROUND_AIR + GROUND_HAZE + '#endif\n';
     C.fog_fragment = `#ifdef USE_FOG
 	#ifdef FOG_EXP2
 		float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
@@ -145,7 +179,17 @@
 			fogFactor *= 1.0 - 0.15 * gMid * ( 1.0 - smoothstep( 0.002, 0.004, fogDensity ) );
 			fogFactor = 1.0 - ( 1.0 - fogFactor ) * ( 1.0 - gFar );
 			vec3 gC = gAir( fogColor, gDir );
-			gl_FragColor.rgb = mix( gl_FragColor.rgb, mix( gC, gPlain( gC ), max( gFar, gMid ) ), fogFactor );
+			vec3 gF = mix( gC, gPlain( gC ), max( gFar, gMid ) );
+			if ( gHaze.w > 0.0 && gD > 22.0 ) {
+				float gZ = gHazeK( vGRay, gD );
+				// Far off, the dust gives way to the color of the horizon.
+				vec3 gZC = mix( gHazeC( fogColor, gDir ), gF, max( gFar, gMid ) );
+				// Air scatters blue light more than red, which cools the distance and spares some contrast.
+				float gSunward = max( gFacing( gDir ), 0.0 );
+				vec3 gZs = gZ * mix( vec3( 0.88, 1.02, 1.12 ), vec3( 1.0 ), max( max( gFar, gMid ), gSunward * gSunward * ( 1.0 - smoothstep( 0.3, 0.7, gSun.y ) ) ) );
+				gl_FragColor.rgb = mix( gl_FragColor.rgb, gZC, gZs );
+			}
+			gl_FragColor.rgb = mix( gl_FragColor.rgb, gF, fogFactor );
 		} else gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
 	#else
 		float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
@@ -160,7 +204,7 @@
     uniform float rain; uniform vec3 bolt; uniform vec2 drift; uniform vec3 murk; uniform sampler2D cloud;
     varying vec3 vDir;
     uniform float gOn;
-${GROUND_AIR}
+${GROUND_AIR}${GROUND_HAZE}
     // A low deck of storm cloud, lit from within where lightning strikes. bolt: the way toward the strike, as long as it is bright.
     vec3 thunderhead(vec3 d, vec3 horizon){
       // The overcast photograph, its cloud band drawn up over more of the sky.
@@ -201,6 +245,9 @@ ${GROUND_AIR}
         float gF = max(gFacing(d), 0.0) * glowK;
         float gTop = 0.09 + 0.06 * gF * gF;
         float gV = 1.0 - smoothstep(0.0, gTop, d.y);
+        // The same dust lights the low sky around the sun.
+        float gW = max(gFacing(d), 0.0);
+        gSky += gHazeGlow.rgb * gHaze.w * (1.0 - storm) * gW * gW * gW * exp(-max(d.y, 0.0) * 5.0) * 0.22;
         c = mix(gSky, gA, gV * gV);
         c = mix(c, gA * (1.0 + max(d.y, 0.0) * 0.25), storm * 0.92) + dustGlow;
         if (rain > 0.005) c = mix(c, thunderhead(d, gA), rain);
@@ -216,7 +263,7 @@ ${GROUND_AIR}
   const HOR_FRAG = `uniform sampler2D map; uniform vec3 tint; uniform float gain; uniform float haze; uniform vec3 fogCol; uniform vec3 sunDir; uniform vec3 glow; uniform float glowK;
     varying vec2 vUv; varying vec3 vW;
     uniform float gOn; uniform float gVeil; uniform float gWet;
-    ${GROUND_AIR}
+    ${GROUND_AIR}${GROUND_HAZE}
     float gH(vec2 p){ vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
     float gN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       return mix(mix(gH(i), gH(i + vec2(1, 0)), f.x), mix(gH(i + vec2(0, 1)), gH(i + vec2(1, 1)), f.x), f.y); }
@@ -286,6 +333,9 @@ ${GROUND_AIR}
       o = gOver(o, mix(G, c, clear), q.y);
       // The foot of the hills is the same far plain the ground ends in.
       vec3 res = o.rgb / max(o.a, 1e-3);
+      // Low dust lies along the foot of the ranges too.
+      float pool = gHaze.w * exp(-max(e, 0.0) / 0.022) * (0.75 + 0.5 * broad);
+      res = mix(res, mix(gHazeC(fogCol, d), A, 0.35), 0.4 * min(pool, 1.0));
       float foot = 1.0 - smoothstep(-0.001, 0.006, e);
       return vec4(mix(res, G, foot), mix(o.a, 1.0, foot));
     }
@@ -511,13 +561,19 @@ ${GROUND_AIR}
           hu.haze.value += (0.8 - hu.haze.value) * k * 0.9;
         },
         /** Color the air seen from the ground by the sun. `clear` is 1 in fair weather and 0 when the sun is hidden. */
-        air(m, dir, clear, map, on) {
+        air(m, dir, clear, map, on, clock) {
           gOn.value = on ? 1 : 0;
           airOn = on ? Math.max(0.001, m.airK * clear) : 0;
           airU.gSun.value.set([dir.x, dir.y, dir.z, 0]);
           airU.gGlow.value.set(m.airScatter);
           airU.gCool.value.set(m.airCool);
           airU.gPlainC.value.set(m.airPlain);
+          // Rain lays the dust and a sandstorm has its own. `clear` falls to 0.2 or less in either.
+          const fair = Math.max(0, Math.min(1, (clear - 0.25) / 0.5));
+          airU.gHaze.value.set(m.hazeTint);
+          airU.gHaze.value[3] = on ? m.hazeK * fair * fair * (3 - 2 * fair) : 0;
+          airU.gHazeGlow.value.set(m.hazeGlow);
+          airU.gHazeGlow.value[3] = (clock || 0) * 0.06;
           if (map) {
             const T = D.FPFrame.TILE, W = map.width * T, H = map.height * T;
             airU.gEdge.value.set([W, H, Math.min(1300, Math.max(W, H) * 1.4), 0]);
