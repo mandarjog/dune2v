@@ -269,6 +269,7 @@
       return game.replay ? 1 : Math.max(0.25, Math.min(3, Number(game.speedMult) || 1));
     },
     building(b, v, d) {
+      if ((v.site || b.buildProgress < 1) && D.FPSite && D.FPSite.overhead(THREE, b, v, d, rig.zoom, S.fx)) v.obj.scale.y = 1;
       D.Command.smoke(game, S.fx, b, v, d);
       if (ruinCtx) D.CmdRuins.ready(THREE, b, v);
     },
@@ -338,6 +339,7 @@
     }
     own(() => {
       D.CmdWorms.sync({ game, ground, fx: S.fx, inView: api.inView, seen: wormSeen }, d); // real time, like the dust it raises
+      if (D.FPSite) D.FPSite.frame();
       D.FP.command.sync(d, game.phase === 'playing' ? alpha : 1);
       if (ruinCtx) D.CmdRuins.update(d);
       D.CmdUnits.end(d);
@@ -727,6 +729,7 @@
         o.obj.scale.y = Math.max(0.08, b.buildProgress);
         if (!o.shadow) H.shadow(o, true);
         take(o.obj);
+        if (o.site && b.buildProgress < 1) (D.FPSite.aloft(o), (o.obj.scale.y = 1));
         S.buildings.set(b.id, o);
       }
       own(() => D.CmdUnits.asCommand(() => {
@@ -1104,7 +1107,7 @@
     buildingBox(g, b) {
       const v = S.buildings.get(b.id);
       if (!v || !v.obj.visible) return null;
-      const y = v.obj.position.y, hgt = Math.min(8, v.info.height || 5) * v.obj.scale.y;
+      const y = v.obj.position.y, hgt = Math.min(8, v.info.height || 5) * (v.site ? D.FPSite.share(v) : v.obj.scale.y);
       const a = proj((b.tileX + 0.2) * T, y + hgt, (b.tileY + 0.3) * T), c = proj((b.tileX + b.tileW - 0.2) * T, y, (b.tileY + b.tileH) * T);
       return { x: a.x, y: a.y, w: c.x - a.x, h: c.y - a.y };
     },
@@ -1130,7 +1133,7 @@
         if (b.type === 'concrete' || !D.Renderer.shouldDrawBuilding(g, b)) continue;
         const v = S.buildings.get(b.id);
         if (!v) continue;
-        const hgt = Math.min(7, (v.info.height || 5) * v.obj.scale.y);
+        const hgt = Math.min(7, (v.info.height || 5) * (v.site ? D.FPSite.share(v) : v.obj.scale.y));
         for (let i = 0; i <= 3; i++) {
           const p = unproj(sx, sy, v.obj.position.y + (hgt * i) / 3), inset = i ? 0.15 : 0;
           const x = p.x / T, y = p.z / T, mx = b.tileW * inset, my = b.tileH * inset;

@@ -6,6 +6,7 @@ const { pathToFileURL } = require('node:url');
 require('./setup.js');
 require(path.join(__dirname, '..', 'js', 'fp', 'ruins.js'));
 require(path.join(__dirname, '..', 'js', 'fp', 'site.js'));
+require(path.join(__dirname, '..', 'js', 'fp', 'cmdruins.js'));
 
 const D = globalThis.Dune2;
 let THREE, tpl;
@@ -41,7 +42,7 @@ before(async () => {
   tpl.add(t, body);
   tpl.userData = { height: 10 };
 });
-afterEach(() => { D.FPSite.clear(); D.FPRuins.clear(); });
+afterEach(() => { D.FPSite.clear(); D.FPRuins.clear(); D.CmdRuins.clear(); });
 
 function world(p) {
   const scene = new THREE.Scene(), obj = tpl.clone(true);
@@ -103,6 +104,81 @@ describe('building sites', () => {
     assert.equal(W.wall.geometry, cut);
     assert.ok(r.top < 8);
     for (let t = 0; t < 5; t += 0.05) D.FPRuins.update(0.05);
+    assert.ok(freed);
+    assert.equal(D.FPSite.stats().count, 0);
+  });
+});
+
+describe('building sites in the command view', () => {
+  const over = (W, p, dt = 1) => { W.b.buildProgress = p; D.FPSite.frame(); return D.FPSite.overhead(THREE, W.b, W.v, dt, 1, null); };
+
+  it('raises the walls in step with progress and leaves the tank view its own plan', () => {
+    const G = world(0.3); at(G, 0.3);
+    const tank = G.v.site.P, n = tank.members.length, r = tank.members[0].r;
+    const W = world(0.1);
+    assert.ok(over(W, 0.1));
+    assert.notEqual(W.v.site.P, tank);
+    assert.equal(tank.members.length, n); assert.equal(tank.members[0].r, r); assert.equal(tank.end, 0.87);
+    assert.equal(W.lamp.visible, false);
+    let y = top(W.wall), k = D.FPSite.share(W.v);
+    for (const p of [0.3, 0.5, 0.7]) {
+      over(W, p);
+      assert.ok(top(W.wall) > y && D.FPSite.share(W.v) > k);
+      assert.ok(W.v.site.W.n > 100 && W.v.site.W.n < W.v.site.W.cap);
+      y = top(W.wall); k = D.FPSite.share(W.v);
+    }
+    over(W, 0.99);
+    assert.equal(W.v.site.W.n, 0, 'nothing temporary is left just before completion');
+    assert.equal(W.wall.geometry.drawRange.count, 36);
+  });
+
+  it('hands the model back before anything else reads it', () => {
+    const W = world(0.5), src = W.wall.geometry;
+    over(W, 0.5);
+    W.b.buildProgress = 1; D.FPSite.frame();
+    assert.equal(W.wall.geometry, src);
+    assert.equal(W.lamp.visible, true);
+    assert.equal(D.FPSite.stats().count, 0);
+    assert.equal(over(W, 1), false);
+  });
+
+  it('spreads rebuilding over frames when many sites are open', () => {
+    const all = Array.from({ length: 12 }, () => world(0.2));
+    for (const W of all) over(W, 0.2);
+    const c0 = D.FPSite.stats().cuts;
+    D.FPSite.frame();
+    for (const W of all) { W.b.buildProgress = 0.3; D.FPSite.overhead(THREE, W.b, W.v, 0.01, 1, null); }
+    assert.equal(D.FPSite.stats().cuts, c0, 'waits its turn');
+    for (let i = 0; i < 90; i++) { D.FPSite.frame(); for (const W of all) D.FPSite.overhead(THREE, W.b, W.v, 1 / 60, 1, null); }
+    assert.ok(all.every((W) => W.v.site.p === 0.3));
+  });
+
+  it('dresses a borrowed tank-view site for the tactical map and gives it back as it was', () => {
+    const W = world(0.4), other = new THREE.Scene();
+    at(W, 0.4);
+    const S = W.v.site, cut = W.wall.geometry, n = S.W.n, spots = S.spots.slice(), built = S.built;
+    other.add(W.v.obj); D.FPSite.aloft(W.v);
+    assert.equal(W.wall.geometry, cut);
+    assert.ok(S.aloft.mesh.visible && !S.W.mesh.visible && S.aloft.n > 100);
+    assert.ok(D.FPSite.share(W.v) < 1);
+    W.scene.add(W.v.obj);
+    assert.ok(!S.aloft.mesh.visible && S.W.mesh.visible && !S.over);
+    assert.equal(S.W.n, n); assert.deepEqual(S.spots, spots); assert.equal(S.built, built);
+    at(W, 1);
+    assert.equal(W.v.obj.children.length, tpl.children.length);
+  });
+
+  it('collapses as far as it was built and frees its geometry', () => {
+    const W = world(0.4);
+    over(W, 0.4);
+    const cut = W.wall.geometry;
+    let freed = false; cut.addEventListener('dispose', () => (freed = true));
+    const ctx = { game: { fx: [{ kill: 'building', x: 1, y: 1 }], buildings: [], units: [] }, parent: new THREE.Group(), ground: () => 0.3, fx: null };
+    assert.ok(D.CmdRuins.fall(THREE, ctx, W.v));
+    const r = D.CmdRuins.stats().list[0];
+    assert.equal(W.wall.geometry, cut);
+    assert.ok(!r.full && r.top < r.P.top * 0.7 && r.P.top > 8);
+    for (let t = 0; t < 5; t += 0.05) D.CmdRuins.update(0.05);
     assert.ok(freed);
     assert.equal(D.FPSite.stats().count, 0);
   });

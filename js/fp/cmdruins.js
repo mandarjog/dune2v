@@ -377,7 +377,10 @@
     if (!ev || (ctx.seen && !ctx.seen(pos.x, pos.z, ev))) return false;
     init(three);
     const body = obj.children.find((c) => c.name === 'body');
+    // A building still going up is measured whole and comes down as far as it was built.
+    if (v.site) D.FPSite.lend(v, true);
     const P = body && kit.planOf(body);
+    if (v.site) D.FPSite.lend(v, false);
     if (!P) return false;
     const t0 = performance.now();
     if (root && (C.game !== g || root.parent !== ctx.parent)) clear();
@@ -391,13 +394,13 @@
     for (const r of ruins) if (over(r, pos.x, pos.z, P.hx, P.hz, -0.5)) retire(r, 1);
 
     const worn = body.children.find((c) => c.worn);
-    const built = clamp(obj.scale.y, 0.1, 1);
+    const built = v.site ? v.site.built : clamp(obj.scale.y, 0.1, 1);
     const near = g.buildings.filter((b) => Math.abs((b.tileX + b.tileW / 2) * T - pos.x) < 45 && Math.abs((b.tileY + b.tileH / 2) * T - pos.z) < 45);
     const full = falling < FULL && built >= 1;
     const R = kit.rng(v.id + 11);
     const r = {
       id: v.id, P, ev, x: pos.x, y: pos.y, z: pos.z, hx: P.hx, hz: P.hz, top: P.top * built, size: 0.35 + built * 0.65,
-      obj, bits: v.rubble, bind: worn && worn.onBeforeRender, near, under: new Set(near.map((b) => b.id)),
+      obj, bits: v.site ? D.FPSite.release(v) : v.rubble, bind: worn && worn.onBeforeRender, near, under: new Set(near.map((b) => b.id)),
       grp: null, W: null, fires: null, age: 0, left: LIFE, out: 0, sink: 0, emit: 0, press: 0, checked: -1,
       dur: (full ? 1.7 : 1.3) + Math.min(P.top, 14) * 0.04, parts: [], loose: [], full, crowd: falling, bx: 0, bz: 0,
     };

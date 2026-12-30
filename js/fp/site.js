@@ -7,6 +7,9 @@
  * Each site cuts its own copy of the model's geometry and draws with the model's own
  * materials, so the shared model is untouched and no shader is new. On completion the
  * view is handed back exactly as it was made.
+ *
+ * The command view uses the same sites through `overhead`, with heavier timbers and
+ * open floors inside the rising walls so that the work reads from far above.
  */
 (function (global) {
   'use strict';
@@ -644,10 +647,11 @@
 
   // ---------- a site ----------
 
-  function open(b, v) {
+  function open(b, v, over) {
     const obj = v.obj, P = planOf(obj, b.type);
     if (!P) return null;
     const S = { P, v, obj, home: obj.parent, cutters: [], dark: [], spots: [], p: -1, level: 0, built: 0.1, wait: 0, emit: 0.2, lent: false };
+    if (over) { S.over = true; S.b = b; S.P = above(P); S.members = S.P.members; }
     const byGeo = new Map(P.meshes.map((m) => [m.geo, m]));
     obj.traverse((o) => {
       if (!o.isMesh) return;
@@ -655,11 +659,11 @@
       const m = byGeo.get(o.geometry);
       if (m) S.cutters.push(new Cutter(o, m));
     });
-    S.W = new Works(P.mat, P.members.length * 24 + 12000, Math.hypot(P.hx, P.hz, P.hi) + 4);
+    S.W = new Works(P.mat, over ? S.members.length * 36 + (P.flat ? 1200 : 9000) : P.members.length * 24 + 12000, Math.hypot(P.hx, P.hz, P.hi) + 4);
     S.W.mesh.castShadow = v.shadow !== false;
     obj.add(S.W.mesh);
     // The command map borrows the model for a moment and draws it its own way.
-    S.onAdd = () => lend(S, obj.parent !== S.home);
+    S.onAdd = () => { if (S.aloft) undress(S); lend(S, obj.parent !== S.home); };
     obj.addEventListener('added', S.onAdd);
     v.site = S;
     sites.add(S);
@@ -674,17 +678,18 @@
   }
   function lend(S, on) { if (S.lent !== on) { S.lent = on; show(S, !on); } }
 
-  function dispose(S) { for (const C of S.cutters) C.g.dispose(); S.W.g.dispose(); }
+  function dispose(S) { for (const C of S.cutters) C.g.dispose(); S.W.g.dispose(); if (S.aloft) S.aloft.g.dispose(); }
   function forget(S) { S.obj.removeEventListener('added', S.onAdd); sites.delete(S); S.v.site = null; }
   function close(S) {
     forget(S);
     show(S, false);
     S.obj.remove(S.W.mesh);
+    if (S.aloft) S.obj.remove(S.aloft.mesh);
     dispose(S);
   }
 
   function build(S, p) {
-    const P = S.P, W = S.W, level = levelAt(P, p);
+    const P = S.P, W = S.W, level = levelAt(P, p), k2 = S.over ? 2.2 : 1;
     S.p = p; S.level = level;
     S.built = clamp(0.1 + 0.89 * (p / P.end), 0.1, 0.99);
     for (const C of S.cutters) if (C.level <= C.m.top || level < C.level) C.cut(level);
@@ -694,25 +699,26 @@
       const k = 1 - smooth(0.8, 1, p), e = 0.08;
       if (k > 0.02) {
         const x1 = Math.min(level, P.hi), y = 0.12;
-        for (const s of [-1, 1]) W.beam([P.lo, y, s * (P.hz + e)], [x1, y, s * (P.hz + e)], 0.06, 0.16 * k, BOARD, 1);
-        W.beam([x1 + e, y, -P.hz], [x1 + e, y, P.hz], 0.06, 0.16 * k, BOARD, 1);
+        for (const s of [-1, 1]) W.beam([P.lo, y, s * (P.hz + e)], [x1, y, s * (P.hz + e)], 0.06 * k2, 0.16 * k, BOARD, 1);
+        W.beam([x1 + e, y, -P.hz], [x1 + e, y, P.hz], 0.06 * k2, 0.16 * k, BOARD, 1);
       }
       // Reinforcement waiting for the pour.
       const x0 = Math.min(level, P.hi) - 0.1, yy = 0.16;
       if (P.hi - x0 > 0.4) {
-        for (let z = -P.hz + 0.6; z < P.hz - 0.3; z += 0.9) W.beam([x0, yy, z], [P.hi - 0.3, yy, z], 0.035, 0.03, BAR, 1);
-        for (let x = P.lo + 0.6; x < P.hi - 0.3; x += 0.9) if (x > x0) W.beam([x, yy + 0.03, -P.hz + 0.3], [x, yy + 0.03, P.hz - 0.3], 0.035, 0.03, BAR, 1);
+        const st = S.over ? 1.5 : 0.9, br = S.over ? 0.09 : 0.035;
+        for (let z = -P.hz + 0.6; z < P.hz - 0.3; z += st) W.beam([x0, yy, z], [P.hi - 0.3, yy, z], br, 0.03, BAR, 1);
+        for (let x = P.lo + 0.6; x < P.hi - 0.3; x += st) if (x > x0) W.beam([x, yy + 0.03, -P.hz + 0.3], [x, yy + 0.03, P.hz - 0.3], br, 0.03, BAR, 1);
       }
       S.spots.length = 0; S.spots.push([Math.min(level, P.hi), 0.2, 0]);
     } else {
-      P.members.forEach((m, i) => {
+      (S.members || P.members).forEach((m, i) => {
         if (p <= m.on || p >= m.off + m.span) return;
         const f = smooth(m.on, m.on + m.span, p) * (1 - smooth(m.off, m.off + m.span, p));
         if (f < 0.02) return;
         W.seed = hash(i);
         W.beam(m.a, m.b, m.r, m.h, m.col, f);
       });
-      if (level <= P.hi) edge(S, W); else S.spots.length = 0;
+      if (level <= P.hi) (S.over ? floors : edge)(S, W); else S.spots.length = 0;
     }
     W.flush();
   }
@@ -748,8 +754,256 @@
     return true;
   }
 
+  // ---------- seen from above ----------
+
+  /** The same plan paced for the command camera: broad masses get most of the time, rooftop clutter and masts less. */
+  function above(P) {
+    if (P.above) return P.above;
+    if (P.flat) return (P.above = Object.assign({}, P, { members: [] }));
+    const nb = P.T.length - 1, T = new Float32Array(nb + 1), A = new Float32Array(nb);
+    let most = 0;
+    for (let j = 0; j < nb; j++) {
+      const y = BASE + (j + 0.5) * P.BIN;
+      for (const q of P.masses) if (y > q.y0 + q.lag && y < q.y1 + q.lag) A[j] += q.w * q.d;
+      most = Math.max(most, A[j]);
+    }
+    for (let j = 0; j < nb; j++) T[j + 1] = T[j] + (P.T[j + 1] - P.T[j]) * (most ? 0.3 + 0.7 * Math.sqrt(A[j] / most) : 1);
+    for (let j = 0; j <= nb; j++) T[j] /= T[nb];
+    const Q = Object.assign({}, P, { T, end: 0.9, members: [] });
+    scaffold(Q);
+    Q.members = heavy(Q);
+    return (P.above = Q);
+  }
+
+  /** The same scaffolding with heavier timbers and fewer of them, to hold up at a few pixels a metre. */
+  function heavy(P) {
+    const out = [];
+    // Open frames such as a gantry keep their girders laid out on the slab until they are hoisted.
+    if (P.masses.some((q) => q.slim)) for (let i = 0; i < 12; i++) {
+      const row = i % 6, l = Math.floor(i / 6), z = (row < 3 ? -2.4 : 1.6) + (row % 3) * 0.75, y = BASE + 0.2 + l * 0.38, x = (hash(i) - 0.5) * 0.8;
+      out.push({ a: [x - 4.5, y, z], b: [x + 4.5, y, z], r: 0.3, h: 0.18, col: row < 3 ? [0.2, 0.17, 0.15] : PLANK, on: -1, off: 0.2 + (1 - l) * 0.25 + row * 0.04, span: 0.08 });
+    }
+    for (const m of P.members) {
+      if (m.on === -1) { out.push(Object.assign({}, m, { r: 0.31 })); continue; } // stacked material
+      if (m.r > 0.2) { out.push(Object.assign({}, m, { r: m.r * 1.12, h: 0.09, col: m.col.map((c) => c * 1.15) })); continue; } // boards
+      if (m.r === 0.05 || m.r === 0.055) continue; // transoms and ledgers hide under the boards
+      const k = m.r === 0.045 ? 2.1 : 2.0;
+      out.push(Object.assign({}, m, { r: m.r * k, h: m.h * k }));
+    }
+    return out;
+  }
+
+  /** The stretch [t0, t1] of the line through (x, z) along (dx, dz) inside a convex outline, drawn in by \`m\`. */
+  function chord(H, x, z, dx, dz, m) {
+    let t0 = -1e9, t1 = 1e9;
+    for (let i = 0; i < H.length; i++) {
+      const a = H[i], b = H[(i + 1) % H.length], ex = b[0] - a[0], ez = b[1] - a[1], L = Math.hypot(ex, ez) || 1;
+      const d = (ex * (z - a[1]) - ez * (x - a[0])) / L - m, v = (ex * dz - ez * dx) / L;
+      if (Math.abs(v) < 1e-6) { if (d < 0) return null; continue; }
+      const t = -d / v;
+      if (v > 0) t0 = Math.max(t0, t); else t1 = Math.min(t1, t);
+    }
+    return t1 - t0 > 0.3 ? [t0, t1] : null;
+  }
+
+  /** A level patch over a convex outline, facing up. */
+  function patch(W, H, y, col, k) {
+    for (let i = 1; i + 1 < H.length; i += 2) {
+      const a = H[0], b = H[i], c = H[i + 1], d = H[i + 2] || c;
+      // Outlines run counter-clockwise in (x, z), which faces down.
+      if (d === c) W.quad([a[0], y, a[1]], [c[0], y, c[1]], [b[0], y, b[1]], [b[0] + (a[0] - b[0]) * 1e-3, y, b[1] + (a[1] - b[1]) * 1e-3], col, k);
+      else W.quad([a[0], y, a[1]], [d[0], y, d[1]], [c[0], y, c[1]], [b[0], y, b[1]], col, k);
+    }
+  }
+
+  /** The part of a convex outline where x * dx + z * dz <= lim. */
+  function clip(H, dx, dz, lim) {
+    const out = [];
+    for (let i = 0; i < H.length; i++) {
+      const a = H[i], b = H[(i + 1) % H.length], da = a[0] * dx + a[1] * dz - lim, db = b[0] * dx + b[1] * dz - lim;
+      if (da <= 0) out.push(a);
+      if ((da <= 0) !== (db <= 0)) { const t = da / (da - db); out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); }
+    }
+    return out;
+  }
+
+  /** What the command camera sees of the work: open floors inside the walls, closed over storey by storey. */
+  function floors(S, W) {
+    S.spots.length = 0;
+    for (const C of S.cutters) for (const [q, G] of C.segs) {
+      if (!q.H || q.slim) continue;
+      const s = G.s, y = G.c;
+      if (s.length < 12) continue;
+      for (let i = 0; i < 3; i++) { const k = Math.floor(hash(i + q.s) * (s.length / 4)) * 4; S.spots.push([s[k], y, s[k + 1]]); }
+      const pts = [];
+      for (let i = 0; i < s.length; i += 4) pts.push([s[i], s[i + 1]]);
+      const H = hull(pts);
+      if (H.length < 3) continue;
+      let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+      for (const [x, z] of H) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+      const w = x1 - x0, d = z1 - z0, small = Math.min(w, d);
+      if (small < 1.8) continue;
+      const left = q.y1 - y, room = smooth(0.05, Math.min(1.0, q.h * 0.3), left);
+      if (room < 0.03) continue;
+      const stone = q.kind === 0, g = (q.c[0] + q.c[1] + q.c[2]) / 3;
+      const wall = stone ? q.c.map((c) => (c * 0.55 + g * 0.45) * 1.15) : [0.2, 0.17, 0.15];
+      const pit = [g * 0.3 + 0.02, g * 0.27 + 0.018, g * 0.24 + 0.016];
+      const deck = stone ? [g * 0.95, g * 0.92, g * 0.88] : [0.3, 0.29, 0.28];
+      const th = clamp(small * 0.07, 0.22, 0.42); // half thickness of the walls
+
+      // Walls stand round an open floor while the mass rises; joists go across, then the deck is laid over them.
+      const foot = Math.max(q.y0, BASE), ph = clamp((y - foot) / Math.max(0.5, q.y1 - foot), 0, 1);
+      const laid = smooth(0.68, 0.96, ph);
+      const deep = (0.5 + 0.8 * smooth(0, 0.4, ph)) * room;
+      const top = y + deep;
+
+      W.seed = 0.4;
+      patch(W, H, y + 0.04, pit, 1);
+      // Walls round the rim, their outer face flush with the wall below.
+      for (let i = 0; i < H.length; i++) {
+        const a = H[i], b = H[(i + 1) % H.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (L < 0.05) continue;
+        const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L, ix = -uz * th, iz = ux * th, e = Math.min(th * 0.5, L * 0.3);
+        W.seed = hash(i + 9);
+        W.beam([a[0] + ix - ux * e * 0.2, y + deep / 2, a[1] + iz - uz * e * 0.2], [b[0] + ix + ux * e * 0.2, y + deep / 2, b[1] + iz + uz * e * 0.2], th, deep / 2, wall, 1);
+      }
+      // Shuttering on the outside of a concrete pour.
+      if (stone) {
+        const lo = Math.max(q.y0, y - 0.7 * room), o = 0.06;
+        W.seed = 0.3;
+        for (let i = 0; i < H.length; i++) {
+          const a = H[i], b = H[(i + 1) % H.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          if (L < 0.05) continue;
+          const nx = ((b[1] - a[1]) / L) * o, nz = (-(b[0] - a[0]) / L) * o;
+          W.quad([b[0] + nx, lo, b[1] + nz], [a[0] + nx, lo, a[1] + nz], [a[0] + nx, top - 0.02, a[1] + nz], [b[0] + nx, top - 0.02, b[1] + nz], BOARD, 1);
+        }
+      }
+      // Joists span the short way; the deck advances along the long way.
+      const alongX = q.w >= q.d;
+      const ax = alongX ? 1 : 0, az = alongX ? 0 : 1, a0 = alongX ? x0 : z0, a1 = alongX ? x1 : z1, mid = alongX ? (z0 + z1) / 2 : (x0 + x1) / 2;
+      const at = (u, v) => (alongX ? [u, 0, v] : [v, 0, u]);
+      const lim = a0 + (a1 - a0) * laid;
+      const round = H.length > 10 && Math.abs(q.w - q.d) < 0.6;
+      // A spine wall or girder down the middle of broad floors.
+      if (small > 6 && !round) {
+        const o = at((a0 + a1) / 2, mid), ch = chord(H, o[0], o[2], ax, az, th);
+        const hh = deep * 0.7;
+        if (ch && hh > 0.05) { W.seed = 0.6; W.beam([o[0] + ax * ch[0], y + hh / 2, o[2] + az * ch[0]], [o[0] + ax * ch[1], y + hh / 2, o[2] + az * ch[1]], th * 0.7, hh / 2, stone ? wall : TIMBER, 1); }
+      }
+      const gap = stone ? 2.6 : 1.8, m = Math.max(1, Math.round((a1 - a0) / gap) - 1);
+      for (let i = 1; i <= m; i++) {
+        const u = a0 + ((a1 - a0) * i) / (m + 1);
+        if (laid > 0 && u < lim) continue;
+        const o = at(u, mid), ch = chord(H, o[0], o[2], az, ax, th);
+        if (!ch) continue;
+        const part = stone && i % 2 === 1, g0 = 0.25 + (0.3 * i) / m, grow = part ? 1 : smooth(g0, g0 + 0.12, ph);
+        if (grow < 0.05) continue;
+        const hh = part ? deep * 0.65 : 0.12, yy = part ? y + hh / 2 : top - deep * 0.3;
+        // Partitions stop short of one side here and there, leaving doorways.
+        const door = part && ch[1] - ch[0] > 6 ? 1.8 : 0, flip = hash(i * 3.1 + q.s) < 0.5;
+        const c0 = ch[0] + (flip ? door : 0), c1 = ch[1] - (flip ? 0 : door);
+        const t1 = c0 + (c1 - c0) * grow;
+        W.seed = hash(i + 5);
+        W.beam([o[0] + az * c0, yy, o[2] + ax * c0], [o[0] + az * t1, yy, o[2] + ax * t1], part ? th * 0.65 : 0.2, part ? hh / 2 : hh, part ? wall : stone ? PLANK : [0.24, 0.2, 0.17], 1);
+      }
+      if (laid > 0.01) {
+        const D2 = clip(H, ax, az, lim), dy = top - deep * 0.2;
+        if (D2.length > 2) {
+          W.seed = 0.5;
+          patch(W, D2, dy, deck, 1);
+          const o = at(lim, mid), ch = chord(H, o[0], o[2], az, ax, 0.05);
+          if (ch) {
+            const p0 = [o[0] + az * ch[0], o[2] + ax * ch[0]], p1 = [o[0] + az * ch[1], o[2] + ax * ch[1]];
+            const A = alongX ? p1 : p0, B = alongX ? p0 : p1;
+            W.quad([A[0], y, A[1]], [B[0], y, B[1]], [B[0], dy, B[1]], [A[0], dy, A[1]], deck, 0.6);
+          }
+          // Joints between the bays of the deck.
+          for (let u = a0 + 2.4; u < lim - 0.3; u += 2.4) {
+            const j = at(u, mid), cj = chord(H, j[0], j[2], az, ax, th * 1.5);
+            if (!cj) continue;
+            const P0 = (t, e) => [j[0] + az * t + ax * e, dy + 0.03, j[2] + ax * t + az * e];
+            if (alongX) W.quad(P0(cj[0], -0.1), P0(cj[1], -0.1), P0(cj[1], 0.1), P0(cj[0], 0.1), deck, 0.7);
+            else W.quad(P0(cj[0], 0.1), P0(cj[1], 0.1), P0(cj[1], -0.1), P0(cj[0], -0.1), deck, 0.7);
+          }
+        }
+      }
+      // Starter bars, stout enough to be seen.
+      if (stone && q.bars && left > 0.8) {
+        const up = 0.9 * room * (1 - laid);
+        if (up > 0.1) for (let i = 0; i < q.bars.length; i += 2) {
+          const b = q.bars[i], k = inset(H, q, b[0], b[1]);
+          if (!k) continue;
+          const x = q.cx + (b[0] - q.cx) * k, z = q.cz + (b[1] - q.cz) * k;
+          W.beam([x, top - 0.1, z], [x, top + up * (0.7 + 0.5 * hash(i + q.s)), z], 0.09, 0.09, BAR, 1);
+        }
+      }
+    }
+  }
+
+  /** The tactical map shows a borrowed tank-view site dressed for the view from above, until it goes home. */
+  function aloft(v) {
+    const S = v.site;
+    if (!S) return;
+    lend(S, false);
+    if (S.over || S.P.flat) return;
+    if (!S.aloft) {
+      S.aloftMembers = heavy(S.P);
+      S.aloft = new Works(S.P.mat, S.aloftMembers.length * 36 + 9000, S.W.g.boundingSphere.radius);
+      S.aloftAt = -1;
+      S.obj.add(S.aloft.mesh);
+    }
+    if (S.aloftAt !== S.p) {
+      const W = S.W, spots = S.spots;
+      S.W = S.aloft; S.members = S.aloftMembers; S.over = true; S.spots = [];
+      try { build(S, S.p); } finally { S.W = W; S.members = null; S.over = false; S.spots = spots; }
+      S.aloftAt = S.p;
+    }
+    S.aloft.mesh.castShadow = S.W.mesh.castShadow;
+    S.aloft.mesh.visible = true; S.W.mesh.visible = false;
+  }
+  function undress(S) { S.aloft.mesh.visible = false; S.W.mesh.visible = !S.lent; }
+
+  let allowance = 0;
+  /** Once a frame, before buildings are synced: finished sites hand their models back. */
+  function frame() {
+    allowance = 1.2;
+    if (!sites.size) return;
+    for (const S of sites) if (S.over && S.b.buildProgress >= 1) close(S);
+  }
+
+  /** \`sync\` for the command view. \`zoom\` is the camera's; rebuilding shares a small budget a frame. */
+  function overhead(three, b, v, dt, zoom, fx) {
+    let S = v.site;
+    if (b.buildProgress >= 1) { if (S) close(S); return false; }
+    if (S === undefined || S === null) {
+      THREE = three;
+      try { S = open(b, v, true); } catch (e) { console.warn('site skipped', e); S = null; }
+      if (!S) { v.site = false; return false; }
+      S.wait = -1;
+    }
+    if (!S) return false;
+    const p = clamp(b.buildProgress, 0, 1);
+    S.wait -= dt;
+    if (S.p < 0 || (p !== S.p && S.wait <= 0 && (allowance > 0 || S.wait < -1))) {
+      const t0 = performance.now();
+      build(S, p);
+      const ms = performance.now() - t0;
+      spent += ms; cuts++; allowance -= ms;
+      S.wait = (zoom > 1.5 ? 0.08 : 0.16) * (1 + sites.size / 12);
+    }
+    if (fx && fx.work && dt > 0 && p < 0.9 && (S.emit -= dt) <= 0) {
+      const P = S.P, o = S.obj.position, k = clamp((P.hx + P.hz) / 20, 0.6, 1.2);
+      S.emit = (0.8 + Math.random() * 0.8) * (1 + sites.size / 6) / k;
+      const s = S.spots.length ? S.spots[Math.floor(Math.random() * S.spots.length)] : null;
+      if (s) fx.work(o.x + s[0], o.y + s[1] + 1.2, o.z + s[2], o.y + 0.5, k * 1.2);
+    }
+    return true;
+  }
+
   D.FPSite = {
-    sync, levelAt,
+    sync, levelAt, overhead, frame, aloft,
+    /** How far up a building stands, as a share of its height. */
+    share: (v) => (v.site && !v.site.lent ? v.site.built : v.obj.scale.y),
     clear() { for (const S of Array.from(sites)) close(S); },
     /** Show the whole model (true) or the site again (false). */
     lend(v, on) { if (v.site) lend(v.site, on); },
@@ -757,7 +1011,7 @@
     release(v) {
       const S = v.site;
       if (!S) return null;
-      lend(S, false); forget(S);
+      lend(S, false); if (S.aloft) undress(S); forget(S);
       return { dispose: () => { dispose(S); if (v.rubble) v.rubble.dispose(); } };
     },
     drop(v) { if (v.site) close(v.site); },
