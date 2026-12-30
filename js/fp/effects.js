@@ -198,6 +198,7 @@
 
   const FUEL = D.FPWreckFire && D.FPBlastFire && D.FPFuelFire ? D.FPFuelFire : null;
   const AIR = D.FPBlastFire && D.FPAirFire ? D.FPAirFire : null;
+  const PLUME = FUEL && D.FPPlume ? D.FPPlume : null;
 
   const CLOUD_VERT = `
     attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iA; attribute vec4 iB; attribute vec4 iC; attribute vec4 iD;
@@ -205,7 +206,7 @@
     varying vec4 vCol; varying vec2 vUv; varying vec3 vSun; varying float vUp; varying float vH;
     varying vec4 vK; varying float vAhead; varying vec2 vQ; varying vec4 vC; varying vec4 vT;
     varying vec4 vD; varying vec2 vR;${D.FPBlastFire ? D.FPBlastFire.DECL_V : ''}
-    void main() {${AIR ? AIR.VERT : ''}${FUEL ? FUEL.VERT : ''}${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
+    void main() {${PLUME ? PLUME.VERT : ''}${AIR ? AIR.VERT : ''}${FUEL ? FUEL.VERT : ''}${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
       vCol = iCol;
       float size = iA.x, c = cos(iA.y), s = sin(iA.y);
       vec4 mv = viewMatrix * vec4(iPos.x, iPos.y + lift, iPos.z, 1.0);
@@ -278,7 +279,7 @@
       vec2 cell = vec2(mod(f, 8.0), 7.0 - floor(f / 8.0));
       return textureGrad(wisps, (clamp(q + 0.5, 0.02, 0.98) + cell) / 8.0, dx, dy).rgb;
     }
-${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS : ''}${FUEL ? FUEL.PARS : ''}
+${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS : ''}${FUEL ? FUEL.PARS : ''}${PLUME ? PLUME.PARS : ''}
     /** Cooled blast smoke: torn, drifting wisps that fray further as they age. */
     vec4 wispSmoke() {
       vec2 q = vR * 0.92;
@@ -303,7 +304,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       if (vK.y > 0.0) col += vec3(0.9, 0.16, 0.02) * smoothstep(0.15, 0.6, vK.y * (0.4 + den)) * 0.7;
       return vec4(col, min(a, 1.0));
     }
-    void main() {${AIR ? AIR.FRAG : ''}${FUEL ? FUEL.FRAG : ''}${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
+    void main() {${PLUME ? PLUME.FRAG : ''}${AIR ? AIR.FRAG : ''}${FUEL ? FUEL.FRAG : ''}${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
       if (vC.w < 0.0) {
         float r2 = dot(vQ, vQ);
         if (r2 >= 1.0) discard;
@@ -567,6 +568,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       blastOn: { value: 1 },
       fuelOn: { value: 1 },
       airOn: { value: 1 },
+      plumeTex: { value: null }, plumeFire: { value: null },
     };
     meshOf(THREE, group, geo, new THREE.ShaderMaterial({ uniforms: U, vertexShader: CLOUD_VERT, fragmentShader: CLOUD_FRAG, transparent: true, depthWrite: false,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor }), 2);
@@ -664,6 +666,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
           const r = rank[i];
           if (r >= puffs) {
             const p = order[r];
+            if (p.plume) { PLUME.put(p, m++, arr); continue; }
             if (p.fuel) { FUEL.put(p, m++, arr); continue; }
             const j = m * 4;
             iPos[m * 3] = p.x; iPos[m * 3 + 1] = p.y; iPos[m * 3 + 2] = p.z;
@@ -1825,6 +1828,9 @@ const DUST = [0.75, 0.52, 0.32];
       }) : null;
       const airGunOn = () => !!airGuns && !!K.air && !K.on && !D.FPAirGuns.off && !!D.FPBlastFire.tex && !!D.FPGunfire.tex;
       const breachOn = () => !!breach && gunOn() && fuel.on() && smoke.U.fuelOn.value > 0;
+      // js/fp/plume.js: smoke and fire from damaged tanks.
+      const plume = PLUME && gunfire && fires ? PLUME.create({ wind: windV, budget, out: smoke.flames }) : null;
+      const plumeOn = () => !!plume && !PLUME.off && !!PLUME.tex && breachOn();
 
       // ---------- lights ----------
       const lights = [];
@@ -2593,6 +2599,7 @@ const DUST = [0.75, 0.52, 0.32];
           smoke.near = !!under;
           if (under && D.FPBlastFire) D.FPBlastFire.load(THREE);
           if (under && gunfire) D.FPGunfire.load(THREE);
+          if (under && plume) PLUME.load(THREE);
           ruts.on = marks.close(!!under);
         },
 
@@ -2706,8 +2713,11 @@ const DUST = [0.75, 0.52, 0.32];
           smog = Math.min(1, smog + 0.001);
         },
 
+        /** Keep a damaged tank's plume going in js/fp/plume.js. */
+        plume(W, v, k) { return plumeOn() && plume.feed(W, v, k); },
         /** Smoke from a damaged tank still in action: k 0 a thin grey wisp, 1 a thick black plume. (ox, oz) pushes it off a flank. */
         fume(x, y, z, k, ox, oz) {
+          if (!lane && plumeOn()) { forInset(() => plain.fume(x, y, z, k, ox, oz)); return; }
           if (Math.random() > budget() * 1.2 + 0.1) return;
           const g = groundAt(x, z, y - 2.5), flank = ox || oz ? 0.55 : 1;
           const c = 0.16 - 0.125 * k, e = 0.3 - 0.16 * k;
@@ -3359,6 +3369,7 @@ const DUST = [0.75, 0.52, 0.32];
           }
           if (fires) fires.update(dt, cam);
           if (breach) { if (breachOn()) breach.update(dt, cam); else if (breach.busy) breach.clear(); }
+          if (plume) { if (plumeOn()) { smoke.U.plumeTex.value = PLUME.tex; smoke.U.plumeFire.value = PLUME.fireTex; if (plume.busy) plume.update(dt, cam); } else if (plume.busy) plume.clear(); }
           smoke.update(dt, cam);
           glow.update(dt);
 
@@ -3436,6 +3447,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (rounds) rounds.clear();
           if (gunfire) gunfire.clear();
           if (breach) breach.clear();
+          if (plume) plume.clear();
           if (arms) arms.clear();
           if (airGuns) airGuns.clear();
           smog = 0;
@@ -3451,7 +3463,7 @@ const DUST = [0.75, 0.52, 0.32];
       };
       const shells = new Map();
       const plain = { muzzle: api.muzzle, impact: api.impact };
-      plain.wallHit = api.wallHit; plain.burn = api.burn;
+      plain.wallHit = api.wallHit; plain.burn = api.burn; plain.fume = api.fume;
       return api;
     },
   };

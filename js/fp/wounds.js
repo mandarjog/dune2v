@@ -751,6 +751,7 @@
     if (dt > 0 && dist < 180) {
       // Many smoking tanks share the budget.
       const k = smokiness(hurt), far = (dist < 90 ? 1 : 0.5) / Math.max(1, live.size / 6);
+      if (fx.plume && (k > 0 || W.R.gear.length)) fx.plume(W, v, crew ? 0 : k);
       if (k > 0 && !crew) {
         W.puff -= dt;
         if (W.puff <= 0) {
