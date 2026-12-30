@@ -340,6 +340,7 @@
     own(() => {
       D.CmdWorms.sync({ game, ground, fx: S.fx, inView: api.inView, seen: wormSeen }, d); // real time, like the dust it raises
       if (D.FPSite) D.FPSite.frame();
+      D.CmdUnits.tend(D.FP.command.handles().remains, S.fx, d);
       D.FP.command.sync(d, game.phase === 'playing' ? alpha : 1);
       if (ruinCtx) D.CmdRuins.update(d);
       D.CmdUnits.end(d);
@@ -644,6 +645,7 @@
       }
       v.obj.rotation.copy(r.v.obj.rotation);
       v.obj.position.set(p.x, at(p.x, p.z) - r.sink * (r.man ? 3 : v.info.height * 1.2) - (r.man ? 0 : v.info.height * 0.12), p.z);
+      D.CmdUnits.follow(v, r);
       D.CmdUnits.draw(v, d);
     }
     for (const r of inset.wrecks.keys()) if (!left.has(r)) inset.wrecks.delete(r);

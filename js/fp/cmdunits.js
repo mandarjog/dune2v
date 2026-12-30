@@ -459,6 +459,286 @@
   let tmp, tmp2, tilt, wreckMat = null;
   const wrecks = new Map();
 
+  // ---------- wrecks seen from the command camera ----------
+  // The hull is knocked onto one side and settles low, its deck is torn open over the fire,
+  // a free turret is thrown or knocked askew, and a track and plates lie on scorched sand.
+  const ease = (a, b, t) => { const k = Math.max(0, Math.min(1, (t - a) / (b - a))); return k * k * (3 - 2 * k); };
+  const burnClock = { value: 0 };
+  let litter = null, alive = [], aliveN = 0, wreckN = 0, wrecksSeen = 0, wE, wQ, wP, wS, wG, wM;
+
+  function charMaterial(a, b, top) {
+    const m = D.FPArmor.material({ burnt: true });
+    const prev = m.onBeforeCompile;
+    const U = { holeA: { value: new THREE.Vector4(...a) }, holeB: { value: new THREE.Vector4(...b) }, hullTop: { value: top }, burnT: burnClock };
+    m.onBeforeCompile = (sh, r) => {
+      prev.call(m, sh, r);
+      Object.assign(sh.uniforms, U);
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vW;')
+        .replace('#include <color_vertex>', 'vColor = vec3(color.rgb); vW = instanceColor;');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vW; uniform vec4 holeA; uniform vec4 holeB; uniform float hullTop; uniform float burnT;')
+        .replace(/if \(burnt > 0\.5\) \{[\s\S]*?kR = 0\.85; kM = 0\.15;\s*\}/, `
+          // vW: x heat left in the hull, y this wreck's own pattern, z how far the fire has charred it.
+          vec3 wGlow = vec3(0.0);
+          {
+            vec3 q = vP + vW.y * 23.0;
+            float b1 = kn(q * 0.9) * 0.65 + kn(q * 2.7) * 0.35;
+            float rag = (b1 - 0.5) * 1.1 + (kn(q * 4.3) - 0.5) * 0.5;
+            float da = holeA.w > 0.0 ? length((vP - holeA.xyz) * vec3(1.15, 0.55, 0.85)) / holeA.w + rag : 9.0;
+            float db = holeB.w > 0.0 ? length((vP - holeB.xyz) * vec3(1.0, 0.6, 1.0)) / holeB.w + rag * 0.6 : 9.0;
+            float d = min(da, db);
+            float hole = 1.0 - smoothstep(0.86, 1.0, d);
+            float soot = 1.0 - smoothstep(1.0, 3.0, d);
+            float lum = dot(col, vec3(0.333));
+            // Heat-scaled plate: grey ash, brown oxide and black soot, light enough that the form reads.
+            vec3 oxide = mix(vec3(0.042, 0.033, 0.028), vec3(0.115, 0.06, 0.034), smoothstep(0.35, 0.75, b1 + det2.r * 0.8));
+            vec3 ch = mix(oxide, vec3(0.11, 0.1, 0.09), smoothstep(0.58, 0.8, kn(q * 1.7 + 5.0)) * 0.45 * up);
+            ch = mix(ch, vec3(0.03, 0.027, 0.025), clamp(soot * 0.85 + smoothstep(0.6, 0.8, 1.0 - b1) * 0.5, 0.0, 1.0));
+            ch *= (1.0 + det.r * 1.6 + det2.r * 0.8) * mix(0.55, 1.0, kO);
+            // A few scraps of scorched paint survive far from the fire.
+            ch = mix(ch, vec3(lum) * 0.55, smoothstep(0.62, 0.75, b1) * (1.0 - soot) * 0.5);
+            if (kind > 2.5 && kind < 3.5) ch *= 0.6;
+            if (kind > 3.5 && kind < 6.5) ch = vec3(0.02);
+            float form = mix(0.6, 1.15, smoothstep(0.0, hullTop, height)) * mix(0.8, 1.12, smoothstep(-0.2, 0.9, N0.y));
+            ch *= form;
+            col = mix(col * 0.8, ch, vW.z);
+            col = mix(col, vec3(0.006, 0.005, 0.005), hole * vW.z);
+            kR = 0.92; kM = 0.05; kO *= 1.0 - hole * 0.9; kN *= 1.0 - hole;
+            if (vW.x > 0.01) {
+              float bed = kn(vP * 3.0 + vec3(0.0, -burnT * 0.5, vW.y * 9.0)) * 0.7 + kn(vP * 7.0 + vec3(burnT * 0.4, 0.0, 0.0)) * 0.3;
+              float ember = smoothstep(0.95 - vW.x * 0.5, 1.35 - vW.x * 0.4, bed + (1.0 - d) * 0.45);
+              wGlow = mix(vec3(1.2, 0.2, 0.03), vec3(2.4, 0.8, 0.16), ember) * ember * hole * vW.x + vec3(0.4, 0.1, 0.02) * (1.0 - smoothstep(0.9, 1.5, d)) * vW.x * 0.3;
+            }
+          }`)
+        .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += wGlow;');
+    };
+    m.customProgramCacheKey = () => 'cmd-wreck';
+    return m;
+  }
+
+  /** Highest point of the hull over (x, z), in the model's meters. */
+  function deckAt(geo, x, z, fall) {
+    const P = geo.attributes.position, I = geo.index, n = I ? I.count : P.count;
+    let top = -1;
+    for (let i = 0; i < n; i += 3) {
+      const a = I ? I.getX(i) : i, b = I ? I.getX(i + 1) : i + 1, c = I ? I.getX(i + 2) : i + 2;
+      const ax = P.getX(a), az = P.getZ(a), bx = P.getX(b) - ax, bz = P.getZ(b) - az, cx = P.getX(c) - ax, cz = P.getZ(c) - az;
+      const d = bx * cz - cx * bz;
+      if (Math.abs(d) < 1e-6) continue;
+      const u = ((x - ax) * cz - cx * (z - az)) / d, v = (bx * (z - az) - (x - ax) * bz) / d;
+      if (u < 0 || v < 0 || u + v > 1) continue;
+      const y = P.getY(a);
+      top = Math.max(top, y + u * (P.getY(b) - y) + v * (P.getY(c) - y));
+    }
+    return top > 0.3 ? top : fall;
+  }
+
+  /** A copy of the hull whose upper works have sagged and buckled. */
+  function buckled(geo, hole, H, L, half) {
+    const g = geo.clone(), P = g.attributes.position;
+    for (let i = 0; i < P.count; i++) {
+      const x = P.getX(i), y = P.getY(i), z = P.getZ(i);
+      const k = ease(H * 0.3, H, y);
+      // One rear quarter has caved in, which breaks the outline seen from above.
+      const c = ease(0.05, 0.45, z / L) * ease(-0.3, 0.9, x / half);
+      const d = Math.hypot(x - hole[0], z - hole[2]) / (hole[3] * 1.8);
+      const cave = Math.max(0, 1 - d * d);
+      P.setXYZ(i, (x * (1 + 0.08 * k) + Math.sin(z * 1.3) * 0.08 * k) * (1 - 0.16 * c), (y - k * (cave * H * 0.2 + (0.5 + 0.5 * Math.sin(z * 0.9 + x)) * H * 0.08)) * (1 - 0.3 * c), z - c * L * 0.05);
+    }
+    g.computeBoundingSphere();
+    return g;
+  }
+
+  function brokenKind(K) {
+    if (K.broken) return K.broken;
+    const I = K.info, hull = K.parts[0].geo, L = I.len, H = I.height, half = I.half || 1.5;
+    const tur = K.parts[1] && K.tree.children[K.parts[1].path[0]].position;
+    let mz = L * 0.14;
+    if (tur && Math.abs(tur.z - mz) < 1.3) mz = Math.min(L * 0.32, tur.z + 1.4);
+    const r = Math.max(0.5, Math.min(1.25, half * 0.52));
+    const a = [0, deckAt(hull, 0, mz, H * 0.7), mz, r];
+    let b;
+    if (tur) b = [tur.x, tur.y, tur.z, Math.max(0.5, Math.min(1.1, half * 0.5))];
+    else { const z = -L * 0.16, x = half * 0.15; b = [x, deckAt(hull, x, z, H * 0.7), z, r * 0.6]; }
+    const parts = [batch(buckled(hull, a, H, L, half), charMaterial(a, b, H), true, true)];
+    for (let i = 1; i < K.parts.length; i++) parts.push(batch(K.parts[i].geo, charMaterial([0, -9, 0, 0], [0, 0, 0, 0], H), true, true));
+    return (K.broken = { parts, a, b });
+  }
+
+  function litterKit() {
+    if (litter) return litter;
+    wE = new THREE.Euler(0, 0, 0, 'YXZ'); wQ = new THREE.Quaternion(); wP = new THREE.Vector3(); wS = new THREE.Vector3(); wG = new THREE.Matrix4(); wM = new THREE.Matrix4();
+    const tint = (g, c) => {
+      g = g.index ? g.toNonIndexed() : g;
+      g.deleteAttribute('uv');
+      const n = g.attributes.position.count, a = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) a.set(c, i * 3);
+      g.setAttribute('color', new THREE.BufferAttribute(a, 3));
+      return g;
+    };
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.1 });
+    // A length of thrown track, 0.6 wide and 3.6 long, curling aside.
+    const links = [];
+    for (let i = 0; i < 12; i++) {
+      const t = i / 11, x = t * t * 0.9, z = (t - 0.5) * 3.6, k = 0.75 + hash(i, 5) * 0.5, an = Math.atan2(1.8 * t, 3.6);
+      links.push(tint(new THREE.BoxGeometry(0.6, 0.08, 0.36).rotateY(an).translate(x, 0.04, z), [0.028 * k, 0.024 * k, 0.021 * k]));
+      links.push(tint(new THREE.BoxGeometry(0.62, 0.06, 0.12).rotateY(an).translate(x, 0.1, z), [0.07 * k, 0.05 * k, 0.038 * k]));
+    }
+    // A torn plate, creased across the middle.
+    const pg = new THREE.BoxGeometry(1, 0.07, 0.8, 2, 1, 2), pp = pg.attributes.position;
+    for (let i = 0; i < pp.count; i++) {
+      const x = pp.getX(i), z = pp.getZ(i);
+      pp.setXYZ(i, x * (z > 0.3 ? 0.7 : 1) + (x > 0.4 && z < -0.3 ? 0.15 : 0), pp.getY(i) + Math.abs(x) * 0.35 + (z > 0.3 ? 0.08 : 0), z * (x < -0.4 ? 0.75 : 1));
+    }
+    const plate = tint(pg, [0.06, 0.042, 0.032]);
+    plate.computeVertexNormals();
+    // Scorched ground: a sooty core and ragged streaks thrown outward.
+    const S = 128, d = new Uint8Array(S * S * 4);
+    const vn = (x, y) => { const i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j, h = (p, q) => hash(p * 31.7 + q * 7.1, 3); const su = u * u * (3 - 2 * u), sv = v * v * (3 - 2 * v); return (h(i, j) * (1 - su) + h(i + 1, j) * su) * (1 - sv) + (h(i, j + 1) * (1 - su) + h(i + 1, j + 1) * su) * sv; };
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const u = ((x + 0.5) / S) * 2 - 1, v = ((y + 0.5) / S) * 2 - 1, r = Math.hypot(u, v), an = Math.atan2(v, u);
+      const n = vn(u * 4 + 9, v * 4 + 9) * 0.55 + vn(u * 11 + 3, v * 11 + 5) * 0.3 + vn(u * 27, v * 27) * 0.15;
+      const streak = vn(Math.cos(an) * 3.5 + 20, Math.sin(an) * 3.5 + 20);
+      const e = r + (n - 0.5) * 0.55 + (streak - 0.5) * 0.4;
+      const al = (1 - ease(0.35, 0.9, e)) * (1 - ease(0.8, 0.98, r)) * (0.75 + 0.35 * n);
+      const o = (y * S + x) * 4;
+      d[o] = d[o + 1] = d[o + 2] = 255; d[o + 3] = 255 * Math.min(1, al);
+    }
+    const t = new THREE.DataTexture(d, S, S);
+    t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true;
+    const sm = new THREE.MeshBasicMaterial({ map: t, color: 0x120c08, transparent: true, opacity: 0.72, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -6 });
+    sm.onBeforeCompile = (sh) => {
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 look; varying float vFade;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvFade = look.x;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vFade;').replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.a *= vFade;');
+    };
+    sm.customProgramCacheKey = () => 'cmd-scorch';
+    const scorch = batch(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), sm, false, false, true);
+    scorch.mesh.renderOrder = -1;
+    return (litter = { track: batch(D.FPAssets.mergeGeometries(links), mat, false), plate: batch(plate, mat, false), scorch, fade: [0, 0, 0, 0] });
+  }
+
+  function breakUp(v, C) {
+    const o = v.obj, K = C.K, I = K.info, L = I.len, H = I.height, half = I.half || 1.5;
+    const id = v.u ? v.u.id : Math.round(o.position.x * 7 + o.position.z * 13);
+    const h = (k) => hash(id, k + 40);
+    const side = h(1) < 0.5 ? -1 : 1;
+    const W = { t: v.u ? 0 : 30, id, side, B: brokenKind(K), col: new THREE.Color(), flat: 0, y: o.position.y, rx: o.rotation.x, rz: o.rotation.z, ry: o.rotation.y, quiet: 0 };
+    W.roll = -side * (0.09 + h(2) * 0.08);
+    W.pitch = (h(3) - 0.5) * 0.12;
+    W.yaw = (h(4) - 0.5) * 0.3;
+    W.drop = H * (0.16 + h(5) * 0.06);
+    const sparse = wrecksSeen > 8;
+    W.bits = [];
+    const n = sparse ? 2 : 5, blow = h(15) * 6.283;
+    for (let i = 0; i < n; i++) {
+      // Most of it is thrown one way.
+      const a = i < n - 1 ? blow + (h(10 + i) - 0.5) * 2.6 : blow + 3 + h(10 + i), out = 0.3 + h(20 + i) * 2.0;
+      W.bits.push({ x: Math.cos(a) * (half + out), z: Math.sin(a) * (L * 0.5 + out), s: (i === 0 ? 1.25 : 0.4 + h(30 + i) * 0.55) * Math.min(1.3, 0.6 + L * 0.09), yaw: h(50 + i) * 6.28, tip: (h(60 + i) - 0.5) * 0.5, up: 2 + h(70 + i) * 3, dur: 0.7 + h(80 + i) * 0.6 });
+    }
+    W.end = h(6) < 0.5 ? -1 : 1;
+    if (K.parts[1]) {
+      const c = o.children[K.parts[1].path[0]];
+      const g = K.parts[1].geo; if (!g.boundingBox) g.computeBoundingBox();
+      const th = g.boundingBox.max.y;
+      W.tur = { c, p: c.position.clone(), yaw: c.rotation.y, thrown: h(7) < 0.6, spin: (h(8) - 0.5) * 2.4 };
+      if (W.tur.thrown) Object.assign(W.tur, { x: -side * (half + 0.9 + h(9) * 0.8), z: c.position.z + (h(11) - 0.5) * L * 0.5, y: th * 0.35, rx: 0.25, rz: side * 1.25, up: 3.5 + h(12) * 1.5 });
+      else Object.assign(W.tur, { x: c.position.x - side * 0.35, z: c.position.z + 0.2, y: c.position.y - 0.05, rx: -0.22, rz: side * 0.3, up: 0.8 });
+    }
+    litterKit();
+    return (C.broken = W);
+  }
+
+  function drawBroken(v, o, C, dt) {
+    const W = C.broken || breakUp(v, C), K = C.K, I = K.info, s = C.s, H = I.height;
+    wreckN++;
+    W.t += Math.max(0, dt);
+    const t = W.t, p = o.position;
+    // How far view.js or the inset has sunk this wreck on its way out.
+    const gone = Math.max(0, Math.min(1, W.sink != null ? W.sink : (W.y - p.y) / (v.info.height * 1.2)));
+    // Give way under anything alive that drives or walks over the wreck.
+    let over = 0;
+    const reachW = v.info.len * 0.45;
+    for (let i = 0; i < aliveN; i++) {
+      const A = alive[i], dx = A[0] - p.x, dz = A[1] - p.z, r = reachW + A[2];
+      if (dx > r || dx < -r || dz > r || dz < -r) continue;
+      over = Math.max(over, 1 - ease(r * 0.55, r, Math.hypot(dx, dz)));
+    }
+    W.flat += (over - W.flat) * Math.min(1, Math.max(0, dt) * 5);
+    const low = 1 - W.flat * 0.75;
+    const ground = p.y + v.info.height * (0.12 + gone * 1.2);
+    // Ground frame in the model's meters.
+    wG.compose(wP.set(p.x, ground, p.z), wQ.setFromEuler(wE.set(W.rx, W.ry, W.rz)), wS.set(s, s, s));
+    const sinkBy = gone * H * 1.3;
+
+    const settle = ease(0.05, 0.9, t), hop = t < 0.6 ? Math.sin((t / 0.6) * Math.PI) * 0.35 : 0;
+    const heat = Math.max(0, 1 - t / 30) * (1 - W.quiet * 0.5) * (1 - gone);
+    W.col.setRGB(heat, hash(W.id, 99), ease(0, 0.7, t));
+    wM.compose(wP.set(0, hop - W.drop * settle * low - sinkBy, 0), wQ.setFromEuler(wE.set(W.pitch * settle + hop * 0.3, W.yaw * settle, W.roll * settle * low)), wS.set(1, (1 - 0.1 * settle) * low, 1)).premultiply(wG);
+    W.B.parts[0].add(wM, W.col);
+    // Plates of the deck peeled back around the breach.
+    const A = W.B.a;
+    for (let i = 0; i < 3 && settle > 0; i++) {
+      const an = W.id * 0.7 + i * 2.1, q = A[3] * 0.75 * settle;
+      tmp.compose(wP.set(A[0] + Math.cos(an) * A[3] * 1.05, A[1] - H * 0.02, A[2] + Math.sin(an) * A[3] * 1.3), wQ.setFromEuler(wE.set(0, -an, 0.75 + i * 0.2)), wS.set(q, q * 1.4, q * 1.1));
+      litter.plate.add(tmp.premultiply(wM));
+    }
+    if (W.tur) {
+      const T = W.tur, dur = T.thrown ? 1.3 : 0.7, k = Math.min(1, t / dur), e = T.thrown ? k : 1 - (1 - k) * (1 - k), arc = Math.sin(k * Math.PI) * T.up;
+      tmp2.compose(wP.set(T.p.x + (T.x - T.p.x) * e, T.p.y + (T.y - T.p.y) * e + arc - (T.thrown ? sinkBy : 0), T.p.z + (T.z - T.p.z) * e), wQ.setFromEuler(wE.set(T.rx * e + (T.thrown ? arc * 0.25 : 0), T.yaw + T.spin * e, T.rz * e)), wS.set(1, 1, 1));
+      if (T.thrown) {
+        tmp.makeScale(1, low, 1).premultiply(wG).multiply(tmp2);
+        W.B.parts[1].add(tmp, W.col);
+      } else W.B.parts[1].add(tmp2.premultiply(wM), W.col);
+      for (let i = 2; i < K.parts.length; i++) W.B.parts[i].add(tmp.multiplyMatrices(wM, o.children[K.parts[i].path[0]].matrix), W.col);
+    }
+    const fade = ease(0.1, 1.2, t) * (1 - gone);
+    if (fade > 0.01) {
+      const R = I.len * 1.9;
+      litter.fade[0] = fade;
+      litter.scorch.add(tmp.makeRotationY(W.id * 1.7).scale(wS.set(R, 1, R)).setPosition(0, 0.2, 0).premultiply(wG), null, 1, litter.fade);
+    }
+    if (gone < 1) {
+      const tw = Math.max(0.45, I.treadW || 0.6) / 0.6, tl = I.len * 0.5 * ease(0.2, 0.9, t) + 0.01;
+      tmp.compose(wP.set(W.side * (I.tread || I.half * 0.8), 0.06 - gone, W.end * (I.len * 0.25 + tl * 0.5)), wQ.setFromEuler(wE.set(0, (W.end > 0 ? 0 : Math.PI) + (W.side * W.end < 0 ? -0.45 : 0), 0)), wS.set(tw, 1.5, tl / 3.6));
+      litter.track.add(tmp.premultiply(wG));
+      for (const b of W.bits) {
+        const k = Math.min(1, t / b.dur);
+        tmp.compose(wP.set(b.x * k, H * 0.6 * (1 - k) + Math.sin(k * Math.PI) * b.up + 0.08 - gone, b.z * k), wQ.setFromEuler(wE.set(b.tip + (1 - k) * 5, b.yaw, (1 - k) * 3)), wS.set(b.s, b.s, b.s));
+        litter.plate.add(tmp.premultiply(wG));
+      }
+    }
+    const own = K.shade;
+    tmp.makeScale(own[0], 1, own[1]).setPosition(0, 0.25 - sinkBy, own[2]).premultiply(wG);
+    drawn.blob.add(tmp);
+  }
+
+  /** In a crowded field only the newest few wrecks keep a full column of smoke. */
+  const BLAZES = 6;
+  function tend(remains, fx, dt) {
+    let rank = 0;
+    for (let i = remains.length - 1; i >= 0; i--) {
+      const r = remains[i];
+      const C = !r.man && r.v.obj.crowd, W = C && C.broken;
+      if (W) (W.sink = Math.min(1, r.sink + (r.out ? dt / r.out : 0))), (W.t = r.age);
+      if (r.man || r.out) continue;
+      rank++;
+      if (!W) continue;
+      const quiet = rank > BLAZES || W.flat > 0.5;
+      W.quiet += ((quiet ? 1 : 0) - W.quiet) * Math.min(1, dt * 1.5);
+      if (rank > 10 && r.age > 8) r.left = Math.min(r.left, 6);
+      if (!quiet) continue;
+      r.emit = Math.max(r.emit, 0.5);
+      r.bang = Math.max(r.bang, 1);
+      W.puff = (W.puff || 0) - dt;
+      if (W.puff <= 0 && r.v.obj.visible && W.flat < 0.5) {
+        W.puff = 0.45 + Math.random() * 0.3;
+        const sp = r.spots[0];
+        fx.burn(sp.x, sp.y, sp.z, rank > 10 ? 0.3 : 0.45, r);
+      }
+    }
+  }
+
   /** Drawn length in meters for each class: small machines grow more, order is kept. */
   function scaleFor(info) {
     return (6.4 + (info.len - 4.2) * 1.12) / info.len;
@@ -545,7 +825,17 @@
     },
 
     begin() {},
+    tend,
+    /** Follow a wreck kept by another view. */
+    follow(v, r) {
+      const C = v.obj.crowd;
+      if (!C || !C.wreck || air) return;
+      const W = C.broken || breakUp(v, C);
+      W.t = r.age; W.sink = r.sink;
+    },
     end(dt) {
+      burnClock.value = (burnClock.value + dt) % 1000;
+      aliveN = 0; wrecksSeen = wreckN; wreckN = 0;
       drawn.U.uT.value = (drawn.U.uT.value + dt) % 1000;
       for (const b of batches) b.end();
       if (D.AirMen) D.AirMen.end();
@@ -598,6 +888,14 @@
   function place(v, o, C, dt) {
     if (air && C.K && !v.fallen) o.scale.setScalar(C.s * reach(o.position, 400, 1.45));
     o.updateMatrixWorld(true);
+    if (!air) {
+      if (C.wreck) return drawBroken(v, o, C, dt);
+      if (!v.aloft && !(C.dead >= 0)) {
+        const A = alive[aliveN] || (alive[aliveN] = [0, 0, 0]);
+        A[0] = o.position.x; A[1] = o.position.z; A[2] = C.K ? v.info.len * 0.45 : 4;
+        aliveN++;
+      }
+    }
     if (C.K) {
       if (!C.wear) {
         const id = v.u ? v.u.id : ++made;
