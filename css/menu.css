@@ -46,14 +46,29 @@
   background: linear-gradient(180deg, #6d5a44 0%, #c79a62 48%, #6b4c2c 100%);
 }
 
+#menu-modal .tm-backdrop-media {
+  position: absolute;
+  inset: 0;
+  animation: tm-settle 2.4s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
 #menu-modal .tm-backdrop-img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
   object-position: 72% 50%;
-  animation: tm-settle 2.4s cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
+
+/* The loop lies over its still and shows only once it is playing. */
+#menu-modal .tm-backdrop-video {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 0.8s ease;
+}
+
+#menu-modal .tm-backdrop-video.tm-playing { opacity: 1; }
 
 @keyframes tm-settle {
   from { opacity: 0; transform: scale(1.035); }
@@ -556,20 +571,22 @@
 
 #menu-modal .tm-mp-hint { margin-top: 0.7em; font-size: 0.9em; }
 
-/* Ultrawide: keep the lead tank above the lower panels. */
+/* Ultrawide: keep the harvester above the lower panels. */
 @media (min-aspect-ratio: 2/1) {
-  #menu-modal .tm-backdrop-img { object-position: 72% 62%; }
+  #menu-modal .tm-backdrop-img { object-position: 72% 50%; }
 }
 
 /* ─── Narrow or upright windows: one scrolling column under the scene ─── */
 @media (max-width: 1080px), (max-aspect-ratio: 5/4) {
   #menu-modal { font-size: 14px; --tm-pad: clamp(16px, 4vw, 36px); }
-  #menu-modal .tm-backdrop { position: absolute; bottom: auto; height: min(62vh, 75vw); }
-  #menu-modal .tm-backdrop-img { object-position: 78% 50%; }
+  #menu-modal .tm-backdrop { position: absolute; bottom: auto; height: min(62vh, 80vw); background: #120d08; }
+  #menu-modal .tm-backdrop-img { object-position: 88% 50%; }
+  #menu-modal .tm-backdrop-media { top: 4%; bottom: 10%; }
   #menu-modal .tm-backdrop::after {
     background:
-      linear-gradient(0deg, #120d08 0%, rgba(18, 13, 8, 0.75) 28%, rgba(18, 13, 8, 0) 62%),
-      linear-gradient(90deg, rgba(12, 9, 6, 0.7) 0%, rgba(12, 9, 6, 0) 60%);
+      linear-gradient(0deg, #120d08 0%, #120d08 10%, rgba(18, 13, 8, 0.8) 26%, rgba(18, 13, 8, 0) 46%),
+      linear-gradient(90deg, rgba(12, 9, 6, 0.6) 0%, rgba(12, 9, 6, 0) 50%),
+      linear-gradient(180deg, #120d08 0%, #120d08 4%, rgba(18, 13, 8, 0) 24%);
   }
   #menu-modal .tm-layout {
     display: flex;
@@ -582,7 +599,7 @@
     padding: var(--tm-pad);
   }
   #menu-modal .tm-nav { order: -1; align-self: flex-end; max-width: none; }
-  #menu-modal .tm-main { align-self: stretch; width: 100%; padding-top: min(12vh, 12vw); }
+  #menu-modal .tm-main { align-self: stretch; width: 100%; padding-top: min(24vh, 34vw); }
   #menu-modal .tm-actions { max-width: 32em; }
   #menu-modal .tm-houses,
   #menu-modal .tm-mp { align-self: stretch; width: 100%; max-width: none; }
@@ -592,10 +609,12 @@
 @media (min-width: 700px) and (max-width: 1080px), (min-width: 1081px) and (max-aspect-ratio: 5/4) {
   #menu-modal { font-size: 13px; --tm-pad: 24px; }
   #menu-modal .tm-backdrop { height: min(56vh, 70vw); }
+  /* Lift the harvester clear of the title. */
+  #menu-modal .tm-backdrop-media { top: -12%; bottom: 12%; }
   #menu-modal .tm-backdrop::after {
     background:
-      linear-gradient(0deg, #120d08 0%, rgba(18, 13, 8, 0.8) 22%, rgba(18, 13, 8, 0) 55%),
-      linear-gradient(90deg, rgba(12, 9, 6, 0.78) 0%, rgba(12, 9, 6, 0.35) 40%, rgba(12, 9, 6, 0) 65%),
+      linear-gradient(0deg, #120d08 0%, #120d08 12%, rgba(18, 13, 8, 0.82) 30%, rgba(18, 13, 8, 0) 54%),
+      linear-gradient(90deg, rgba(12, 9, 6, 0.78) 0%, rgba(12, 9, 6, 0.45) 38%, rgba(12, 9, 6, 0) 62%),
       linear-gradient(180deg, rgba(12, 9, 6, 0.45) 0%, rgba(12, 9, 6, 0) 20%);
   }
   #menu-modal .tm-layout { gap: 1.3em; }
@@ -633,6 +652,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #menu-modal .tm-backdrop-img { animation: none; }
+  #menu-modal .tm-backdrop-media { animation: none; }
+  #menu-modal .tm-backdrop-video { display: none; }
   #menu-modal * { transition: none !important; }
 }

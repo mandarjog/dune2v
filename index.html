@@ -140,18 +140,36 @@
       </aside>
     </div>
 
-    <!-- Main menu: full-screen title over a frame rendered in the tank view (css/menu.css) -->
+    <!-- Main menu: full-screen title over a looping scene rendered in the tank view (css/menu.css, js/menuvideo.js) -->
     <div id="menu-modal" class="modal-backdrop">
       <div class="tm-screen" role="dialog" aria-labelledby="menu-title">
         <div class="tm-backdrop">
-          <img
-            class="tm-backdrop-img"
-            src="assets/menu/backdrop.jpg"
-            width="2560"
-            height="1440"
-            alt="Tanks advancing across the desert at sunset while shells burst behind them"
-            draggable="false"
-          />
+          <div class="tm-backdrop-media">
+            <img
+              class="tm-backdrop-img"
+              src="assets/menu/backdrop.jpg"
+              width="1920"
+              height="1080"
+              alt="A harvester gathering spice in the desert at sunset while wrecks burn behind it"
+              draggable="false"
+            />
+            <video
+              id="menu-video"
+              class="tm-backdrop-img tm-backdrop-video"
+              data-src="assets/menu/backdrop.mp4"
+              poster="assets/menu/backdrop.jpg"
+              width="1920"
+              height="1080"
+              autoplay
+              muted
+              loop
+              playsinline
+              preload="auto"
+              disablepictureinpicture
+              aria-hidden="true"
+              tabindex="-1"
+            ></video>
+          </div>
         </div>
 
         <div class="tm-layout">
@@ -878,5 +896,6 @@
     <script src="maps/skirmish1.js"></script>
     <script src="maps/skirmish_large.js"></script>
     <script src="js/main.js"></script>
+    <script src="js/menuvideo.js"></script>
   </body>
 </html>

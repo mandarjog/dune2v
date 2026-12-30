@@ -4,7 +4,7 @@ Terrain and sky imagery comes from desert photographs taken by the project autho
 - sky_sunset, sky_overcast: skies from a sunset and an overcast desert photo
 - dsand, gravel, dcliff, drock: textures generated from those photos
 
-The title screen images in assets/menu (backdrop.jpg, atreides.jpg, harkonnen.jpg, ordos.jpg) are frames rendered in the game's own tank view.
+The title screen images in assets/menu (backdrop.jpg, atreides.jpg, harkonnen.jpg, ordos.jpg) are frames rendered in the game's own tank view. The looping video backdrop.mp4 was rendered there too, frame by frame, with a harvester dressed for the shot and extra spice dust; backdrop.jpg is its first frame.
 
 Other textures from [Poly Haven](https://polyhaven.com), released under CC0.
 

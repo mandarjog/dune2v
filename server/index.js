@@ -19,6 +19,7 @@ const { RoomSim, SPEED_OPTIONS } = require('./room-sim');
 const recordings = require('./recordings');
 const feedbackStore = require('./feedback-store');
 const telemetryStore = require('./telemetry-store');
+const media = require('./media');
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -123,6 +124,7 @@ const MIME = {
   '.md': 'text/plain; charset=utf-8',
   '.wasm': 'application/wasm',
   '.m4a': 'audio/mp4',
+  '.mp4': 'video/mp4',
 };
 
 function safeJoin(root, reqPath) {
@@ -563,6 +565,13 @@ ${rows.length ? rows.join('\n') : '<tr><td colspan="8">No rooms</td></tr>'}
     }
     const ext = path.extname(filePath).toLowerCase();
     const type = MIME[ext] || 'application/octet-stream';
+    if (type.startsWith('video/')) {
+      return media.serve(req, res, filePath, st.size, {
+        'Content-Type': type,
+        'Cache-Control': 'public, max-age=300',
+        'X-Dune2-Rev': BUILD_REV,
+      });
+    }
     const stream = fs.createReadStream(filePath);
     // HTML + JS change often during playtest — do not cache-stale the client
     const noCache =
