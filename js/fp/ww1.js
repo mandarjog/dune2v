@@ -1591,7 +1591,7 @@
     });
     V.exhaust = [0.5, 3.7, 2.2];
     pennant(V, k, 0.8, 3.05, 2.9);
-    return { eye: [0, 4.8, -0.6], roof: [0, 3.05, -0.7], radius: 2.75, height: 3.6, len: 8.6 };
+    return { eye: [0, 4.8, -0.6], roof: [0, 3.65, -1.8], radius: 2.75, height: 3.6, len: 8.6 };
   }];
 
   BUILD.ger.harvester = ['A7V Überlandwagen', (V) => {
