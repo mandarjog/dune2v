@@ -2989,7 +2989,9 @@
     if (cmd || st.flight) composer.render(dt);
     else {
       if (D.FPScatter) D.FPScatter.show(THREE, scene, camera, sun, terrain, game);
+      if (D.FPDrench) D.FPDrench.pass(weather.rain);
       nearShadows.render(composer, dt, terrain);
+      if (D.FPDrench) D.FPDrench.pass(null);
       if (D.FPScatter) D.FPScatter.hide();
     }
     backdrop.airPass(false);

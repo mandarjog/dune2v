@@ -1063,7 +1063,7 @@
       if (W) sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += wGlow;');
     };
     m.customProgramCacheKey = () => 'surf-' + name;
-    groundOnly(m, () => groundSurface(name, o));
+    groundOnly(m, () => (D.FPDrench ? D.FPDrench.building(groundSurface(name, o), kind) : groundSurface(name, o)));
     mats[name] = m;
     return m;
   }
@@ -1089,7 +1089,7 @@
       mats.bglass = D.FPScars.worn(mats.glass, true);
       mats.barmor.userData.worn = mats.bglass.userData.worn = true;
       groundOnly(mats.bglass, groundGlass);
-      groundOnly(mats.barmor, groundTrim);
+      groundOnly(mats.barmor, () => (D.FPDrench ? D.FPDrench.building(groundTrim(), 'trim') : groundTrim()));
     }
   }
 

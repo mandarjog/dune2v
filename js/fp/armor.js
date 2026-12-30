@@ -815,6 +815,7 @@
            // Dark paint takes up more of the light off the sand, most of it low on the hull.
            reflectedLight.indirectDiffuse += material.diffuseColor * RECIPROCAL_PI * sunBounce * kO * 1.1 * mix(1.35, 0.7, smoothstep(0.3, 2.8, height));
            #endif` + ((WD && WD.LIGHT) || ''));
+        if (D.FPDrench) D.FPDrench.armor(sh);
         return;
       }
       // Batched tanks of the command view carry their own weathering in the instance color.
