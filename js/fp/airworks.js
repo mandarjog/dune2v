@@ -802,17 +802,20 @@
   }
 
   /** Choose each structure's detail by its distance from the eye. */
-  function update(views, camera) {
+  function update(views, camera, dt) {
     const c = camera.position, zoom = Math.max(1, 70 / (camera.fov || 70));
     for (const v of views.values()) {
       const S = v.airRoof;
       if (!S || !S.works || !S.on || S.held || !v.obj.visible) continue;
       const p = v.obj.position, d = Math.hypot(p.x - c.x, p.y - c.y, p.z - c.z) / zoom;
       const far = d > (S.far ? FAR - 15 : FAR);
-      if (far === !!S.far) continue;
+      const known = S.far !== undefined;
+      if (far === !!S.far) { if (!known && dt) S.far = false; continue; }
       S.far = far;
+      for (const e of S.list) if (e.g2 === undefined) e.g2 = e.g1;
+      // The fittings dissolve in and out where they can (js/fp/airsteady.js).
+      if (known && D.AirSteady && D.AirSteady.fittings(v, S, dt)) continue;
       for (const e of S.list) {
-        if (e.g2 === undefined) e.g2 = e.g1;
         e.g1 = (far && e.g2.userData.far) || e.g2;
         e.o.geometry = e.g1;
       }
@@ -864,5 +867,5 @@
     }
   }
 
-  D.AirWorks = { stats, has, build, update, enter, leave, toggle, VARIANTS: 3 };
+  D.AirWorks = { stats, has, build, update, enter, leave, toggle, VARIANTS: 3, probe: () => (probe ? probe.children : []) };
 })(typeof window !== 'undefined' ? window : globalThis);

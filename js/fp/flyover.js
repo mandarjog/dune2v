@@ -1027,6 +1027,7 @@
       if (D.AirField) D.AirField.enter(THREE, { game, scene: S.scene, camera: S.camera, terrain: W.ground, fx: S.fx, sun: S.sun, dir, units: S.units, remains: D.FP.command.handles().remains });
       if (D.AirHurt) D.AirHurt.enter(THREE, { game, scene: S.scene, camera: S.camera, fx: S.fx, sun: S.sun, dir, units: S.units });
       if (D.AirDust) D.AirDust.enter(THREE, { game, camera: S.camera, terrain: W.ground, fx: S.fx, dir });
+      if (D.AirSteady) D.AirSteady.enter(THREE, { scene: S.scene, camera: S.camera, renderer: S.renderer, composer: S.composer, units: D.CmdUnits.group() });
       if (D.AirRuts) D.AirRuts.enter(THREE, { game, scene: S.scene, camera: S.camera, renderer: S.renderer, terrain: W.ground, fx: S.fx, sun: S.sun, units: S.units, breeze: S.breeze });
       if (D.AirSink) D.AirSink.enter(THREE, { scene: S.scene, camera: S.camera, ground: W.ground, U: W.U, sun: S.sun, hemi: S.hemi, dir, units: S.units, breeze: S.breeze });
       if (D.AirYard) D.AirYard.enter(THREE, { game, views: S.buildings, world: W, renderer: S.renderer, camera: S.camera, scene: S.scene, composer: S.composer });
@@ -1053,10 +1054,11 @@
     end(dt) {
       D.CmdUnits.end(dt);
       if (D.AirRoofs) D.AirRoofs.tend(THREE, game, S.buildings);
-      if (D.AirWorks) D.AirWorks.update(S.buildings, S.camera);
+      if (D.AirWorks) D.AirWorks.update(S.buildings, S.camera, dt);
       if (D.AirWreck) D.AirWreck.update(dt);
       if (D.AirField) D.AirField.update(dt);
       if (D.AirHurt) D.AirHurt.update(dt);
+      if (D.AirSteady) D.AirSteady.update(dt);
       if (D.AirRuts) D.AirRuts.update(dt);
       if (D.AirYard) D.AirYard.update(dt);
       if ((cullIn -= dt) <= 0) (cullIn = 0.25), cull();
@@ -1105,6 +1107,7 @@
       if (D.AirSink) D.AirSink.leave();
       if (D.AirMen) D.AirMen.leave();
       if (D.AirWreck) D.AirWreck.leave();
+      if (D.AirSteady) D.AirSteady.leave();
       if (D.AirHurt) D.AirHurt.leave();
       if (D.AirDust) D.AirDust.leave();
       if (D.AirRuts) D.AirRuts.leave();

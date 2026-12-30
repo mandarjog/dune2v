@@ -748,6 +748,7 @@
     B.set(i, 0, tint, tint * 0.97, tint * 0.94, k);
   }
 
+  const none = () => null;
   /** Draw a wreck. False leaves it to the plain hull. */
   function draw(v, o, crowd, dt, near, shade) {
     if (!C || api.off || api.broken || !crowd.K) return false;
@@ -789,7 +790,11 @@
     // Close by, the detailed model, within the same budget as living tanks.
     const N = near && D.AirMen && D.AirMen.wantsTank(crowd, p, W.K.near !== undefined) ? near(W.K) : null;
     if (N && !B.near) B.near = hullBatches(N.parts, B.mat, 12);
-    const parts = N ? B.near : B.parts;
+    let parts = N ? B.near : B.parts;
+    if (D.AirSteady && near && W.K.near) {
+      if (!B.near) B.near = hullBatches(W.K.near.parts, B.mat, 12);
+      parts = D.AirSteady.take(crowd, !!N, dt, () => B.near, () => B.parts) || parts;
+    } else if (D.AirSteady && near) D.AirSteady.take(crowd, false, dt, none, none);
     const hb = parts[0], i0 = hb.add(M), a = W.hole, g = W.hole2;
     hb.set(i0, 0, heat, W.seed, burn, bend);
     hb.set(i0, 1, a[0], a[1], a[2], a[3]);
@@ -958,6 +963,7 @@
       if (!C) return { wrecks: 0, marks: 0, craters: 0 };
       return { wrecks: C.live.size, marks: kit.marks.list.filter((m) => m && !m.gone).length, craters: C.dug.length + C.wait.length };
     },
+    probe: () => (C && kit ? kit.probes[0] : null),
     /** For comparison. */
     toggle(on) { api.off = !on; if (root) root.visible = on; },
   };

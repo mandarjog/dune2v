@@ -1236,7 +1236,8 @@
       });
       const burnt = N ? C.nearBurnt : C.burnt;
       const hurt = air && !C.wreck && D.AirHurt ? D.AirHurt.take(v, o, C, N, dt) : null;
-      (N || C.K).parts.forEach((p, i) => (C.wreck ? burnt[i] : hurt ? hurt[i] : p.batch).add(p.path.length ? o.children[p.path[0]].matrixWorld : o.matrixWorld, C.wear));
+      const fade = air && !C.wreck && !v.aloft && D.AirSteady ? D.AirSteady.hull(C, N, hurt, dt) : null;
+      (N || C.K).parts.forEach((p, i) => (C.wreck ? burnt[i] : fade ? fade[i] : hurt ? hurt[i] : p.batch).add(p.path.length ? o.children[p.path[0]].matrixWorld : o.matrixWorld, C.wear));
       if (air && !C.wreck && v.u && air.distanceTo(o.position) < 70) {
         for (const s of N ? N.marks : C.K.marks()) if (!s.host || C.K.parts[s.host]) numbers.add(s.host ? o.children[C.K.parts[s.host].path[0]].matrixWorld : o.matrixWorld, s, v.u.id, air);
       }

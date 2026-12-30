@@ -686,6 +686,14 @@
     },
     stats() { return C ? { hulls: C.shown, held: C.held, plumes: C.smoking, cards: C.cards, thin: +C.thin.toFixed(2), kinds: kit.kinds.size, broken: api.broken } : {}; },
     tanks: () => (C ? C.tanks : null),
+    /** The batches of either model for the hull just taken, and the stand-in that warms their shader. */
+    side(N) {
+      const B = C && C.cur && C.cur.B;
+      if (!B) return null;
+      if (N && !B.near) B.near = batches(N.parts, B.mats, 12);
+      return N ? B.near : B.parts;
+    },
+    probe: () => (C && kit ? kit.probe : null),
     /** For comparison: `plain` draws the older look while both kinds of smoke go on. */
     plain: false,
     toggle(on) {

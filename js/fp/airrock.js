@@ -469,7 +469,9 @@
     vec4 n2 = textureGrad(tN, q.xz / 97.0 + 0.37, odx / 97.0, ody / 97.0);
     vec4 n3 = textureGrad(tN, (q.xz + q.y * 0.7) / 19.0 + 0.71, odx / 19.0, ody / 19.0);
     vec3 rc = uRock * mix(vec3(0.85, 0.86, 0.92), vec3(1.14, 1.05, 0.94), clamp(vSt.x * 0.6 + (n1.g - 0.2) * 0.8, 0.0, 1.0)) * (0.85 + 0.3 * n2.g);
-    float above = vRk.x, sand = vRk.y;
+    // Multisampling reads these past the edges of thin triangles; keep them in range.
+    float above = clamp(vRk.x, -8.0, 8.0), sand = clamp(vRk.y, 0.0, 1.0);
+    vec2 held_ = clamp(vSt.yz, 0.0, 1.0);
     float ratio = length(vSk.zw);
     vec3 N; float cav, tone, wrm = 0.0;
     vec2 sdx = dFdx(vSk.xy), sdy = dFdy(vSk.xy);
@@ -531,9 +533,9 @@
     rc = warm(rc, wrm) * clamp(1.0 + tone * 0.5, 0.4, 1.7) * 0.97;
     rc *= mix(0.66, 1.06, smoothstep(-1.0, 0.75, cav));
     float up = 1.0 - steep;
-    float dust = up * vSt.z * smoothstep(0.3, 0.9, 0.5 - cav * 0.4 + n2.r * 0.4);
+    float dust = up * held_.y * smoothstep(0.3, 0.9, 0.5 - cav * 0.4 + n2.r * 0.4);
     rc = mix(rc, uSand * 0.72, clamp(dust, 0.0, 0.6));
-    rc *= 0.5 + 0.5 * vSt.y;
+    rc *= 0.5 + 0.5 * held_.x;
     // Sand and grit bank up against the foot and creep into its hollows.
     float hg = above + cav * 0.12 + (n3.g - 0.5) * 0.5;
     float foot = (1.0 - smoothstep(0.0, mix(0.25, 0.45, sand), hg)) * mix(0.3, 0.8, sand);
@@ -613,7 +615,8 @@
         float ell(vec2 q) { return length(vec2(dot(q, vE.xy), dot(q, vec2(-vE.y, vE.x))) / vE.zw); }
         void main() {
           float k;
-          if (vK.y < 0.0) k = vK.x * vK.x * (0.36 + 0.14 * uRkK.w);
+          // Multisampling reads these past the edges of thin triangles; shade must never brighten.
+          if (vK.y < 0.0) { float e = clamp(vK.x, 0.0, 1.0); k = e * e * (0.36 + 0.14 * uRkK.w); }
           else {
             float d0 = ell(vQ.xy);
             float contact = ((1.0 - smoothstep(0.9, 1.25, d0)) * 0.26 + (1.0 - smoothstep(0.8, 1.5, d0)) * 0.16) * vK.x * (1.0 + 0.35 * uRkK.w);
@@ -621,8 +624,9 @@
             float d = ell((vQ.xy - vec2(t * vQ.z, 0.0)) / (1.0 - 0.3 * t));
             float w = 0.12 + 0.35 * t;
             float cast_ = (1.0 - smoothstep(1.0 - w, 1.0 + w, d)) * (1.0 - 0.55 * t * t) * vK.y;
-            k = min(0.62, max(contact, cast_) + contact * 0.25 * cast_) * vQ.w;
+            k = min(0.62, max(contact, cast_) + contact * 0.25 * cast_) * clamp(vQ.w, 0.0, 1.0);
           }
+          k = clamp(k, 0.0, 0.62);
           gl_FragColor = vec4(vec3(1.0) - k * vec3(1.0, 0.98, 0.92), 1.0);
         }`,
     });
