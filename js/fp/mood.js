@@ -246,6 +246,34 @@ ${GROUND_AIR}${GROUND_HAZE}
       }
       return col;
     }
+    // The tank view's own skies: whole 360 degree panoramas of the upper half of the sphere.
+    // gPanoK: x shows them once both have loaded, y carries the overcast deck slowly around.
+    uniform sampler2D gPano; uniform sampler2D gPano2; uniform vec4 gPanoK;
+    vec3 gPanoAt(sampler2D t, vec2 uv, float turn){
+      return textureLod(t, vec2(uv.x + turn, clamp((uv.y - 0.5) * 2.0, 0.001, 0.999)), 0.0).rgb;
+    }
+    vec3 gClouds(vec3 d, vec2 uv){
+      vec3 c;
+      if (blend <= 0.0) c = gPanoAt(gPano, uv, 0.0);
+      else if (blend >= 1.0) c = gPanoAt(gPano2, uv, gPanoK.y);
+      else {
+        vec3 a = gPanoAt(gPano, uv, 0.0), b = gPanoAt(gPano2, uv, gPanoK.y);
+        // The overcast gathers in banks: its heavy cloud closes in first and the bright gaps last.
+        // The light of the whole sky changes more evenly than the cloud shapes do.
+        float gap = smoothstep(0.15, 0.31, dot(b, vec3(0.2126, 0.7152, 0.0722)));
+        vec2 r = d.xz / (max(d.y, 0.0) + 0.4);
+        float bank = 0.5 + 0.5 * sin(r.x * 1.9 + 1.2 * sin(r.y * 1.4 + 0.4)) * sin(r.y * 1.6 + 1.0 * sin(r.x * 1.2 + 2.0));
+        float order = mix(gap, bank, 0.6);
+        float k = smoothstep(0.0, 1.0, clamp(blend * 2.0 - order, 0.0, 1.0));
+        // Mean colors of the two panoramas.
+        const vec3 mA = vec3(0.378, 0.403, 0.389), mB = vec3(0.204, 0.224, 0.26);
+        vec3 sa = a / mA;
+        // Color drains from the evening sky as the weather closes in.
+        sa = mix(sa, vec3(dot(sa, vec3(0.2126, 0.7152, 0.0722))), 0.6 * blend);
+        c = mix(sa, b / mB, k) * mix(mA, mB, mix(blend, k, 0.4));
+      }
+      return pow(max(c, vec3(0.0)) / 0.3, vec3(1.25)) * 0.3 * gain * tint;
+    }
     void main(){
       vec3 d = normalize(vDir);
       vec2 uv = vec2(atan(d.z, d.x) / 6.2831853 + 0.5, asin(clamp(d.y, -1.0, 1.0)) / 3.1415927 + 0.5);
@@ -264,6 +292,8 @@ ${GROUND_AIR}${GROUND_HAZE}
       if (gOn > 0.5) {
         // A small warm disc and a glare the color of the dust, instead of the shared white coin.
         gSky -= glow * gOld;
+        // Clouds from the full panoramas; the sun, glare and haze below are laid over them as before.
+        if (gPanoK.x > 0.0) gSky = mix(gSky, gClouds(d, uv), gPanoK.x);
         float a2 = max(1.0 - s, 0.0);
         float kSun = glowK * (1.0 - storm);
         float limb = exp(-a2 * 14000.0);
@@ -297,6 +327,41 @@ ${GROUND_AIR}${GROUND_HAZE}
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }`;
+
+  // Panoramas for the tank view alone. The other views and the reflections keep the shared skies.
+  const panoU = { gPano: { value: null }, gPano2: { value: null }, gPanoK: { value: new Float32Array(4) } };
+  let panoAsked = false, panoReady = false, panoShown = 0, panoSeen = 0;
+  function loadPanos(THREE) {
+    if (panoAsked || typeof document === 'undefined' || !document.baseURI || !THREE.TextureLoader) return;
+    panoAsked = true;
+    const loader = new THREE.TextureLoader();
+    const one = (name) => loader.loadAsync(new URL('assets/fp/pano_' + name + '.jpg', document.baseURI).href).then((t) => {
+      t.colorSpace = THREE.SRGBColorSpace;
+      t.wrapS = THREE.RepeatWrapping;
+      t.generateMipmaps = false;
+      t.minFilter = THREE.LinearFilter;
+      return t;
+    });
+    Promise.all(NAMES.map(one)).then(([a, b]) => {
+      panoU.gPano.value = a;
+      panoU.gPano2.value = b;
+      panoReady = true;
+    }, () => { panoAsked = false; });
+  }
+  /** Panoramas that arrive after the ground view is up fade in over the shared skies. */
+  function showPanos(on, clock) {
+    const u = panoU.gPanoK.value;
+    // The overcast deck drifts about a tenth of a degree a second. The sunset stays fixed to its sun.
+    u[1] = (clock * 0.0003) % 1;
+    if (panoShown >= 1) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : 0;
+    if (!on) panoSeen = 0;
+    if (panoReady) {
+      panoShown = !on || !panoSeen ? 1 : Math.min(1, panoShown + Math.min(0.1, (now - panoSeen) / 1000) / 1.5);
+      u[0] = panoShown;
+    }
+    if (on) panoSeen = now || 1;
+  }
 
   const HOR_VERT = `varying vec2 vUv; varying vec3 vW;
     void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
@@ -471,10 +536,11 @@ ${GROUND_AIR}${GROUND_HAZE}
     /** Sky dome and the panorama horizon ring. */
     create(THREE, scene) {
       installAir(THREE);
+      loadPanos(THREE);
       const gOn = { value: 0 };
       const v3 = () => ({ value: new THREE.Vector3() });
       const skyMat = new THREE.ShaderMaterial({
-        uniforms: { map: { value: null }, gain: { value: 1 }, tint: v3(), sunDir: v3(), glow: v3(), glowK: { value: 0 }, fogCol: v3(), storm: { value: 0 }, map2: { value: null }, blend: { value: 0 }, rain: { value: 0 }, bolt: v3(), drift: { value: new THREE.Vector2() }, murk: v3(), cloud: { value: null }, gOn, ...airU },
+        uniforms: { map: { value: null }, gain: { value: 1 }, tint: v3(), sunDir: v3(), glow: v3(), glowK: { value: 0 }, fogCol: v3(), storm: { value: 0 }, map2: { value: null }, blend: { value: 0 }, rain: { value: 0 }, bolt: v3(), drift: { value: new THREE.Vector2() }, murk: v3(), cloud: { value: null }, gOn, ...airU, ...panoU },
         vertexShader: SKY_VERT,
         fragmentShader: SKY_FRAG,
         side: THREE.BackSide,
@@ -606,6 +672,7 @@ ${GROUND_AIR}${GROUND_HAZE}
         /** Color the air seen from the ground by the sun. `clear` is 1 in fair weather and 0 when the sun is hidden. */
         air(m, dir, clear, map, on, clock) {
           gOn.value = on ? 1 : 0;
+          showPanos(on, clock || 0);
           airOn = on ? Math.max(0.001, m.airK * clear) : 0;
           airU.gSun.value.set([dir.x, dir.y, dir.z, 0]);
           airU.gGlow.value.set(m.airScatter);

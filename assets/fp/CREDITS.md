@@ -23,6 +23,8 @@ Other textures from [Poly Haven](https://polyhaven.com), released under CC0.
 - ww1, ww1detail: riveted plate and surface detail baked from rusty_metal_04, blue_metal_plate, rusty_painted_metal, weathered_planks and hessian_230
 - ww1wear, ww1mud: chipped paint, rust runs, paint relief and caked earth for tanks, baked from rusty_metal_02, rusty_metal_03, rusty_metal_sheet, rust_coarse_01, brown_mud_02 and brown_mud_dry with generated streaks, scratches and spatter
 
+Skies seen from the ground (pano_sunset.jpg, pano_overcast.jpg) are tonemapped and regraded from [Poly Haven](https://polyhaven.com) HDRIs, CC0: [evening_road_01_puresky](https://polyhaven.com/a/evening_road_01_puresky) and [overcast_soil_puresky](https://polyhaven.com/a/overcast_soil_puresky).
+
 Soldier model (soldier_ww1): ["World War I Soldier" by Mint](https://mint.gg/free-3d-models/world-war-i-soldier), CC0, re-rigged.
 Soldier animations: [Mesh2Motion](https://github.com/Mesh2Motion/mesh2motion-app), CC0, retargeted.
 
