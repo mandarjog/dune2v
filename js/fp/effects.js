@@ -2999,11 +2999,12 @@ const DUST = [0.75, 0.52, 0.32];
           const lit = heavy || Math.random() < (K.on ? 0.85 : K.air ? 0.65 : 0.45);
           for (let i = 0; i < n; i++) {
             const end = { x: b.x + (heavy ? 0 : rnd(0.7)), y: b.y + (heavy ? 0 : Math.abs(rnd(0.6)) - 0.3), z: b.z + (heavy ? 0 : rnd(0.7)) };
-            if (lit && i === 0 && closeUp()) rounds.tracer(a, end, dur, heavy);
-            else if (lit && i === 0) tracers.push({ a: a.clone(), b: end, t: 0, dur, heavy });
+            const close = lit && i === 0 && closeUp();
+            if (!close && lit && i === 0) tracers.push({ a: a.clone(), b: end, t: 0, dur, heavy });
             if (on) end.on = on;
             if (heavy && hit === 'armor' && airGunOn()) airGuns.round(end, a);
             if (kind === 'bullet' && armsOn()) arms.round(end, a, b, i, on);
+            if (close) { const to = D.FPShotLine && gunOn() ? D.FPShotLine.tracerEnd(end, kind, hit, groundAt) : null; rounds.tracer(a, to || end, dur, heavy, to ? end : null); }
             later.push({ t: dur + i * 0.08, f: () => api.impact(end, kind, false, hit) });
           }
         },

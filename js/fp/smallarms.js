@@ -382,8 +382,8 @@
     // A vehicle's flash stays on the end of its barrel as it recoils and drives on.
     let gun = null;
     if (!light && src && src.parts && src.parts.muzzle && src.obj && src.obj.visible && !(src.parts.fixed && !src.onTarget)) gun = src.parts.muzzle;
-    if (hit !== 'armor') return { light, gun, spots: null };
-    let spots = null, own = false, onWall = false;
+    if (hit !== 'armor') return D.FPShotLine ? D.FPShotLine.aim({ light, gun, spots: null }, f, a, b, hit, null, units) : { light, gun, spots: null };
+    let spots = null, own = false, onWall = false, hull = null;
     if (mark && wall) {
       onWall = true;
       const o = wall.obj.position, n = mark.n, p = mark.p;
@@ -403,9 +403,9 @@
       let v = null;
       for (const w of units.values()) if (Math.abs(w.u.x - f.x1) < 0.25 && Math.abs(w.u.y - f.y1) < 0.25) { v = w; break; }
       if (!v) for (const w of wrecks || []) if (Math.abs(w.u.x - f.x1) < 0.25 && Math.abs(w.u.y - f.y1) < 0.25) { v = w; break; }
-      if (v && v.drive && v.obj && v.obj.visible) { spots = plate(v, a, 3); own = v.u.id === me; }
+      if (v && v.drive && v.obj && v.obj.visible) { spots = plate(v, a, 3); own = v.u.id === me; hull = v; }
     }
-    return { light, gun, spots, own, wall: onWall };
+    return D.FPShotLine ? D.FPShotLine.aim({ light, gun, spots, own, wall: onWall }, f, a, b, hit, hull, units) : { light, gun, spots, own, wall: onWall };
   }
 
   const GAS = [0.7, 0.54, 0.38], GAS2 = [0.76, 0.6, 0.44];
@@ -693,6 +693,12 @@
         return;
       }
       let fx = B.dx, fz = B.dz; const fl = Math.hypot(fx, fz) || 1; fx /= fl; fz /= fl;
+      const set = p.arms && D.FPShotLine && D.FPShotLine.kick(B, i, what);
+      if (set) {
+        if (what === 'soft' && i === 1 && !light) return;
+        earth(set.x, set.z, B, (what === 'soft' ? k * 0.6 : k) * B.sizes[i]);
+        return;
+      }
       let along = B.off + B.steps[i], side = B.side + i * B.swerve + B.sides[i];
       if (what === 'soft') {
         // Rounds that miss kick up the ground around the men, never on them.
@@ -760,5 +766,5 @@
     };
   }
 
-  D.FPSmallArms = { create, aim, plate, SPARK, TONGUE, BLOOM, SPURT, CHIP, reseed: (n) => { dice = n || 6132; } };
+  D.FPSmallArms = { create, aim, plate, skinOf, SPARK, TONGUE, BLOOM, SPURT, CHIP, reseed: (n) => { dice = n || 6132; } };
 })(typeof window !== 'undefined' ? window : globalThis);

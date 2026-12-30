@@ -260,7 +260,7 @@
     if (!v) for (const w of units.values()) if (Math.abs(w.u.x - f.x) < 0.25 && Math.abs(w.u.y - f.y) < 0.25) { v = w; break; }
     if (!v) for (const w of wrecks) if (Math.abs(w.u.x - f.x) < 0.25 && Math.abs(w.u.y - f.y) < 0.25) { v = w; break; }
     if (!v || !v.drive || !v.obj.visible) return null;
-    const h = strike(v, st.m, aimed.get(id), !!f.heavy);
+    const h = (st.line && D.FPShotLine && D.FPShotLine.shellBurst(st, v, !!f.heavy)) || strike(v, st.m, aimed.get(id), !!f.heavy);
     if (h) h.own = v.u.id === me;
     return h;
   }

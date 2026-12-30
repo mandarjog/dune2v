@@ -1080,8 +1080,10 @@
       cabin.flare(kind === 'shell' ? 1 : 0.4);
       if (!D.FPJolt) st.shake = Math.max(st.shake, kind === 'shell' ? 0.5 : 0.08);
       st.hudAt = 0;
+      if (D.FPShotLine && !D.config.units[u.type].weapon.projectile) D.FPShotLine.fired(u, aim, sightRay(), r.strayed);
       consumeFx();
       aimedWall = null;
+      if (D.FPShotLine) D.FPShotLine.done();
     } else if (fresh) {
       D.FPAudio.dry();
       if (r.reason === 'unarmed') {
@@ -2351,11 +2353,13 @@
       const man = D.FPIdle.shellAt(s, tv.u);
       if (man) { end.x += man.x; end.z += man.z; }
     }
+    const was = D.FPShotLine && !wall ? D.FPShotLine.shellEnd(game, s, start, tv, spot, end, terrain.heightAt) : null;
     let f = start.flight;
     if (!f) {
       f = start.flight = R.begin(start.m, end, s.heavy, terrain.heightAt);
       start.at = st.time - 1 / 120;
     }
+    if (was) D.FPShotLine.shadow(start, was, s.heavy, terrain.heightAt, Math.max(0, st.time - start.at) * pace, left);
     f.end.x = end.x; f.end.y = end.y; f.end.z = end.z;
     R.advance(f, Math.max(0, st.time - start.at) * pace, left);
     start.at = st.time;

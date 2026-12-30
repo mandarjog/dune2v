@@ -298,10 +298,10 @@
           shells.delete(id);
         }
       },
-      tracer(a, b, dur, heavy) {
+      tracer(a, b, dur, heavy, was) {
         const L = heavy ? LOOK.rocket : LOOK.bullet;
         const w = wake(L, a.x, a.y, a.z, budget);
-        shots.push({ a: { x: a.x, y: a.y, z: a.z }, b: { x: b.x, y: b.y, z: b.z }, dur, t: 0, L, w, heavy });
+        shots.push({ a: { x: a.x, y: a.y, z: a.z }, b: { x: b.x, y: b.y, z: b.z }, dur, t: 0, L, w, heavy, was: was ? { a, b: was } : null });
       },
       update(dt, b) {
         budget = b == null ? 1 : b;
@@ -355,11 +355,12 @@
         for (const r of shots) {
           const k = r.t / r.dur;
           if (k >= 1.2) continue;
-          lerp(r, Math.min(1, Math.max(0.15, k)), P);
-          emit(P.x, P.y, P.z, 5, 1.7, 0.5, 0.9, r.heavy ? 0.14 : 0.07, (r.b.x - r.a.x) / r.dur, (r.b.y - r.a.y) / r.dur, (r.b.z - r.a.z) / r.dur, 0.018);
+          const q = r.was || r;
+          lerp(q, Math.min(1, Math.max(0.15, k)), P);
+          emit(P.x, P.y, P.z, 5, 1.7, 0.5, 0.9, r.heavy ? 0.14 : 0.07, (q.b.x - q.a.x) / r.dur, (q.b.y - q.a.y) / r.dur, (q.b.z - q.a.z) / r.dur, 0.018);
         }
         for (const s of shells.values()) {
-          const f = s.f, dk = 0.01, v = f.speed / f.len / dk;
+          const f = s.f.was || s.f, dk = 0.01, v = f.speed / f.len / dk;
           pointOn(f, f.k, P); pointOn(f, f.k - dk, Q);
           emit(P.x, P.y, P.z, 4, 1.8, 0.6, 0.8, f.heavy ? 0.28 : 0.16, (P.x - Q.x) * v, (P.y - Q.y) * v, (P.z - Q.z) * v, 0.04);
         }

@@ -470,6 +470,7 @@
   const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
   function choose(S, R, from, need) {
+    if (from && from.spot && !from.used) { const c = from.spot; from.used = true; from.x = SIDES[c.s][0]; from.z = SIDES[c.s][1]; return c; }
     const taken = R.hull.concat(R.crew ? [R.crew] : []);
     let order;
     if (from && from.at) order = [sideOf(from.at[0], from.at[2] * 0.8)];
@@ -699,6 +700,29 @@
     return d[0] * fx + d[1] * fz > 0.2 ? w.p : hit;
   }
 
+  /**
+   * The spot a strike would take on hull view `v` from direction (fx, fz) in its frame,
+   * for a shell still in flight that will do about `dmg`. `others` are spots promised already.
+   */
+  function foresee(v, fx, fz, dmg, others, rnd) {
+    const obj = v.obj, u = v.u;
+    if (!u || !(u.hpMax > 0) || !obj.children || !obj.children[0] || !obj.children[0].isLOD || !obj.userData.key) return null;
+    const W = obj.wounds;
+    if (!W && !v.whole) return null;
+    const R = W ? W.R : { hull: [], gear: [], crew: null, made: 0 };
+    const n = R.hull.length + others.length, room = HULL - R.gear.length - (R.crew ? 1 : 0);
+    // Other fire may land meanwhile, so any shell that could leave a strike is given its spot.
+    if (!(dmg > 0) || R.hull.length >= room) return null;
+    const S = W ? W.S : survey(obj, v.marks);
+    const Q = { hull: R.hull.concat(others), crew: R.crew, rnd, made: R.made, flip: R.flip }, need = Math.min(n, room - 1) >= 6 ? 0.4 : 0.25;
+    const faces = (s) => SIDES[s][0] * fx + SIDES[s][1] * fz;
+    const first = sideOf(fx, fz);
+    if (S.spots[first].length && faces(first) > 0.2) return choose(S, Q, { x: fx, z: fz }, need);
+    // That side has no clear plate: take the other side turned to the gun.
+    for (let s = 0; s < 4; s++) if (s !== first && S.spots[s].length && faces(s) > 0.2) return choose(S, Q, { x: SIDES[s][0], z: SIDES[s][1] }, need);
+    return null;
+  }
+
   function emit(fx, obj, p, k, ox, oz) {
     const r = obj.rotation.y, c = Math.cos(r), s = Math.sin(r), o = obj.position;
     fx.fume(o.x + p[0] * c + p[2] * s, o.y + p[1], o.z - p[0] * s + p[2] * c, k, (ox || 0) * c + (oz || 0) * s, -(ox || 0) * s + (oz || 0) * c);
@@ -726,7 +750,7 @@
       const R = W ? W.R : recordOf(game, u.id, obj.userData.key);
       if (!W) W = dress(v, S, R);
       const hitNow = W.hp < 0 ? v.whole : u.hp < W.hp || gear > W.gear || crew > W.crew;
-      if (hitNow) R.from = source(game, u, obj);
+      if (hitNow) { R.from = source(game, u, obj); const c = !(R.from && R.from.at) && D.FPShotLine && D.FPShotLine.claim(game, u, R.key); if (c) R.from = { spot: c.spot, x: SIDES[c.spot.s][0], z: SIDES[c.spot.s][1] }; }
       const had = R.hull.length, hadGear = R.gear.length, hadCrew = R.crew;
       settle(S, R, u, !v.whole && !known);
       if (hitNow) {
@@ -776,5 +800,5 @@
     return !crew;
   }
 
-  D.FPWounds = { WRECK_PARS, WRECK, wreckUniforms, bequest, inherit, PARS, VPARS, VBODY, BODY, NORMAL, GLOW, LIGHT, uniforms, sync, aim, burstAt, strip, watch, wanted, smokiness, survey, live, REACH, gradeOf };
+  D.FPWounds = { WRECK_PARS, WRECK, wreckUniforms, bequest, inherit, PARS, VPARS, VBODY, BODY, NORMAL, GLOW, LIGHT, uniforms, sync, aim, burstAt, foresee, strip, watch, wanted, smokiness, survey, live, REACH, gradeOf };
 })(typeof window !== 'undefined' ? window : globalThis);
