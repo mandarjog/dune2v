@@ -193,26 +193,7 @@
     float sShow() { float R = sReach(); return 1.0 - smoothstep(R * 0.6, R, distance(iPos.xyz, uEye.xyz)); }
   `;
 
-  function stoneMaterial(THREE, U) {
-    const T = D.FPAssets.tex, W = D.FPRain;
-    const mat = new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0 });
-    mat.customProgramCacheKey = () => 'fp-scatter';
-    mat.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, W.wetU, U, {
-        tSand: { value: T.dsand.diff }, tGround: { value: T.gravel.diff }, tRock: { value: T.drock.diff },
-        tBed: { value: T.rock.diff }, nBed: { value: T.rock.nor },
-      });
-      sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', `#include <common>
-          ${COMMON}
-          uniform sampler2D tSand, tGround, tRock, tBed;
-          varying vec3 vUnder; varying vec3 vStone; varying vec4 vS; varying vec3 vWP; varying vec3 vWN; varying vec3 vGN;
-          float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-          float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
-            return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }`)
-        .replace('#include <beginnormal_vertex>', `
-          vec2 wp = iPos.xz;
-          float show = sShow(), seed = iForm.w, r = iPos.w;
+  const COLOR = `
           // The color of the ground beneath, from the same recipe as the terrain.
           float macro = vn(wp * 0.02) * 0.6 + vn(wp * 0.09) * 0.4;
           float micro = vn(wp * 0.7);
@@ -241,7 +222,29 @@
           rockC = mix(rockC, under * 0.85, 0.35 * (1.0 - wG));
           float crust = smoothstep(0.3, 0.6, iGnd.x) * (1.0 - wG);
           vec3 crustC = mix(under, spiceCol * swellK, 0.3) * (0.78 + 0.2 * s2);
-          vUnder = under; vStone = mix(rockC, crustC, crust);
+          vUnder = under; vStone = mix(rockC, crustC, crust);`;
+
+  function stoneMaterial(THREE, U) {
+    const T = D.FPAssets.tex, W = D.FPRain;
+    const mat = new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0 });
+    mat.customProgramCacheKey = () => 'fp-scatter';
+    mat.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, W.wetU, U, {
+        tSand: { value: T.dsand.diff }, tGround: { value: T.gravel.diff }, tRock: { value: T.drock.diff },
+        tBed: { value: T.rock.diff }, nBed: { value: T.rock.nor },
+      });
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', `#include <common>
+          ${COMMON}
+          uniform sampler2D tSand, tGround, tRock, tBed;
+          varying vec3 vUnder; varying vec3 vStone; varying vec4 vS; varying vec3 vWP; varying vec3 vWN; varying vec3 vGN;
+          float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+          float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+            return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }`)
+        .replace('#include <beginnormal_vertex>', `
+          vec2 wp = iPos.xz;
+          float show = sShow(), seed = iForm.w, r = iPos.w;
+          ${COLOR}
 
           // Each stone bends the shared shape its own way.
           vec3 p = position;
@@ -353,13 +356,15 @@
     const data = new Float32Array(MAX * STRIDE);
     const buf = new THREE.InstancedInterleavedBuffer(data, STRIDE).setUsage(THREE.DynamicDrawUsage);
     const attrs = ['iPos', 'iForm', 'iMix', 'iGnd'].map((n, i) => [n, new THREE.InterleavedBufferAttribute(buf, 4, i * 4)]);
-    const sg = stoneGeometry(THREE);
+    const scan = D.FPStones ? D.FPStones.create(THREE, U, COLOR, STRIDE, MAX) : null;
+    const sg = scan ? scan.far.sg : stoneGeometry(THREE);
     const qg = new THREE.InstancedBufferGeometry();
     qg.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
     qg.setIndex([0, 2, 1, 0, 3, 2]);
-    for (const g of [sg, qg]) { for (const [n, a] of attrs) g.setAttribute(n, a); g.instanceCount = 0; }
-    const stones = new THREE.Mesh(sg, stoneMaterial(THREE, U));
-    const shade = new THREE.Mesh(qg, shadeMaterial(THREE, U));
+    if (!scan) for (const g of [sg, qg]) { for (const [n, a] of attrs) g.setAttribute(n, a); g.instanceCount = 0; }
+    const stones = scan ? scan.far.stones : new THREE.Mesh(sg, stoneMaterial(THREE, U));
+    const shade = scan ? scan.far.shade : new THREE.Mesh(qg, shadeMaterial(THREE, U));
+    const meshes = scan ? scan.meshes : [stones, shade];
     stones.name = 'scatter'; shade.name = 'scatterShade';
     stones.receiveShadow = true;
     shade.material.side = THREE.DoubleSide;
@@ -367,7 +372,7 @@
     const group = new THREE.Group();
     group.name = 'groundScatter';
     group.visible = false;
-    for (const m of [stones, shade]) {
+    for (const m of meshes) {
       m.frustumCulled = false;
       m.matrixAutoUpdate = false;
       // Drawn once, in the main pass; the ambient occlusion pass that follows skips them.
@@ -380,6 +385,32 @@
 
     let ground = null, G = null, cells = new Map(), at = null, sig = '', seen = -1, checked = 0, blocks = [];
     const dir = new THREE.Vector3();
+    // The loose stones laid out with the terrain are drawn here too, in the same stone.
+    let laid = [], laidData = new Float32Array(0), laidSig = '';
+    function adopt() {
+      laid = scan && ground.group ? ground.group.children.filter((o) => o.isInstancedMesh && o.name === 'boulders' && o.geometry.attributes.seat) : [];
+      laidSig = laid.map((o) => o.instanceMatrix.version).join();
+      const out = [];
+      for (const o of laid) {
+        const m = o.instanceMatrix.array, seat = o.geometry.attributes.seat.array, seat2 = o.geometry.attributes.seat2.array;
+        for (let i = 0; i < o.count; i++) {
+          const k = i * 16;
+          if (m[k] === 0 && m[k + 5] === 0) continue; // cleared for a building
+          const x = m[k + 12], z = m[k + 14], s = seat[i * 4 + 3], seed = seat2[i * 4 + 2];
+          const g = G.at(x, z);
+          let soil = 0, bed = 0, drift = 0;
+          if (g.rock > 0.02) {
+            const mottle = noise(x * 0.35 + 7, z * 0.35 + 7) * 0.6 + noise(x * 1.1 + 3, z * 1.1 + 3) * 0.4;
+            soil = smooth(0.48, 0.66, noise(x * 0.06 + 21, z * 0.06 + 21) * 0.6 + noise(x * 0.2 + 4, z * 0.2 + 4) * 0.4 + (mottle - 0.5) * 0.25);
+            bed = smooth(0.54, 0.62, noise(x * 0.05 + 83, z * 0.05 + 83) * 0.65 + noise(x * 0.18 + 31, z * 0.18 + 31) * 0.35 + (mottle - 0.5) * 0.15);
+            drift = smooth(0.58, 0.75, noise(x * 0.08 + 101, z * 0.16 + 101) * 0.7 + noise(x * 0.45, z * 0.45) * 0.3) * 0.5;
+          }
+          const soft = Math.max(1 - g.rock, drift);
+          out.push(x, g.y, z, s * 1.1, Math.atan2(m[k + 2], m[k]), 0.7 + seed * 0.25, 0.51 * (1 - 0.1 * soft), 2 + Math.min(seed, 0.999), g.rock, soil, bed, drift, 0, g.swell, g.gx, g.gz);
+        }
+      }
+      laidData = new Float32Array(out);
+    }
     const blocked = (x, z, r) => blocks.some((b) => Math.abs(x - b[0]) < b[2] + r && Math.abs(z - b[1]) < b[3] + r);
 
     const spiceOf = (cx, cz) => {
@@ -393,6 +424,15 @@
     function gather(x, z, fx, fz, half) {
       const cosH = Math.cos(half), sinH = Math.sin(half);
       let n = 0;
+      if (scan) {
+        scan.begin();
+        for (let i = 0; i < laidData.length; i += STRIDE) {
+          const dx = laidData[i] - x, dz = laidData[i + 2] - z, dist = Math.hypot(dx, dz);
+          if (dist > Math.min(240, Math.max(70, laidData[i + 3] * 420)) * scan.stretch() + STEP) continue;
+          if (half < 3.1 && Math.abs(dz * fx - dx * fz) * cosH - (dx * fx + dz * fz) * sinH > STEP + 2) continue;
+          scan.put(laidData, i, dist, STEP);
+        }
+      }
       const R = REACH + STEP, c0x = Math.floor((x - R) / CELL), c1x = Math.floor((x + R) / CELL);
       const c0z = Math.floor((z - R) / CELL), c1z = Math.floor((z + R) / CELL);
       if (cells.size > 900) cells = new Map();
@@ -416,12 +456,14 @@
             if (side * cosH - along * sinH > STEP + 2) continue;
           }
           if (n === MAX) { limit = Math.max(8, d - STEP); break; }
+          if (scan) { if (!scan.put(c, i, dist, STEP)) { limit = Math.max(8, d - STEP); break; } n++; continue; }
           for (let k = 0; k < STRIDE; k++) data[n * STRIDE + k] = c[i + k];
           n++;
         }
         if (limit < REACH) break;
       }
       U.uEye.value.w = limit;
+      if (scan) { scan.end(); return; }
       sg.instanceCount = qg.instanceCount = n;
       buf.clearUpdateRanges();
       buf.addUpdateRange(0, Math.max(1, n) * STRIDE);
@@ -429,13 +471,14 @@
     }
 
     return {
-      group, stones, scrub,
+      group, stones, scrub, scan,
       show(terrain, game) {
         const p = camera.position;
         let dirty = false;
-        if (terrain !== ground) { ground = terrain; G = reader(terrain); sig = ''; seen = G.version(); blocks = []; cells = new Map(); checked = 0; dirty = true; }
+        if (terrain !== ground) { ground = terrain; G = reader(terrain); sig = ''; seen = G.version(); blocks = []; cells = new Map(); checked = 0; dirty = true; adopt(); if (scan) scan.ground(terrain); }
         if (checked-- <= 0) {
           checked = 30;
+          if (laid.length && laid.map((o) => o.instanceMatrix.version).join() !== laidSig) { adopt(); dirty = true; }
           // Only the cells under a change of spice or buildings are laid out again.
           if (G.version() !== seen) {
             seen = G.version();
@@ -455,6 +498,7 @@
         }
         const e = camera.matrixWorld.elements, fl = Math.hypot(e[8], e[10]);
         const fx = fl > 0.3 ? -e[8] / fl : 0, fz = fl > 0.3 ? -e[10] / fl : 0;
+        if (scan && scan.lens(camera)) dirty = true;
         if (dirty || !at || Math.hypot(p.x - at[0], p.z - at[1]) > STEP || ((fx || fz || at[2] || at[3]) && fx * at[2] + fz * at[3] < Math.cos(TURN))) {
           at = [p.x, p.z, fx, fz];
           const wide = Math.atan(Math.tan((Math.max(70, camera.fov || 70) * Math.PI) / 360) * (camera.aspect || 1.6));
@@ -465,9 +509,36 @@
         const hl = Math.hypot(dir.x, dir.z) || 1;
         U.uSun.value.set(-dir.x / hl, -dir.z / hl, hl / Math.max(dir.y, 0.2), 0.42 * Math.min(1, sun.intensity / 3));
         group.visible = stones.visible = shade.visible = sg.instanceCount > 0;
+        if (scan) {
+          for (const o of [scan.far, scan.near]) o.stones.visible = o.shade.visible = o.n > 0;
+          group.visible = scan.count() > 0;
+          for (const o of laid) o.visible = false;
+        }
         if (scrub && scrub.show(terrain, game)) group.visible = true;
       },
-      hide() { group.visible = false; },
+      /** Stones of radius minR or more within `range` of a point, as { x, y, z, r, h } in meters. */
+      near(x, z, range, minR = 0.25) {
+        const out = [];
+        if (!G) return out;
+        const take = (c) => {
+          for (let i = 0; i < c.length; i += STRIDE) {
+            if (c[i + 3] < minR || Math.hypot(c[i] - x, c[i + 2] - z) > range) continue;
+            out.push({ x: c[i], y: c[i + 1], z: c[i + 2], r: c[i + 3] * 0.83, h: c[i + 3] * c[i + 6] * 0.95 });
+          }
+        };
+        take(laidData);
+        const reach = range + CELL / 2;
+        for (let cz = Math.floor((z - reach) / CELL); cz <= Math.floor((z + reach) / CELL); cz++) {
+          for (let cx = Math.floor((x - reach) / CELL); cx <= Math.floor((x + reach) / CELL); cx++) {
+            const key = cx * 4096 + cz;
+            let e = cells.get(key);
+            if (!e) cells.set(key, (e = { cx, cz, spice: spiceOf(cx, cz), c: scatterCell(G, cx, cz, blocks.length ? blocked : null) }));
+            take(e.c);
+          }
+        }
+        return out;
+      },
+      hide() { group.visible = false; for (const o of laid) o.visible = true; },
       renew() { ground = null; if (scrub) scrub.renew(); },
     };
   }
@@ -480,6 +551,7 @@
       live.show(terrain, game);
     },
     hide() { if (live) live.hide(); },
+    stonesNear(x, z, range, minR) { return live ? live.near(x, z, range, minR) : []; },
     renew() { if (live) live.renew(); },
     get live() { return live; },
   };

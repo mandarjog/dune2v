@@ -58,3 +58,5 @@ Smoke and fire flipbooks (smoke_wisps.jpg, fire_flames.jpg, blast_fire.jpg) are 
 Desert scrub (scrub_diff.jpg, scrub_mask.jpg) is baked from [Poly Haven](https://polyhaven.com) models, CC0: searsia_burchellii, searsia_lucida, wild_rooibos_bush and grass_medium_02.
 
 Soldier surfaces (kitcloth_arm.jpg, kitwear_arm.jpg) are baked from [Poly Haven](https://polyhaven.com) textures, CC0: caban, poly_wool_herringbone, fabric_leather_02, brown_leather and walnut_veneer. The cloth folds in kitfold_nor.jpg are generated.
+
+Loose stones (stones_nor.jpg, stones_arm.jpg and the shapes in js/fp/stones.js) are baked from [Poly Haven](https://polyhaven.com) models, CC0: namaqualand_boulder_03, namaqualand_boulder_04, namaqualand_boulder_05, namaqualand_boulder_06, namaqualand_boulders_01, namaqualand_rocks_01 and rock_07.
