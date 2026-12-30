@@ -837,6 +837,7 @@
       if (world.outer.land) world.outer.land.U.uLandLow.value = (1 - sstep(0, 0.5, k)) * (1 - st * 0.8) * (1 - wet * 0.8);
       if (sky.hor.uniforms.uRange) { const R = sky.hor.uniforms.uRange.value; R.y = veil; R.z = k; }
       if (world.rock) D.AirRock.light(k, st + wet);
+      if (D.AirShade) D.AirShade.light(k, st + wet);
       if (sky.sky.uniforms.uSky) {
         // Panoramas that arrive in mid-flight fade in.
         const U = sky.sky.uniforms, now = performance.now();
@@ -1033,6 +1034,7 @@
       if (D.AirYard) D.AirYard.enter(THREE, { game, views: S.buildings, world: W, renderer: S.renderer, camera: S.camera, scene: S.scene, composer: S.composer });
       if (D.AirGust) D.AirGust.enter(THREE, { game, world: W, scene: S.scene, camera: S.camera, weather: S.weather, sun: S.sun, hemi: S.hemi });
       if (W.scrub) D.AirScrub.enter(THREE, { game, world: W, scene: S.scene, camera: S.camera, renderer: S.renderer, composer: S.composer, fx: S.fx, sun: S.sun, units: S.units, remains: D.FP.command.handles().remains });
+      if (D.AirShade) D.AirShade.enter(THREE, { game, world: W, scene: S.scene, camera: S.camera, renderer: S.renderer, composer: S.composer, k: D.FP.command.mood().k });
       return owner;
     },
 
@@ -1042,6 +1044,7 @@
       cam.updateMatrixWorld();
       frustum.setFromProjectionMatrix(m4.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
       world.U.uClock.value = (world.U.uClock.value + dt) % 2000;
+      if (D.AirShade) D.AirShade.begin();
       if (D.AirSite) D.AirSite.begin(dt);
       if (D.AirMen) D.AirMen.begin(THREE, D.CmdUnits.group(), cam, world.ground.heightAt);
       veilStep(dt, false);
@@ -1064,6 +1067,7 @@
       if ((cullIn -= dt) <= 0) (cullIn = 0.25), cull();
       if (world.rock) D.AirRock.update(dt, sunX, sunZ);
       if (world.scrub) D.AirScrub.update(dt);
+      if (D.AirShade) D.AirShade.update(dt);
     },
 
     /** Undress the ground for a moment so the command camera can look at it. Call the result to dress it again. */
@@ -1101,6 +1105,7 @@
       W.ground.kit.far.visible = true;
       W.ground.U.uFogOn.value = saved.fog;
       D.CmdUnits.end(0);
+      if (D.AirShade) D.AirShade.leave();
       if (W.scrub) D.AirScrub.leave();
       if (D.AirGust) D.AirGust.leave();
       if (W.rock) D.AirRock.leave();

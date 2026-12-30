@@ -1214,7 +1214,7 @@
   function place(v, o, C, dt) {
     if (air && C.K && !v.fallen) o.scale.setScalar(C.s * reach(o.position, 400, 1.45));
     o.updateMatrixWorld(true);
-    if (air && D.AirField) { if (!C.wreck) D.AirField.alive(v, o, C); else if (D.AirField.draw(v, o, C, dt, nearKind, drawn.blob.add)) return; }
+    if (air && D.AirField) { if (!C.wreck) D.AirField.alive(v, o, C); else if (D.AirField.draw(v, o, C, dt, nearKind, D.AirShade ? D.AirShade.wreck(C.K, drawn.blob.add) : drawn.blob.add)) return; }
     if (!air) {
       if (C.wreck) return drawBroken(v, o, C, dt);
       if (!v.aloft && !(C.dead >= 0)) {
@@ -1243,7 +1243,7 @@
       }
       const own = C.K.shade;
       tmp.makeScale(own[0], 1, own[1]).setPosition(0, 0.25, own[2]).premultiply(o.matrixWorld);
-      if (!v.aloft) drawn.blob.add(tmp);
+      if (!v.aloft && !(air && D.AirShade && D.AirShade.hull(C.K, o.matrixWorld))) drawn.blob.add(tmp);
       if (air) {
         if (!C.wreck && v.flag != null) {
           const s = v.info.staff || [0, C.K.info.height, 0];
