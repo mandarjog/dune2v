@@ -4,6 +4,7 @@
  * keeps his own time: he looks about, shifts his weight, talks to a mate, takes
  * a few steps, fusses with his rifle or helmet, and after a quiet spell may sit
  * or kneel to rest. Orders, movement and nearby fighting bring him back up.
+ * On the move each man carries his rifle his own way and works it with his stride.
  * Poses are solved on the bones after the mixer; the simulation is untouched.
  */
 (function (global) {
@@ -288,15 +289,17 @@
 
   function standBase(P, m) {
     common(P);
-    const w = m.wide, sh = m.shift;
-    put(P, 'hip', sh * 0.05, 0.915 - Math.abs(sh) * 0.01, 0.02);
-    put(P, 'hipR', -0.12 + sh * 0.08, 0.02, sh * 0.09);
-    put(P, 'chestR', -0.18 + sh * 0.06, 0.05 + m.slouch, -sh * 0.06);
+    const w = m.wide, sh = m.shift, S = m.style, tw = -0.12 + S.twist;
+    // Weight rests over one leg: that hip rides high and the shoulders answer it.
+    put(P, 'hip', sh * 0.075, 0.915 - Math.abs(sh) * 0.018 - S.sink, 0.02 + S.fore);
+    put(P, 'hipR', tw + sh * 0.14, 0.02, sh * 0.13);
+    put(P, 'chestR', tw - 0.06 + sh * 0.1, 0.05 + m.slouch + S.slouch, -sh * 0.1);
     put(P, 'headR', 0, 0.08, 0);
-    put(P, 'foot0', 0.13 + w, ANKLE, 0.08 + m.stag);
-    put(P, 'foot1', -0.13 - w, ANKLE, -0.04 - m.stag * 0.5);
-    put(P, 'footR0', 0.22, 0, 0); put(P, 'footR1', -0.3, 0, 0);
-    put(P, 'knee0', 0.25, 0, 1); put(P, 'knee1', -0.3, 0, 1);
+    put(P, 'foot0', 0.13 + w + S.wide, ANKLE, 0.08 + m.stag + S.stag);
+    put(P, 'foot1', -0.13 - w - S.wide, ANKLE, -0.04 - m.stag * 0.5 - S.stag * 0.5);
+    put(P, 'footR0', 0.22 + S.splay, 0, 0); put(P, 'footR1', -0.3 - S.splay, 0, 0);
+    // The unweighted knee eases inward.
+    put(P, 'knee0', 0.25 + Math.min(0, sh) * 0.3, 0, 1); put(P, 'knee1', -0.3 + Math.max(0, sh) * 0.3, 0, 1);
   }
 
   function carry(P, how) {
@@ -317,6 +320,23 @@
       chestDir(P, 'dir', 0.7, 0.5, 0.5);
       chestDir(P, 'up', -0.4, 0.8, -0.3);
       put(P, 'onGun', 1, 0.32, 0);
+    } else if (how === 'trail') {
+      // Hanging from the right hand at his side, muzzle down; the left fist on the hip.
+      put(P, 'grip', -0.3 + P[C.hip], 0.86, 0.02);
+      put(P, 'dir', 0.1, -0.42, 0.9);
+      put(P, 'up', -0.3, 1, 0.4);
+      put(P, 'elb1', -0.4, -0.2, -1);
+      put(P, 'onGun', 0, 0.3, 0);
+      chestPt(P, 'hand', 0.22, -0.16, 0.02);
+      put(P, 'elb0', 1, 0.1, -0.5);
+      put(P, 'palm', 0.6, 0);
+    } else if (how === 'cradle') {
+      // Cradled level across the waist in both hands, arms hanging easy.
+      chestPt(P, 'grip', -0.15, -0.25, 0.23);
+      chestDir(P, 'dir', 0.9, 0.22, 0.38);
+      chestDir(P, 'up', -0.1, 1, -0.3);
+      put(P, 'onGun', 1, 0.34, 0);
+      put(P, 'elb0', 0.7, -0.8, -0.5); put(P, 'elb1', -0.7, -0.8, -0.5);
     } else if (how === 'ready') {
       put(P, 'grip', -0.07, 1.2, 0.2);
       put(P, 'dir', 0.15, -0.1, 1);
@@ -405,10 +425,32 @@
 
   // ---------- behavior ----------
 
-  const HOLDS = ['low', 'ground', 'port', 'ground', 'low'];
-  function pickHold(s) {
-    const h = HOLDS[Math.floor(rnd() * HOLDS.length)];
-    return s.heavy && h === 'ground' ? 'low' : h;
+  const HOLDS = ['low', 'ground', 'port', 'trail', 'cradle', 'ground', 'low'];
+  /** A way of holding the rifle that no mate is using. */
+  function pickHold(s, ss) {
+    const n = HOLDS.length, k = Math.floor(rnd() * n);
+    for (let j = 0; j < n; j++) {
+      const h = HOLDS[(k + j) % n];
+      if (s.heavy && (h === 'ground' || h === 'trail')) continue;
+      if (ss && ss.some((o) => o !== s && o.idle && o.idle.how === h)) continue;
+      return h;
+    }
+    return 'low';
+  }
+
+  /** Each man's own build of stance and gait, drawn from his phase so that no two are alike. */
+  function styleOf(s, i, ss, ph) {
+    const h = (k) => { const v = Math.sin(ph * 12.9898 + k * 78.233) * 43758.5453; return v - Math.floor(v); };
+    const r = (k, a, b) => a + (b - a) * h(k);
+    const lead = i > 0 && ss[0].idle ? ss[0].idle.style : null;
+    // Mates carry differently on the move.
+    let gait = Math.floor(h(1) * 3);
+    if (lead && gait === lead.gait) gait = (gait + 1 + (h(2) < 0.5 ? 1 : 0)) % 3;
+    return {
+      gait, twist: r(3, -0.28, 0.3), sink: r(4, 0, 0.02), fore: r(5, -0.02, 0.02), slouch: r(6, -0.04, 0.08),
+      wide: r(7, 0, 0.04), stag: r(8, -0.16, 0.08), splay: r(9, -0.1, 0.15),
+      lean: r(10, -0.08, 0.1), pump: r(11, 0.8, 1.25), cant: r(12, -0.08, 0.08), tilt: r(13, -0.06, 0.06),
+    };
   }
 
   function make(s, i, ss) {
@@ -424,13 +466,16 @@
       restAfter: rr(7, 16), rester: rnd() < 0.8, restFor: 0,
       rate: rr(0.8, 1.2), ph: rr(0, 100), clock: rr(0, 50),
       wide: rr(0, 0.05), stag: rr(-0.04, 0.08), slouch: rr(-0.02, 0.06),
-      how: pickHold(s),
-      shift: 0, shiftTo: rr(-1, 1), shiftIn: rr(2, 6),
+      how: pickHold(s, ss), style: null,
+      wind: 0, breath: 0, heft: 0, heftTo: 0, heftIn: 2, body: 0, bodyTo: 0,
+      shift: 0, shiftTo: ((v) => (v < 0 ? -1 : 1) * (0.6 + Math.abs(v) * 0.4))(rr(-1, 1)), shiftIn: rr(2, 6),
       look: 0, lookTo: 0, nod: 0, nodTo: 0, lookIn: rr(0.5, 3),
       feet: [0, 1].map(() => ({ x: 0, z: 0, yaw: 0, fx: 0, fz: 0, fyaw: 0, t: -1, lift: 0 })), planted: false,
       side: 1, mate: null, tilt: 0,
       slotX: h.position.x, slotZ: h.position.z, spin: 0, lead: 0, quick: i ? 0.8 : 1.08,
     };
+    m.style = styleOf(s, i, ss, m.ph);
+    m.breath = m.ph; m.heftIn = 1 + (m.ph % 3);
     // Squadmates do not both stand guard.
     if (i > 0 && !ss[0].idle.rester) m.rester = true;
     s.idle = m;
@@ -518,12 +563,13 @@
   function compose(m, P, alert, threat) {
     const t = m.clock, a = m.act, u = m.t / m.dur;
     const env = a ? ease(m.t / 0.7) * ease((m.dur - m.t) / 0.7) : 0;
-    const breath = Math.sin(t * 1.6 * m.rate + m.ph);
+    // Breath: in a little quicker than out, deeper and faster after a run.
+    const wind = m.wind, breath = Math.sin(m.breath + 0.35 * Math.sin(m.breath)) * (1 + wind * 1.6);
     standBase(P, m);
-    let look = m.look, nod = m.nod, tiltH = 0;
+    let look = m.look, nod = m.nod, tiltH = m.style.tilt;
     let how = m.how;
     if (m.sp > 0.05 && how === 'ground') how = 'low';
-    if (how === 'port' && (a === 'helmet' || a === 'scan')) how = 'low';
+    if ((how === 'port' || how === 'cradle') && (a === 'helmet' || a === 'scan')) how = 'low';
     if (alert) {
       put(P, 'hip', 0, 0.84, 0);
       put(P, 'hipR', -0.55, 0.05, 0); put(P, 'chestR', -0.5, 0.12, 0);
@@ -532,27 +578,35 @@
       how = 'ready';
       look = clamp(threat, -0.6, 0.6) * 0.6 + m.look * 0.45;
     }
-    add(P, 'chestR', 1, breath * 0.012);
-    add(P, 'hip', 0, Math.sin(t * 0.5 + m.ph) * 0.008);
-    if (a === 'look') look = Math.sin(u * Math.PI * 2 * 0.9 + 0.2) * 1.0 * m.side * (0.4 + 0.6 * env);
+    add(P, 'chestR', 1, -breath * 0.028 + (alert ? 0 : wind * 0.1));
+    add(P, 'hip', 0, Math.sin(t * 0.5 + m.ph) * 0.008 + Math.sin(t * 0.83 + m.ph * 2) * 0.005);
+    add(P, 'hip', 2, Math.sin(t * 0.37 + m.ph) * 0.01);
+    if (!alert) {
+      add(P, 'chestR', 0, m.body);
+      const go = ease(m.sp / 0.6);
+      add(P, 'hip', 1, -0.025 * go); add(P, 'chestR', 1, 0.07 * go);
+    }
+    // A glance one way, held, then the other.
+    if (a === 'look') look = lerp(m.look, m.side * (1.05 * ease(u / 0.12) - 1.9 * ease((u - 0.45) / 0.16)), env);
     if (a === 'talk' || a === 'listen') {
       look = m.mate ? clamp(wrap(faceTo(m, m.mate.x, m.mate.z) - m.yaw), -1.1, 1.1) : 0;
       nod = a === 'talk' ? 0.05 + Math.sin(t * 5.1) * 0.04 * Math.sin(t * 1.3) : 0.06 + Math.max(0, Math.sin(t * 4.5)) * 0.12 * (Math.sin(t * 1.1 + m.ph) > 0.2 ? 1 : 0);
       tiltH = Math.sin(t * 0.9 + m.ph) * 0.06;
-      if (how === 'port') how = 'low';
+      if (how === 'port' || how === 'cradle') how = 'low';
     }
     if (a === 'check') { how = 'check'; look = 0.25; nod = 0.55; add(P, 'chestR', 1, 0.12); }
     if (a === 'stretch') { nod = -0.35; look = 0.3 * Math.sin(u * 6.28); add(P, 'chestR', 1, -0.16 * env); add(P, 'chestR', 2, 0.1 * Math.sin(u * 6.28) * env); tiltH = 0.2 * Math.sin(u * 6.28); }
     if (a === 'helmet') { nod = 0.18; tiltH = 0.12; look *= 0.3; }
-    if (a === 'scan') { look = Math.sin(u * 3.5) * 0.6 * m.side; nod = -0.05; }
+    if (a === 'scan') { look = m.side * (-0.5 + 0.55 * ease((u - 0.25) / 0.15) + 0.5 * ease((u - 0.6) / 0.15)); nod = -0.05; }
     if (a === 'shift') {
       // Settle onto one leg, the other knee eased forward.
       add(P, 'hip', 0, m.shift * 0.02); add(P, 'hip', 1, -0.015);
       add(P, 'chestR', 2, -m.shift * 0.05);
-      add(P, m.shiftTo > 0 ? 'foot1' : 'foot0', 2, 0.1);
+      add(P, m.shiftTo > 0 ? 'foot1' : 'foot0', 2, 0.14);
+      add(P, m.shiftTo > 0 ? 'foot1' : 'foot0', 0, m.shiftTo > 0 ? -0.04 : 0.04);
     }
     if (!alert) add(P, 'chestR', 0, look * 0.3);
-    put(P, 'headR', look, 0.08 + nod, tiltH);
+    put(P, 'headR', look, 0.08 + nod + breath * 0.012, tiltH + (alert ? 0 : m.shift * 0.04));
 
     if (how === 'check') {
       const roll = Math.sin(m.t * 1.3) * 0.5;
@@ -561,13 +615,23 @@
       chestDir(P, 'up', roll, 1, -0.4);
       // The left hand runs along the fore-end and back to the bolt.
       put(P, 'onGun', 1, 0.22 + 0.14 * Math.sin(m.t * 1.7), 0.02);
-    } else carry(P, how);
+    } else {
+      carry(P, how);
+      // The rifle rises with each breath, and now and then he takes a fresh hold of it.
+      if (how !== 'ground') {
+        const k = alert ? 0.3 : 1, heft = m.heft * k;
+        add(P, 'grip', 1, breath * 0.008 + heft * 0.02);
+        add(P, 'dir', 1, breath * 0.01 + heft * 0.05);
+        add(P, 'dir', 0, heft * 0.04 + m.style.cant * k);
+      }
+    }
 
     if (m.low > 0 && m.rest) {
       const L = K.low;
       restPose(L, m.rest, m);
-      add(L, 'chestR', 1, breath * 0.015);
-      add(L, 'chestR', 2, Math.sin(t * 0.4 + m.ph) * 0.03);
+      add(L, 'chestR', 1, -breath * 0.03 + m.heft * 0.07);
+      add(L, 'chestR', 2, Math.sin(t * 0.4 + m.ph) * 0.03 + m.body * 0.3);
+      add(L, 'chestR', 0, m.body * 0.8);
       let lk = look, nd = nod;
       if (a === 'doze') { nd = 0.5; lk = 0.1; add(L, 'chestR', 1, 0.12 * env); }
       add(L, 'chestR', 0, lk * 0.25);
@@ -693,7 +757,18 @@
   function apply(m) {
     const s = m.s, w = ease(m.w);
     keepPose(m);
-    pose(m.P);
+    // Strolling: the body passes over each planted foot. Too quick for the smoothing, so laid on here.
+    const over = m.sway || 0;
+    if (Math.abs(over) > 0.01 && m.low <= 0) {
+      const P = K.want;
+      P.set(m.P);
+      add(P, 'hip', 0, over * 0.025);
+      add(P, 'hipR', 2, over * 0.04);
+      add(P, 'chestR', 0, -over * 0.08); add(P, 'chestR', 2, -over * 0.04);
+      add(P, 'grip', 0, over * 0.025); add(P, 'grip', 1, Math.abs(over) * 0.012);
+      add(P, 'hand', 0, over * 0.025); add(P, 'hand', 1, Math.abs(over) * 0.012);
+      pose(P);
+    } else pose(m.P);
     for (let i = 0; i < NB; i++) {
       const q = i ? K.q.copy(K.Q[PARENT[i]]).invert().multiply(K.Q[i]) : K.Q[0];
       if (w >= 1) m.bones[i].quaternion.copy(q); else m.bones[i].quaternion.slerp(q, w);
@@ -723,6 +798,7 @@
     m.x = m.tx = m.homeX; m.z = m.tz = m.homeZ; m.yaw = m.tyaw = m.homeYaw; m.sp = 0;
     if (m.dodge) m.dodge.on = false;
     m.low = 0; m.rest = null; m.act = null; m.w = 0; m.planted = false; m.tilt = 0;
+    if (m.gait) m.gait.w = 0;
     m.s.holder.position.x = m.x; m.s.holder.position.z = m.z; m.s.holder.rotation.y = m.yaw;
     if (m.ss[0].at) m.ss[0].at.x = null;
     unmount(m);
@@ -738,14 +814,23 @@
     else m.calm += dt;
 
     // Small habits.
-    if ((m.shiftIn -= dt) < 0) { m.shiftIn = rr(3, 8); m.shiftTo = (m.shiftTo > 0 ? -1 : 1) * rr(0.4, 1); }
-    m.shift += (m.shiftTo - m.shift) * (1 - Math.exp(-dt * 1.8));
+    if ((m.shiftIn -= dt) < 0) { m.shiftIn = rr(2.5, 6.5); m.shiftTo = (m.shiftTo > 0 ? -1 : 1) * rr(0.65, 1); }
+    m.shift += (m.shiftTo - m.shift) * (1 - Math.exp(-dt * 2.6));
+    // Out of breath after a run, recovering over several seconds.
+    m.wind = moving ? Math.min(1, m.wind + dt / 6) : Math.max(0, m.wind - dt / 9);
+    m.breath = (m.breath + dt * (1.7 + m.wind * 2.2) * m.rate) % (Math.PI * 200);
+    if ((m.heftIn -= dt) < 0) {
+      const h = Math.sin(m.clock * 3.7 + m.ph) * 0.5 + 0.5, j = Math.sin(m.clock * 9.1 + m.ph * 1.3);
+      m.heftIn = 1.8 + h * 3; m.heftTo = j; m.bodyTo = (h - 0.5) * 0.3;
+    }
+    const kh = 1 - Math.exp(-dt * 3);
+    m.heft += (m.heftTo - m.heft) * kh; m.body += (m.bodyTo - m.body) * kh;
     if ((m.lookIn -= dt) < 0) {
       m.lookIn = alert ? rr(1, 2.5) : rr(1.5, 5);
       m.lookTo = rnd() < 0.35 ? rr(-0.15, 0.15) : rr(-0.9, 0.9);
       m.nodTo = rr(-0.12, 0.18);
     }
-    const kl = 1 - Math.exp(-dt * 4);
+    const kl = 1 - Math.exp(-dt * 6);
     m.look += (m.lookTo - m.look) * kl; m.nod += (m.nodTo - m.nod) * kl;
 
     if (!busy && !alert && !m.hold) {
@@ -753,8 +838,8 @@
         m.t += dt;
         if (m.t >= m.dur && !(m.act === 'stroll' && Math.hypot(m.tx - m.x, m.tz - m.z) > 0.02)) {
           if (m.act === 'stroll') m.tyaw = m.endYaw;
-          m.act = null; m.wait = rr(0.8, 4) / m.rate;
-          if (!m.down && rnd() < 0.25) m.how = pickHold(m.s);
+          m.act = null; m.wait = rr(0.6, 3) / m.rate;
+          if (!m.down && rnd() < 0.35) m.how = pickHold(m.s, m.ss);
         }
       } else if (!m.down && m.rester && m.calm > m.restAfter && m.low <= 0) {
         settle(m); m.down = true;
@@ -831,7 +916,8 @@
       // Feet are driven directly; keep them out of the smoothing.
       steps(m, W, dt, dt > 0 ? (m.x - ox) / dt : 0, dt > 0 ? (m.z - oz) / dt : 0);
       for (let i = C.foot0; i < C.knee0; i++) { m.P[i] = W[i]; m.V[i] = 0; }
-    } else m.planted = false;
+      m.sway = (m.sway || 0) + ((m.feet[1].lift - m.feet[0].lift) * ease(m.sp / 0.5) - (m.sway || 0)) * (1 - Math.exp(-dt * 12));
+    } else { m.planted = false; m.sway = (m.sway || 0) * Math.exp(-dt * 12); }
   }
 
   /**
@@ -1252,6 +1338,175 @@
       stride(i, K.sole[f], K.soleQ[f]);
       for (let j = i; j < i + 3; j++) B[j].quaternion.copy(Q[PARENT[j]]).invert().multiply(Q[j]);
     }
+  }
+
+  // ---------- life above the waist on the move ----------
+
+  // Ways of carrying the rifle on the move. Grip is from the chest joint, in a frame
+  // that turns with the shoulders but stays mostly upright. `pump` is how far the
+  // arms work with each stride.
+  const CARRIES = [
+    // Port arms: high and diagonal across the chest.
+    { grip: [-0.12, -0.1, 0.28], dir: [0.68, 0.58, 0.45], up: [-0.4, 0.7, -0.5], pump: 1, lean: 0.02 },
+    // Low and forward, muzzle a little down.
+    { grip: [-0.14, -0.15, 0.23], dir: [0.72, 0.06, 0.69], up: [-0.3, 1, 0], pump: 1.1, lean: -0.05 },
+    // Tucked in at the right hip, barrel out ahead.
+    { grip: [-0.17, -0.14, 0.17], dir: [0.5, 0.3, 0.81], up: [-0.2, 1, 0], pump: 0.9, lean: 0.06 },
+    // Ready, with fighting near: held closer to the aim and steadier.
+    { grip: [-0.12, -0.05, 0.27], dir: [0.48, 0.14, 0.87], up: [-0.2, 1, 0], pump: 0.6, lean: 0.04 },
+  ];
+  const TAU = Math.PI * 2;
+
+  function strider(m) {
+    return m.gait || (m.gait = { w: 0, ph: 0, run: 1, v: 0, surge: 0, bank: 0, glance: 0, off: 0, raw: 0, act: null, c: new Float32Array(13), fresh: true });
+  }
+
+  /** Lay a living upper body over the walk or run clip. Hips and legs are left exactly as the clip has them. */
+  function strideLife(m, dt, runs, q, aiming, dist) {
+    const s = m.s, cur = s.cur, act = s.actions && s.actions[cur];
+    const clipRun = cur === 'rifle-run', clipWalk = cur === 'rifle-walk';
+    const on = runs && (clipRun || clipWalk) && !!act;
+    if (!on && (!m.gait || m.gait.w <= 0)) return;
+    const G = strider(m), S = m.style;
+    const firing = q.clock - q.shotAt < 2.5;
+    const hot = aiming || firing || q.alert > 0;
+    // A man walking with his sights up, or firing on the move, keeps the clip's aim.
+    let want = on && !(firing || (clipWalk && hot)) ? 1 : 0;
+    want *= 1 - ease((dist - 44) / 14);
+    if (G.w <= 0) { if (want <= 0) return; G.fresh = true; G.v = s.mps || 0; G.surge = G.bank = G.glance = G.off = 0; G.act = null; }
+    G.w = toward(G.w, want, dt / (want > G.w ? 0.5 : firing || aiming ? 0.25 : 0.5));
+    if (G.w <= 0) return;
+
+    // Keep step with the clip; both clips have the left foot furthest ahead near phase 0.
+    if (on) {
+      const p = act.time / (act.getClip().duration || 1);
+      // A clip starting over at a new phase is caught up with, not jumped to.
+      if (G.act && (G.act !== act || Math.abs(wrap((p - G.raw) * TAU)) > 1.2)) G.off = wrap((G.ph - p) * TAU) / TAU;
+      G.act = act; G.raw = p;
+      G.off *= Math.exp(-dt * 4);
+      G.ph = p + G.off; G.ph -= Math.floor(G.ph);
+      G.run = G.fresh ? (clipRun ? 1 : 0) : toward(G.run, clipRun ? 1 : 0, dt / 0.3);
+    }
+    const run = ease(G.run), k = ease(G.w) * (1 - ease(m.w));
+    if (k <= 0.001) return;
+
+    // Ease from one carry to the next.
+    const C0 = CARRIES[hot ? 3 : S.gait];
+    const c = G.c, kc = G.fresh ? 1 : 1 - Math.exp(-dt * 5);
+    for (let i = 0; i < 3; i++) {
+      c[i] += (C0.grip[i] - c[i]) * kc; c[3 + i] += (C0.dir[i] - c[3 + i]) * kc; c[6 + i] += (C0.up[i] - c[6 + i]) * kc;
+    }
+    c[10] += (C0.pump - c[10]) * kc; c[11] += (C0.lean - c[11]) * kc;
+    G.fresh = false;
+
+    // Lean into a burst of speed, sit back when slowing, bank into a turn.
+    const v = on ? s.mps || 0 : 0;
+    if (dt > 0) {
+      G.v += (v - G.v) * (1 - Math.exp(-dt * 3));
+      G.surge += (clamp((v - G.v) * 0.03, -0.12, 0.12) - G.surge) * (1 - Math.exp(-dt * 6));
+      G.bank += (clamp(m.spin * 0.025 * run, -0.14, 0.14) - G.bank) * (1 - Math.exp(-dt * 7));
+    }
+
+    keepPose(m);
+    if (!K.gq) { K.gq = [0, 1, 2, 3, 4, 5].map(() => new T.Quaternion()); K.gv = [0, 1, 2, 3, 4, 5, 6, 7].map(() => new T.Vector3()); }
+    const { P, Q } = K, B = m.bones;
+    const [R1, R2, R3, F, GQ, LQ] = K.gq, [grip, dir, upv, wrist, tgt, pole, was, cup] = K.gv;
+    P[0].copy(B[0].position); Q[0].copy(B[0].quaternion);
+    for (let i = 1; i < LEG[0]; i++) { place(i); Q[i].multiplyQuaternions(Q[PARENT[i]], B[i].quaternion); }
+
+    // swing > 0 with the left leg ahead. load peaks just after each footfall.
+    const th = G.ph * TAU, amp = lerp(0.45, 1, run) * S.pump;
+    const swing = Math.cos(th + 0.3), lag = Math.cos(th - 0.25);
+    const load = Math.cos(2 * (th - 0.2 * TAU)), late = Math.cos(2 * (th - 0.2 * TAU) - 0.9);
+    const bear = Math.cos(th - 0.2 * TAU); // > 0 over the left foot
+
+    const yaw = swing * 0.04 * amp;
+    const lean = (S.lean + c[11]) * lerp(0.5, 1, run) + G.surge + load * 0.03 * amp;
+    const side = bear * 0.03 * amp + G.bank;
+    tip(R1, side * 0.5 * k, lean * 0.5 * k, yaw * 0.4 * k);
+    tip(R2, side * 0.5 * k, lean * 0.5 * k, yaw * 0.6 * k);
+    Q[SPINE].premultiply(R1);
+    place(CHEST); Q[CHEST].premultiply(R1).premultiply(R2);
+    // The head holds its course, and glances aside now and then when all is quiet.
+    G.glance += ((hot ? 0 : m.look * 0.6) - G.glance) * (1 - Math.exp(-dt * 5));
+    tip(R3, -side * 0.6 * k, (-lean * 0.65 + load * 0.02 * amp) * k, (-yaw * 0.85 + G.glance) * k);
+    place(NECK); Q[NECK].premultiply(R1).premultiply(R2).premultiply(K.q.identity().slerp(R3, 0.5));
+    place(HEAD); Q[HEAD].premultiply(R1).premultiply(R2).premultiply(R3);
+
+    // Frame for the carry: part of the shoulders' turn and lean, so the rifle rides with them but lags.
+    const fw = K.a.set(0, 0, 1).applyQuaternion(Q[CHEST]);
+    rot(F, Math.atan2(fw.x, fw.z) * 0.6, Math.asin(clamp(-fw.y, -1, 1)) * 0.4, 0);
+
+    // Both hands drive the rifle across and up with each stride, a beat behind the legs.
+    const pump = c[10] * amp * (s.heavy ? 0.6 : 1);
+    grip.set(c[0] + lag * 0.025 * pump, c[1] - late * 0.02 * pump - (1 - run) * 0.02, c[2] + lag * 0.025 * pump).applyQuaternion(F).add(P[CHEST]);
+    dir.set(c[3] + lag * 0.07 * pump + S.cant, c[4] + (lag * 0.07 - late * 0.05) * pump, c[5]).normalize().applyQuaternion(F);
+    upv.set(c[6] + lag * 0.12 * pump, c[7], c[8]).applyQuaternion(F);
+    gunFrame(GQ, dir, upv);
+
+    // Arms keep the twist the clip gave them and are carried over to the new hold.
+    const ri = ARM[1], li = ARM[0];
+    for (let i = li; i < LEG[0]; i++) { place(i); Q[i].premultiply(R1).premultiply(R2); }
+    // Where the rifle is held now, and how far the left hand is from its fore-end.
+    R3.multiplyQuaternions(Q[ri + 2], s.rifle.quaternion);
+    was.copy(s.rifle.position).applyQuaternion(Q[ri + 2]).add(P[ri + 2]);
+    pole.set(0, 0, 1).applyQuaternion(R3);
+    const along = K.a.subVectors(P[li + 2], was).dot(pole);
+    const held = ease((0.4 - K.a.addScaledVector(pole, -along).length()) / 0.15);
+    const kk = k * held;
+    // The left wrist's place under the fore-end, in the rifle's frame.
+    cup.set(0.03, -0.005, 0.27);
+    // Draw the rifle in if the fore-end would be beyond the left hand's reach.
+    const L = K.limbs[li], most = (L.l1 + L.l2) * 0.97;
+    tgt.copy(cup).applyQuaternion(GQ).add(grip).sub(P[li]);
+    const over = tgt.length() - most;
+    if (over > 0) grip.addScaledVector(tgt.normalize(), -over);
+    if (kk < 1) { grip.lerpVectors(was, grip, kk); GQ.copy(LQ.slerpQuaternions(R3, GQ, kk)); dir.set(0, 0, 1).applyQuaternion(GQ); }
+    // Turn of the rifle from the clip's hold to this one.
+    LQ.copy(R3).invert().premultiply(GQ);
+    R3.copy(Q[ri + 2]).premultiply(LQ);
+    wrist.copy(s.rifle.position).applyQuaternion(R3).negate().add(grip);
+    reachTo(ri, wrist, pole.set(-0.7, -1, -0.3).applyQuaternion(F), kk, R3);
+    grip.copy(s.rifle.position).applyQuaternion(Q[ri + 2]).add(P[ri + 2]);
+
+    tgt.copy(cup).applyQuaternion(GQ).add(grip);
+    if (kk < 1) tgt.lerpVectors(P[li + 2], tgt, kk);
+    LQ.multiply(Q[li + 2]);
+    reachTo(li, tgt, pole.set(0.6, -1, -0.2).applyQuaternion(F), kk, LQ);
+    // Cup the fore-end from below, fingers reaching across and up around it.
+    R3.copy(Q[li + 1]);
+    K.a.copy(K.limbs[li].axis).applyQuaternion(R3);
+    K.b.set(-0.6, 0.7, 0.3).normalize().applyQuaternion(GQ);
+    K.a.lerp(K.b, 0.6).normalize();
+    K.b.copy(K.limbs[li].axis).applyQuaternion(R3);
+    R3.premultiply(K.q.setFromUnitVectors(K.b, K.a));
+    Q[li + 2].slerp(R3, kk);
+
+    for (let i = 1; i < LEG[0]; i++) B[i].quaternion.copy(Q[PARENT[i]]).invert().multiply(Q[i]);
+  }
+
+  /** Like rebend, but draws the elbow toward `pole` by k and leaves the joints where they end up. */
+  function reachTo(i, target, pole, k, endQ) {
+    const { P, Q } = K, S = P[i], E = P[i + 1], H = P[i + 2];
+    const a = K.a.subVectors(E, S), b = K.b.subVectors(H, E);
+    const l1 = a.length(), l2 = b.length(), was = S.distanceTo(H);
+    const d = K.d.subVectors(target, S);
+    const len = clamp(d.length(), 0.1, Math.max(was, (l1 + l2) * 0.995));
+    d.normalize();
+    const along = (l1 * l1 - l2 * l2 + len * len) / (2 * len);
+    const h = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+    const side = K.k.copy(a).addScaledVector(d, -a.dot(d)).normalize();
+    pole.addScaledVector(d, -pole.dot(d)).normalize();
+    side.lerp(pole, k).addScaledVector(d, -side.dot(d)).normalize();
+    const E2 = K.c.copy(S).addScaledVector(d, along).addScaledVector(side, h);
+    const H2 = K.h.copy(S).addScaledVector(d, len);
+    const qa = K.q.setFromUnitVectors(a.normalize(), K.n.subVectors(E2, S).normalize());
+    b.applyQuaternion(qa).normalize();
+    const qb = K.q2.setFromUnitVectors(b, K.n.subVectors(H2, E2).normalize());
+    Q[i].premultiply(qa);
+    Q[i + 1].premultiply(qa).premultiply(qb);
+    Q[i + 2].copy(endQ);
+    E.copy(E2); H.copy(H2);
   }
 
   /** Let a reaction still showing ease out over the start of a fall. */
@@ -1841,6 +2096,7 @@
         standOn(m, q, terrain, dist);
         footing(m, dt, runs);
         if (m.w > 0) apply(m);
+        strideLife(m, dt, runs, q, aiming, dist);
         leadTurn(m, dt, q);
         react(m, dt, q);
       }
@@ -1899,7 +2155,7 @@
       if (!m) return;
       m.hold = true; m.w = 1; m.calm = 99;
       if (['sit', 'lounge', 'kneel', 'crouch'].includes(what)) { settle(m, what); m.down = true; m.low = 1; m.yaw = m.tyaw; }
-      else if (what === 'ground' || what === 'low' || what === 'port') { m.how = what; m.down = false; m.low = 0; m.rest = null; m.act = null; }
+      else if (HOLDS.includes(what)) { m.how = what; m.down = false; m.low = 0; m.rest = null; m.act = null; }
       else {
         if (what !== 'doze') { m.down = false; m.low = 0; m.rest = null; }
         begin(m, what, 6); m.t = 2;

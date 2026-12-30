@@ -324,4 +324,111 @@ describe('soldier turning and combat reactions', () => {
       t.run(200, 7, () => assert.ok(home(t)));
     });
   });
+
+  describe('life in the stride and at rest', () => {
+    const span = (a) => Math.max(...a) - Math.min(...a);
+    const bone = (s, n) => s.model.getObjectByName(n);
+    const turnOf = (s, o) => s.model.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(o.getWorldQuaternion(new THREE.Quaternion()));
+    const barrel = (s) => new THREE.Vector3(0, 0, 1).applyQuaternion(turnOf(s, s.rifle));
+    const pitch = (s) => Math.asin(barrel(s).y);
+    // A squad whose clip holds the rifle rigidly ahead, as the baked clips do.
+    function runners() {
+      const q = squad();
+      for (const s of q.ss) {
+        const act = { time: 0, getClip: () => ({ duration: 0.8 }) };
+        s.actions['rifle-run'] = s.actions['rifle-walk'] = act;
+        bone(s, 'RightUpperArm').rotation.set(-1.2, 0, 0.5);
+        bone(s, 'LeftUpperArm').rotation.set(-1.5, 0, -0.75);
+        s.holder.updateMatrixWorld(true);
+        // Square the rifle to point ahead from the right hand.
+        s.rifle.quaternion.copy(turnOf(s, bone(s, 'RightHand')).invert());
+      }
+      q.go = (v = 7, aiming = false) => {
+        const was = D.FPSoldiers.update;
+        D.FPSoldiers.update = (s, dt, speed) => { s.cur = speed > 2.6 ? 'rifle-run' : speed > 0.2 ? 'rifle-walk' : 'stand'; s.mps = speed; const a = s.actions[s.cur]; a.time = (a.time + dt * 1.5) % 0.8; };
+        D.FPIdle.update(q.ss, 1 / 60, v, aiming, q.u, q.game, q.root, { heightAt: () => 0 }, 10);
+        D.FPSoldiers.update = was;
+      };
+      return q;
+    }
+
+    it('works the rifle with each stride and keeps both hands on it', () => {
+      const q = runners(), s = q.ss[0];
+      const legs = ['Hips', 'LeftUpperLeg', 'LeftLowerLeg', 'LeftFoot', 'RightUpperLeg'].map((n) => bone(s, n).quaternion.clone());
+      for (let i = 0; i < 60; i++) q.go();
+      const p = [], hand = [];
+      let gap = 0;
+      for (let i = 0; i < 64; i++) {
+        q.go();
+        p.push(pitch(s)); hand.push(joint(s, 'RightHand').z);
+        const d = barrel(s), v = joint(s, 'LeftHand').sub(s.model.worldToLocal(s.rifle.getWorldPosition(new THREE.Vector3())));
+        gap = Math.max(gap, v.addScaledVector(d, -v.dot(d)).length());
+      }
+      assert.ok(span(p) > 0.05, 'muzzle rises and falls: ' + span(p));
+      assert.ok(span(hand) > 0.02, 'arms pump: ' + span(hand));
+      assert.ok(gap < 0.12, 'left hand stays on the rifle: ' + gap);
+      ['Hips', 'LeftUpperLeg', 'LeftLowerLeg', 'LeftFoot', 'RightUpperLeg'].forEach((n, i) => assert.ok(bone(s, n).quaternion.equals(legs[i]), n + ' untouched'));
+    });
+
+    it('gives squadmates different ways of carrying the rifle', () => {
+      for (let n = 0; n < 6; n++) {
+        const q = runners();
+        for (let i = 0; i < 60; i++) q.go();
+        assert.notEqual(q.ss[0].idle.style.gait, q.ss[1].idle.style.gait);
+        assert.notEqual(q.ss[0].idle.how, q.ss[1].idle.how);
+        assert.ok(barrel(q.ss[0]).angleTo(barrel(q.ss[1])) > 0.25, 'carries differ: ' + barrel(q.ss[0]).angleTo(barrel(q.ss[1])));
+      }
+    });
+
+    it('eases in and out of the stride and gives way to a shot', () => {
+      const q = runners(), s = q.ss[0];
+      q.u.weapon = { cooldownLeft: 0 };
+      q.go(0);
+      let last = joint(s, 'RightHand'), jump = 0;
+      const follow2 = (n, v) => { for (let i = 0; i < n; i++) { q.go(v); const h = joint(s, 'RightHand'); jump = Math.max(jump, h.distanceTo(last)); last = h; } };
+      follow2(60, 7);
+      assert.ok(s.idle.posed);
+      follow2(40, 0);
+      assert.equal(s.idle.posed, false, 'hands the pose back to the clip');
+      assert.ok(jump < 0.06, 'no snapping: ' + jump);
+      follow2(60, 7);
+      q.u.weapon.cooldownLeft = 2;
+      for (let i = 0; i < 30; i++) q.go();
+      assert.equal(s.idle.gait.w, 0, 'a man firing on the move keeps his aim');
+      for (let i = 0; i < 240; i++) q.go(1.2, true);
+      assert.equal(s.idle.gait.w, 0, 'walking with sights up is left alone');
+    });
+
+    it('rests his weight on one leg and breathes harder after a run', () => {
+      const q = squad();
+      q.u.order = null;
+      for (let i = 0; i < 300; i++) q.step(7);
+      const m = q.ss[0].idle;
+      assert.ok(m.wind > 0.7, 'out of breath');
+      for (let i = 0; i < 90; i++) q.step(0);
+      for (const s of q.ss) Object.assign(s.idle, { hold: true, act: null, how: 'low', tx: s.idle.x, tz: s.idle.z, look: 0, lookTo: 0, lookIn: 99, shift: -1, shiftTo: -1, shiftIn: 99 });
+      for (let i = 0; i < 120; i++) q.step(0);
+      const x0 = joint(q.ss[0], 'Hips').x;
+      m.shiftTo = 1;
+      for (let i = 0; i < 120; i++) q.step(0);
+      assert.ok(joint(q.ss[0], 'Hips').x - x0 > 0.12, 'hips cross over: ' + (joint(q.ss[0], 'Hips').x - x0));
+      const ps = [];
+      for (let i = 0; i < 600; i++) { q.step(0); ps.push(pitch(q.ss[0])); }
+      assert.ok(span(ps) > 0.03, 'the rifle is not held rigid: ' + span(ps));
+      assert.equal(m.wind, 0, 'breath recovered');
+    });
+
+    it('looks one way and holds the glance', () => {
+      const q = squad();
+      q.u.order = null;
+      for (let i = 0; i < 90; i++) q.step(0);
+      const s = q.ss[0];
+      D.FPIdle.force(s, 'look');
+      Object.assign(s.idle, { hold: false, t: 0, dur: 6, side: 1, look: 0, lookTo: 0, lookIn: 99, rester: false });
+      const yaw = [];
+      for (let i = 0; i < 150; i++) { q.step(0); const f = new THREE.Vector3(0, 0, 1).applyQuaternion(turnOf(s, bone(s, 'Head'))); yaw.push(Math.atan2(f.x, f.z)); }
+      const held = yaw.slice(90, 150);
+      assert.ok(held[0] > 0.8 && span(held) < 0.1, 'held glance: ' + held[0] + ' ' + span(held));
+    });
+  });
 });
