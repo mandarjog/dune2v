@@ -1660,6 +1660,7 @@
     for (const r of remains) scene.remove(r.v.obj);
     remains.length = 0;
     if (D.FPWrecks) D.FPWrecks.clear();
+    if (D.FPRuins) D.FPRuins.clear();
     if (D.Crash) D.Crash.clear();
   }
 
@@ -2090,11 +2091,16 @@
     if (!cmd && D.FPFooting) D.FPFooting.sync(THREE, game, terrain, buildings);
     for (const [id, v] of buildings) {
       if (!live.has(id)) {
+        if (!cmd && !st.flight && D.FPRuins && st.time - st.enteredAt >= 0.1 && D.FPRuins.fall(THREE, game, v, terrain, fx, camera.position)) {
+          buildings.delete(id);
+          continue;
+        }
         if (v.rubble) v.rubble.dispose();
         scene.remove(v.obj);
         buildings.delete(id);
       }
     }
+    if (!cmd && D.FPRuins) D.FPRuins.update(dt);
   }
 
   function syncWorms(dt) {

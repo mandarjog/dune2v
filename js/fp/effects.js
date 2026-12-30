@@ -2097,6 +2097,35 @@ const DUST = [0.75, 0.52, 0.32];
           }
         },
 
+        /** A building giving way: fire bursts from its walls and dust rolls out from its foot. */
+        collapse(x, y, z, hx, hz, top, dur) {
+          const g = groundAt(x, z, y), k = Math.min(1.3, Math.max(0.6, (hx + hz) / 20));
+          const grit = [0.27, 0.23, 0.19];
+          const edge = (a, f) => { const c = Math.cos(a), s = Math.sin(a), m = Math.max(Math.abs(c), Math.abs(s)); return [(c / m) * hx * f, (s / m) * hz * f, c, s]; };
+          // Fire forced out through the walls and roof.
+          for (let i = 0, n = count(12 * k); i < n; i++) {
+            const [ex, ez, c, s] = edge(Math.random() * TAU, 0.7), h = rr(0.3, 0.8) * Math.min(top, 10), v = rr(3, 7);
+            cloud(x + ex, y + h, z + ez, {
+              vx: c * v, vy: rr(2, 6), vz: s * v, drag: 3, rise: 2, life: rr(2.2, 3.6), s0: 1.6 * k, s1: rr(4, 6) * k, grow: 7, a: 0.9,
+              c0: CHAR, c1: FRAY, o: [c, 0.4, s], heat: 1.3, burn: rr(0.6, 1.1), fin: 0.03, spin: 1.2, drift: 1.2, wait: Math.random() * 0.5, g,
+            });
+          }
+          // Crushed masonry driven out along the ground as the mass comes down.
+          for (let i = 0, n = count(14 * k); i < n; i++) {
+            const [ex, ez, c, s] = edge((i / n) * TAU + rnd(0.2), rr(0.6, 0.95)), v = rr(4, 9) * k;
+            cloud(x + ex, g + rr(0.8, 2.2), z + ez, {
+              vx: c * v, vy: rr(0.5, 2.5), vz: s * v, drag: 1.5, rise: 0.5, life: rr(3.5, 6), s0: 2.2 * k, s1: rr(5, 8) * k, grow: 2.5, a: 0.36,
+              c0: grit, c1: C.earth, o: [c, 0.1, s], wait: dur * rr(0.3, 1), fin: 0.3, spin: 0.4, drift: 1.2, wide: 1.3, g: g - 0.8,
+            });
+          }
+          if (distTo(x, z) < 140) {
+            for (let i = 0; i < 40 * k; i++) {
+              const [ex, ez, c, s] = edge(Math.random() * TAU, 0.75), v = rr(3, 10), l = rr(0.6, 1.2);
+              bit({ x: x + ex, y: y + rr(0.3, 0.9) * Math.min(top, 10), z: z + ez, vx: c * v + rnd(2), vy: rr(2, 9), vz: s * v + rnd(2), s: rr(0.12, 0.34), flat: 0.6, life: rr(5, 9), ground: g }, 0.24 * l, 0.2 * l, 0.16 * l);
+            }
+          }
+        },
+
         /** Rounds cooking off inside a burning wreck. */
         cookOff(x, y, z) {
           api.sparks(x, y, z, 14, 8);
