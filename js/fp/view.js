@@ -1632,7 +1632,8 @@
     o.crowd = firm ? st.firm : me && !cmd && !stuck ? st.crowd : null;
     // The command view runs at the game's speed; the hulls keep pace with it.
     const pace = cmd ? cmd.pace() : 1;
-    D.FPDrive.step(s, x, z, dt * pace, o);
+    if (cmd && cmd.air && D.AirTraffic) D.AirTraffic.step(u, s, x, z, dt * pace, o);
+    else D.FPDrive.step(s, x, z, dt * pace, o);
     v.sx = F().toWorldX(u.x);
     v.sz = F().toWorldZ(u.y);
     v.hull = s.heading;
@@ -1643,6 +1644,7 @@
   /** Flag parked hulls that overlap a neighbor, so they shuffle apart. */
   function findCramped(dt, me, mp) {
     if (D.FPIdle) D.FPIdle.hulls = null;
+    if (cmd && cmd.air && D.AirTraffic) D.AirTraffic.frame(game, units, remains);
     // On the ground, hulls keep out of one another.
     if (!cmd && !st.flight) {
       const list = [];

@@ -368,7 +368,7 @@
     W.stuck = (W.stuck || 0) + dt;
     if (W.stuck < 0.6) return;
     W.stuck = 0;
-    if (b.wreck) {
+    if (b.wreck || s.aloft) {
       // Wrecks do not move off; look for another way rather than back and fill.
       if ((W.tries = (W.tries || 0) + 1) > 3) (s.way = null), s.tries++, (s.scan = 0.5);
     } else if (!W.backed && (s.rest || 0) <= 0 && s.jam > 1.8) (W.backed = true), (W.back = 2.5), (W.t = 0), (s.rest = 8);
@@ -380,6 +380,7 @@
     let count = 0;
     return {
       hit: opts && opts.hit,
+      air: (opts && opts.air) || null, // traffic seen from the air (D.AirTraffic): no sliding, backing or jolting
       hulks: null, // wrecks that stand in the way of solid hulls
       /** Index this frame's hulls. */
       update(list) {
@@ -525,13 +526,15 @@
     const crowdOn = !!(o.crowd && s.near);
     const busy = crowdOn && s.near.length > 0;
     const hard = crowdOn && !!o.crowd.hit;
+    const air = hard ? o.crowd.air : null;
     if (hard) {
       if (s.jolt > 0) s.jolt -= dt;
       if (s.rest > 0) s.rest -= dt;
       if (s.squeeze > 0) s.squeeze -= dt;
       else if (o.mustPass && s.held > 10) (s.squeeze = 5), (s.held = s.jam = 0), (s.way = s.by = null);
       // Hulls left pressed together ease apart.
-      if (busy && Math.abs(s.speed) < 0.5) for (const b of s.near) {
+      if (air) { if (busy && Math.abs(s.speed) < 0.5) air.ease(s, o, dt); }
+      else if (busy && Math.abs(s.speed) < 0.5) for (const b of s.near) {
         if (!b.box || b.wreck) continue;
         const deep = D.Crash.sink(s.box, s.x, s.z, b.box, b.x, b.z);
         if (deep <= 0.15) continue;
@@ -622,7 +625,7 @@
           const due = s.look <= 0;
           if (due) s.look = 0.3 + (s.rank % 5) * 0.04;
           const h = o.face != null ? o.face : s.heading;
-          if (go && dist < L * 1.5) {
+          if (go && dist < L * 1.5 && !(air && s.squeeze > 0)) {
             // The mark is taken by another hull: stay put rather than drive into it.
             if (clash(s, gx, gz, h, 0) > 0.3) go = false;
           }
@@ -637,7 +640,7 @@
             } else s.look = 1.2;
           }
         }
-        if (hard && go && busy && !roomAt(s, gx, gz, o.face != null ? o.face : s.heading, 0) && roomAt(s, s.x, s.z, s.heading, 0)) go = false;
+        if (hard && go && busy && !roomAt(s, gx, gz, o.face != null ? o.face : s.heading, 0) && roomAt(s, s.x, s.z, s.heading, 0) && !(air && (dist > air.STAY || s.squeeze > 0))) go = false;
         if (go) {
           s.lx = gx;
           s.lz = gz;
@@ -813,7 +816,7 @@
             if (b) {
               const theirs = b.speed * (ux * b.box.c + uz * b.box.s);
               const taken = arriving && !roomAt(s, gx2, gz2, o.face != null ? o.face : s.heading, -0.2);
-              if (arriving && (taken || gap < 4) && roomAt(s, s.x, s.z, s.heading, -0.3)) done = true;
+              if (arriving && (taken || gap < 4) && roomAt(s, s.x, s.z, s.heading, -0.3) && !(air && gap > air.STAY)) done = true;
               else if (theirs > 1.5 && s.jam < 2) {
                 // Fall in behind.
               } else if (s.jam > 0.4 || b.fixed || (!b.mode && Math.abs(b.speed) < 1 && !o.loose && s.hold > 1)) {
@@ -822,7 +825,7 @@
                 s.way = wayRound(s, b, s.x + ux * far, s.z + uz * far, o);
                 if (!s.way && s.jam > 2) {
                   if (arriving || s.tries > 2) { if (arriving) done = true; else s.tries = 0; }
-                  if (!done && (s.rest || 0) <= 0 && !b.wreck) { s.tries++; s.rest = 6; s.way = { x: s.x, z: s.z, t: 0, back: 3.5, b, only: true }; }
+                  if (!done && (s.rest || 0) <= 0 && !b.wreck && !air) { s.tries++; s.rest = 6; s.way = { x: s.x, z: s.z, t: 0, back: 3.5, b, only: true }; }
                 }
               }
             }
@@ -972,7 +975,7 @@
 
     const speeding = Math.abs(throttle) > Math.abs(s.speed) && throttle * s.speed >= 0;
     const v0 = s.speed;
-    s.speed = approach(s.speed, throttle, (speeding ? accel : hard && s.giving ? brake * 2.5 : brake) * dt);
+    s.speed = approach(s.speed, throttle, (speeding ? accel : hard && s.giving ? (air ? Math.min(brake * 2.5, air.BRAKE) : brake * 2.5) : brake) * dt);
 
     // Travel only along the hull.
     const d = F.dir(s.heading);
@@ -989,7 +992,17 @@
       const own = (d.x * mx + d.z * mz) * s.speed, theirs = (met.box.c * mx + met.box.s * mz) * met.speed;
       const v = (d.x * mx + d.z * mz) * v0 - theirs;
       const g = Math.sign(s.speed), square = (d.x * mx + d.z * mz) * g;
-      if (!met.fixed && deep < 0.25 && (own <= 0.3 || (square < 0.5 && theirs > 1))) {
+      if (air) {
+        // Seen from the air a hull brakes hard along its tracks rather than stopping dead or sliding aside.
+        if (deep < 0.25 && (own <= 0.3 || (square < 0.5 && theirs > 1))) {
+          s.x = nx; s.z = nz;
+          s.speed *= 1 - Math.min(0.5, 3 * dt);
+        } else {
+          s.speed = approach(v0, 0, air.BRAKE * dt);
+          if (s.speed !== 0) { s.x += d.x * s.speed * dt; s.z += d.z * s.speed * dt; }
+          unstick(s, met, dt);
+        }
+      } else if (!met.fixed && deep < 0.25 && (own <= 0.3 || (square < 0.5 && theirs > 1))) {
         // Brushed by a hull going the same way: carry on, edging apart.
         s.x = nx - mx * Math.min(deep, 1.5 * dt); s.z = nz - mz * Math.min(deep, 1.5 * dt);
         if (own > 0.3) s.speed *= 1 - Math.min(0.5, 3 * dt);
@@ -1139,6 +1152,7 @@
         else (fit(s, H)), (s.out = s.held = 0);
         o.crowd.gather(s);
       } else if (s.near) s.near = null;
+      s.aloft = !!(o.crowd && o.crowd.air);
       const n = Math.ceil(dt / 0.05 - 1e-6);
       const x0 = s.tx;
       const z0 = s.tz;

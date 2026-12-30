@@ -1,0 +1,249 @@
+/* global Dune2 */
+/**
+ * Traffic among the vehicle hulls seen from the ornithopter.
+ * Simulated units pass freely through one another and through wrecks. Here their drawn
+ * hulls take a free lane beside their route, brake for and steer round other hulls and
+ * wrecks, and park on free ground. Nothing feeds back into the simulation, so a hull
+ * that falls too far behind its unit is let through for a moment. Positions are world meters.
+ */
+(function (global) {
+  'use strict';
+  const D = (global.Dune2 = global.Dune2 || {});
+
+  const FIT = 1.05; // flight draws hulls a tenth larger; corners may brush
+  const LEASH = 9; // meters a hull may fall behind its unit before it is let through
+  const PASS = 2; // seconds it is let through for
+  const LANE = 3.5; // widest lane offset to either side of the route
+  const LOOK = 14; // meters of lane looked over
+  const SHIFT = 2.5; // m/s at which a hull's lane moves over
+  const KEEP = 1.5; // seconds a chosen lane is kept
+  const ROLL = 1.8; // m/s at which a hull left inside another rolls clear
+  const CELL = 20;
+
+  const cells = new Map(), used = [], list = [], hulks = [];
+  let crowd = null, wrecks = new WeakMap(), owner = null;
+  const P = { c: 1, s: 0, l: 1, w: 1, r: 1 };
+  const key = (i, j) => (i + 512) * 4096 + (j + 512);
+
+  function index(b) {
+    const k = key(Math.floor(b.x / CELL), Math.floor(b.z / CELL));
+    let a = cells.get(k);
+    if (!a) cells.set(k, (a = []));
+    if (!a.length) used.push(a);
+    a.push(b);
+  }
+
+  function around(x, z, r, out, self) {
+    out.length = 0;
+    const i0 = Math.floor((x - r) / CELL), i1 = Math.floor((x + r) / CELL);
+    const j0 = Math.floor((z - r) / CELL), j1 = Math.floor((z + r) / CELL);
+    for (let i = i0; i <= i1; i++) {
+      for (let j = j0; j <= j1; j++) {
+        const a = cells.get(key(i, j));
+        if (a) for (const q of a) if (q !== self && Math.abs(q.x - x) < r && Math.abs(q.z - z) < r) out.push(q);
+      }
+    }
+    return out;
+  }
+
+  function fit(s, type) {
+    if (!s.box) s.box = D.Crash.box(type, FIT);
+    s.type = type;
+    s.hl = s.box.l;
+    s.hw = s.box.w;
+    D.Crash.face(s.box, s.heading);
+  }
+
+  function probe(s, h, pl, pw) {
+    P.c = Math.cos(h); P.s = Math.sin(h);
+    P.l = s.box.l + pl; P.w = s.box.w + pw; P.r = s.box.r + (pl + pw);
+  }
+
+  function sunk(x, z, near) {
+    let sum = 0;
+    for (const b of near) {
+      const d = D.Crash.sink(P, x, z, b.box, b.x, b.z);
+      if (d > 0) sum += d;
+    }
+    return sum;
+  }
+
+  function clear(free, ax, az, bx, bz) {
+    if (!free) return true;
+    const n = Math.ceil(Math.hypot(bx - ax, bz - az) / 3);
+    for (let i = 1; i <= n; i++) if (!free(ax + ((bx - ax) * i) / n, az + ((bz - az) * i) / n)) return false;
+    return true;
+  }
+
+  /** A hull about to be shown for the first time inside another is set down on the nearest free ground. */
+  function settleIn(s, A, tx, tz, free) {
+    around(tx, tz, 20, A.near, s);
+    probe(s, s.heading, 0, 0);
+    if (sunk(tx, tz, A.near) <= 0.3) return;
+    probe(s, s.heading, 0.2, 0.2);
+    let bx = tx, bz = tz, cost = sunk(tx, tz, A.near) * 6;
+    for (let r = 1.5; r <= 7; r += 1.5) {
+      for (let i = 0; i < 12; i++) {
+        // Straight back first, then further round.
+        const a = s.heading + Math.PI + ((i + 1) >> 1) * (i % 2 ? 1 : -1) * (Math.PI / 6);
+        const x = tx + Math.cos(a) * r, z = tz + Math.sin(a) * r;
+        const k = sunk(x, z, A.near) * 6 + r * 0.5;
+        if (k < cost && clear(free, tx, tz, x, z)) { cost = k; bx = x; bz = z; }
+      }
+    }
+    s.x = s.lx = bx;
+    s.z = s.lz = bz;
+  }
+
+  /** How much traffic stands in the lane `off` meters beside the route. */
+  function laneCost(s, near, tx, tz, dx, dz, off, v) {
+    probe(s, Math.atan2(dz, dx), 0.3, 0.4);
+    const base = Math.min(0, (s.x - tx) * dx + (s.z - tz) * dz) * 0.5;
+    let c = 0;
+    for (let f = 0; f <= LOOK; f += 3.5) {
+      const x = tx + dx * (f + base) - dz * off, z = tz + dz * (f + base) + dx * off, t = f / v;
+      for (const b of near) {
+        // Others are met where their own lane will have carried them.
+        const B = b.lane, k = B ? Math.min(1, t) : 0;
+        const d = D.Crash.sink(P, x, z, b.box, b.x + b.box.c * b.speed * t + (B ? B.px * k : 0), b.z + b.box.s * b.speed * t + (B ? B.pz * k : 0));
+        if (d > 0) c += d * (1.2 - f / (LOOK * 2));
+      }
+    }
+    return c;
+  }
+
+  function chooseLane(s, A, tx, tz, dx, dz, o) {
+    const near = around(tx + dx * 6, tz + dz * 6, 24, A.near, s);
+    if (!near.length && !A.lane) return;
+    const v = Math.max(4, Math.abs(s.speed), o.top * 0.7);
+    const cur = (s.z - tz) * dx - (s.x - tx) * dz;
+    // Keeping right on a tie lets two hulls meeting head on choose opposite sides.
+    const cost = (off) => laneCost(s, near, tx, tz, dx, dz, off, v) + Math.abs(off) * (off > 0 ? 0.22 : 0.28) + Math.abs(off - cur) * 0.3;
+    let best = A.lane, least = cost(A.lane) - 1.5;
+    if (least <= -0.5 && A.keep > 0) return;
+    for (let i = -3; i <= 3; i++) {
+      const off = (i * LANE) / 3;
+      if (Math.abs(off - A.lane) < 0.1 || (off * A.lane < 0 && A.keep > 0)) continue;
+      const c = cost(off);
+      if (c < least && clear(o.free, tx, tz, tx - dz * off + dx * 6, tz + dx * off + dz * 6)) { least = c; best = off; }
+    }
+    if (best !== A.lane) { A.lane = best; A.keep = KEEP; }
+  }
+
+  const rules = {
+    STAY: 7, // furthest a hull waits short of a taken spot
+    BRAKE: 80, // m/s², the hardest a hull pulls up
+    /** A hull left standing inside another rolls clear along its own tracks. */
+    ease(s, o, dt) {
+      const c = s.box.c, n = s.box.s;
+      for (const b of s.near) {
+        if (b.wreck) continue;
+        const deep = D.Crash.sink(s.box, s.x, s.z, b.box, b.x, b.z);
+        if (deep <= 0.2) continue;
+        const along = c * D.Crash.hit.nx + n * D.Crash.hit.ny;
+        if (Math.abs(along) < 0.2) continue;
+        const k = -Math.sign(along) * Math.min(deep, ROLL * dt);
+        const x = s.x + c * k, z = s.z + n * k;
+        if (!o.free || o.free(x, z)) { s.x = x; s.z = z; }
+        return;
+      }
+    },
+  };
+
+  const api = {
+    off: false,
+    LEASH,
+
+    /** Gather this frame's hulls and wrecks before any of them moves. */
+    frame(game, units, remains) {
+      if (!D.Crash) return;
+      if (!crowd || owner !== game) {
+        owner = game;
+        crowd = D.FPDrive.crowd({ hit: () => 0, air: rules });
+        wrecks = new WeakMap();
+        cells.clear();
+        used.length = 0;
+      }
+      for (const a of used) a.length = 0;
+      used.length = list.length = hulks.length = 0;
+      for (const v of units.values()) {
+        if (!v.drive || !v.u) continue;
+        fit(v.drive, v.u.type);
+        list.push(v.drive);
+        index(v.drive);
+      }
+      for (const r of remains || []) {
+        const v = r.v;
+        if (r.man || r.sink > 0.35 || !v || !v.u) continue;
+        let h = wrecks.get(r);
+        if (!h) {
+          const p = v.obj.position;
+          h = { x: p.x, z: p.z, lx: p.x, lz: p.z, heading: v.hull || 0, speed: 0, mode: 0, fixed: false, wreck: r };
+          fit(h, v.u.type);
+          h.c = h.box.c; h.n = h.box.s;
+          wrecks.set(r, h);
+        }
+        hulks.push(h);
+        index(h);
+      }
+      crowd.hulks = hulks;
+      crowd.update(list);
+    },
+
+    /** Advance hull s after its simulated unit at (tx, tz), in place of D.FPDrive.step. */
+    step(u, s, tx, tz, dt, o) {
+      if (!crowd || api.off || !(dt > 0)) return D.FPDrive.step(s, tx, tz, dt, o);
+      let A = s.lane;
+      if (!A) {
+        fit(s, o.type);
+        A = s.lane = { ox: 0, oz: 0, lane: 0, keep: 0, scan: 0, px: 0, pz: 0, near: [], ahead: { x: 0, z: 0 } };
+        settleIn(s, A, tx, tz, o.free);
+        index(s);
+      }
+      const lag = Math.hypot(tx - s.x, tz - s.z);
+      A.scan -= dt;
+      A.keep -= dt;
+
+      let wx = 0, wz = 0;
+      const ahead = o.ahead;
+      if (o.travel && ahead) {
+        let dx = ahead.x - tx, dz = ahead.z - tz;
+        const l = Math.hypot(dx, dz) || 1;
+        dx /= l; dz /= l;
+        if (o.left > 6) {
+          if (A.scan <= 0) {
+            A.scan = 0.25 + ((u.id || 0) % 4) * 0.03;
+            chooseLane(s, A, tx, tz, dx, dz, o);
+          }
+          // Close back onto the route over the last stretch, so the hull arrives on its spot.
+          const off = A.lane * Math.min(1, (o.left - 6) / 25);
+          wx = -dz * off; wz = dx * off;
+        } else A.lane = 0;
+      } else if (o.travel) { wx = A.ox; wz = A.oz; }
+      else A.lane = 0;
+      const ex = wx - A.ox, ez = wz - A.oz, e = Math.hypot(ex, ez), m = SHIFT * dt;
+      if (e <= m) { A.ox = wx; A.oz = wz; }
+      else { A.ox += (ex / e) * m; A.oz += (ez / e) * m; }
+      A.px = wx - A.ox; A.pz = wz - A.oz;
+      if (ahead && (A.ox || A.oz)) {
+        A.ahead.x = ahead.x + A.ox; A.ahead.z = ahead.z + A.oz;
+        o.ahead = A.ahead;
+      }
+
+      // Left too far behind: go on through for a moment rather than lose the unit.
+      if (s.squeeze > 0) {
+        if (s.squeeze < 0.2 && lag > LEASH * 0.6) s.squeeze = 0.3;
+      } else if (lag > LEASH && (o.travel || s.jam > 0.5 || lag > LEASH + 1)) {
+        s.squeeze = PASS;
+        s.way = s.by = null;
+        s.jam = s.held = 0;
+      }
+      o.crowd = crowd;
+      D.FPDrive.step(s, tx + A.ox, tz + A.oz, dt, o);
+      o.ahead = ahead;
+      o.crowd = null;
+      return s;
+    },
+  };
+  D.AirTraffic = api;
+})(typeof window !== 'undefined' ? window : globalThis);
