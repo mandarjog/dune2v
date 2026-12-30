@@ -313,6 +313,7 @@
     const ground = make('fly-ground', LIFT_V, '', HEAD + OUTER + gh + 'uniform sampler2D tRel0; varying float vWay;' + (D.AirLand ? D.AirLand.RIM_GLSL : ''), gb, S.groundLift + GROUND_V);
     if (D.AirSpice) D.AirSpice.dress(ground);
     if (D.AirRuts) D.AirRuts.dress(ground);
+    if (D.AirSink) D.AirSink.dress(ground);
 
     // ---- broken stone ----
     const sb = sub(S.stoneBody, [
@@ -778,7 +779,7 @@
       const c = S.camera.position;
       return Math.hypot(x - c.x, z - c.z) < 560;
     },
-    gone(v) { D.CmdWorms.swallow(game, v); },
+    gone(v) { if (!(D.AirSink && D.AirSink.swallow(game, v))) D.CmdWorms.swallow(game, v); },
     fall: (v) => (D.AirSite && v.airSite !== undefined ? D.AirSite.fall(v, (w) => !!D.AirWreck && D.AirWreck.fall(w)) : !!D.AirWreck && D.AirWreck.fall(v)),
     blast: (e) => !!D.AirWreck && D.AirWreck.blast(e),
     pace: () => 1,
@@ -1018,6 +1019,7 @@
       if (D.AirHurt) D.AirHurt.enter(THREE, { game, scene: S.scene, camera: S.camera, fx: S.fx, sun: S.sun, dir, units: S.units });
       if (D.AirDust) D.AirDust.enter(THREE, { game, camera: S.camera, terrain: W.ground, fx: S.fx, dir });
       if (D.AirRuts) D.AirRuts.enter(THREE, { game, scene: S.scene, camera: S.camera, renderer: S.renderer, terrain: W.ground, fx: S.fx, sun: S.sun, units: S.units, breeze: S.breeze });
+      if (D.AirSink) D.AirSink.enter(THREE, { scene: S.scene, camera: S.camera, ground: W.ground, U: W.U, sun: S.sun, hemi: S.hemi, dir, units: S.units, breeze: S.breeze });
       if (D.AirYard) D.AirYard.enter(THREE, { game, views: S.buildings, world: W, renderer: S.renderer, camera: S.camera, scene: S.scene, composer: S.composer });
       return owner;
     },
@@ -1035,6 +1037,7 @@
     worms(dt) {
       const c = S.camera.position;
       D.CmdWorms.sync({ game, ground: world.ground, fx: S.fx, inView: (x, z, m) => Math.hypot(x - c.x, z - c.z) < 650 + m, seen: () => true }, dt);
+      if (D.AirSink) D.AirSink.update(dt);
     },
     end(dt) {
       D.CmdUnits.end(dt);
@@ -1083,6 +1086,7 @@
       W.ground.kit.far.visible = true;
       W.ground.U.uFogOn.value = saved.fog;
       D.CmdUnits.end(0);
+      if (D.AirSink) D.AirSink.leave();
       if (D.AirMen) D.AirMen.leave();
       if (D.AirWreck) D.AirWreck.leave();
       if (D.AirHurt) D.AirHurt.leave();

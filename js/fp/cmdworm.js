@@ -275,6 +275,7 @@
           if (sl.g > 0.01) v.tip = tipTo(v.lie || (v.lie = new THREE.Quaternion()), o.quaternion, sl.x, sl.z, Math.min(0.5, Math.atan(sl.g)) * S.sstep(0.05, 0.5, Math.abs(h)), 0, 0);
         }
       } else v.shift = null;
+      if (D.CmdWorms.air) D.CmdWorms.air.carry(v, dt);
     },
 
     /** Take over a unit the worm has swallowed. */
