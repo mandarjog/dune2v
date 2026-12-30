@@ -110,13 +110,99 @@
     return dataTex(THREE, data, W, W);
   }
 
+  // Thrown earth seen from the tank: dense billows from the simulated explosion
+  // (D.FPBlastFire's atlas, shading and coverage only) that fray into wisps.
+  // iB: ground, firelight, -1 (marker), height. iE: frame, tilt, mirror, 0.
+  const EARTH_VERT = `
+      if (iB.z < 0.0) {
+        vCol = iCol;
+        float size = iA.x, c = cos(iA.y), s = sin(iA.y);
+        vec4 mv = viewMatrix * vec4(iPos, 1.0);
+        float d = max(0.1, -mv.z);
+        vec2 ext = vec2(1.25 * iD.z, 1.25 * iB.w);
+        vec2 off = position.xy * size * ext;
+        mv.xy += off;
+        vR = vec2(c * position.x + s * position.y, -s * position.x + c * position.y);
+        vD = iD; vUv = vec2(0.0); vT = vec4(0.0);
+        vec3 sv = mat3(viewMatrix) * sunDir;
+        vSun = vec3(c * sv.x + s * sv.y, -s * sv.x + c * sv.y, sv.z);
+        vQ = position.xy * 2.0;
+        float tc = cos(iE.y), ts = sin(iE.y);
+        vec2 q = vQ * 0.36;
+        vS = vec2(tc * q.x + ts * q.y, -ts * q.x + tc * q.y) * vec2(iE.z, 1.0);
+        vec3 ov = mat3(viewMatrix) * iC.xyz;
+        float expo = clamp(0.5 + dot(iC.xyz, sunDir) * 0.6 + iC.y * 0.35, 0.0, 1.0);
+        vC = vec4(ov.xy, expo, 1.0);
+        vE = vec4(iE.x, iB.y, 0.0, 2.0);
+        vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+        float up = dot(off, camUp.xy);
+        vUp = up / max(size, 0.01);
+        vH = (iPos.y + up - iB.x) / max(0.4, size * 0.3);
+        vAhead = pow(max(dot(normalize(iPos - cameraPosition), sunDir), 0.0), 6.0);
+        vK = vec4(iA.w, 0.0, 0.5, 1.0 - exp(-fogDen * fogDen * d * d));
+        vCol.a *= smoothstep(0.4 + size * 0.15, 2.0 + size * 0.6, d);
+        gl_Position = projectionMatrix * mv;
+        return;
+      }`;
+  const EARTH_FRAG = `
+      if (vE.w > 1.5) {
+        vec2 q = vR * 0.92;
+        vec2 dx = dFdx(q) / 8.0, dy = dFdy(q) / 8.0;
+        float f = vD.y, fr = fract(f);
+        vec3 w = mix(wispAt(q, f, dx, dy), wispAt(q, f + 1.0, dx, dy), fr);
+        float age = vK.x / 0.6;
+        float cut = 0.06 + age * 0.38 + (0.3 - w.b) * (0.15 + age * 0.6);
+        float den = clamp((w.r - cut) / (0.85 - cut * 0.5), 0.0, 1.0);
+        den = max(den, w.b * (0.2 + age * 0.55) * (1.0 - age * 0.5));
+        float ground = smoothstep(0.0, 1.0, vH);
+        float expo = vC.z;
+        vec3 sky = ambCol * (0.7 + vUp * 0.4) * (0.7 + expo * 0.55);
+        vec3 sunL = sunCol * (0.25 + expo * expo * 1.9);
+        vec2 inward = -vC.xy / max(length(vC.xy), 0.3);
+        float face = clamp(0.6 + dot(vQ, inward) * 0.6, 0.0, 1.3);
+        vec3 warm = vec3(1.0, 0.42, 0.08) * vE.y * face * (vCol.rgb * 1.5 + 0.04);
+        float a0 = 0.0; vec3 c0 = vec3(0.0);
+        vec2 bx = dFdx(vS) / 8.0, by = dFdy(vS) / 8.0;
+        if (vD.x < 0.99) {
+          float f0 = floor(vE.x), last = vE.x < 32.0 ? 31.0 : 63.0;
+          vec2 bs = vS + (w.rb - vec2(0.35, 0.3)) * 0.05;
+          vec3 b = mix(blastAt(bs, f0, bx, by), blastAt(bs, min(f0 + 1.0, last), bx, by), fract(vE.x));
+          float soft = blastAt(bs, f0, bx * 6.0 + vec2(0.004, 0.0), by * 6.0 + vec2(0.0, 0.004)).b;
+          float rel = b.g - 0.5;
+          // The rim is torn by the wisps and eaten away as the billow thins.
+          float body = soft * 0.75 + b.b * 0.35 + (w.r - 0.3) * 1.0 + rel * 0.5 - vD.x * 0.55 - age * 0.25;
+          float e = smoothstep(0.32, 1.05, body);
+          e *= 1.0 - smoothstep(0.75, 1.0, length(vQ));
+          a0 = e * min(1.0, vCol.a) * ground * (1.0 - vD.x * vD.x);
+          float lit = clamp(0.5 + rel * 1.7 + vQ.y * 0.15 + (w.g - 0.5) * 0.3, 0.0, 1.0);
+          vec3 light = sky * (1.0 + rel * 1.6) + sunL * lit * 1.1 + sunCol * vAhead * (1.0 - e * 0.7) * 0.4;
+          c0 = vCol.rgb * light * (0.9 + w.g * 0.2) + warm * clamp(0.7 + rel * 2.0, 0.2, 1.4);
+        }
+        float a1 = 0.0; vec3 c1 = vec3(0.0);
+        if (vD.x > 0.0) {
+          a1 = min(1.0, (1.0 - exp(-den * 3.0)) * vCol.a * 1.1 * ground) * vD.x;
+          float occ = wispAt(q + vSun.xy * 0.12, f, dx * 2.5, dy * 2.5).r;
+          float lit = clamp(0.5 + (w.r - occ) * 1.2 + vSun.z * 0.25 + (w.g - 0.5) * 0.45, 0.0, 1.0);
+          vec3 light = sky * (0.82 + w.g * 0.36) + sunL * lit + sunCol * vAhead * (1.2 - den * 0.8) * 0.4;
+          c1 = vCol.rgb * light * (0.88 + w.g * 0.24) + warm * (0.5 + den);
+        }
+        a1 *= 1.0 - a0;
+        float a = a0 + a1;
+        if (a < 0.004) discard;
+        gl_FragColor = vec4(mix((c0 * a0 + c1 * a1) / a, fogCol, vK.w), a);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        gl_FragColor.rgb *= gl_FragColor.a;
+        return;
+      }`;
+
   const CLOUD_VERT = `
     attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iA; attribute vec4 iB; attribute vec4 iC; attribute vec4 iD;
     uniform vec3 sunDir; uniform float fogDen; uniform float pull; uniform float lift;
     varying vec4 vCol; varying vec2 vUv; varying vec3 vSun; varying float vUp; varying float vH;
     varying vec4 vK; varying float vAhead; varying vec2 vQ; varying vec4 vC; varying vec4 vT;
     varying vec4 vD; varying vec2 vR;${D.FPBlastFire ? D.FPBlastFire.DECL_V : ''}
-    void main() {${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT : ''}
+    void main() {${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
       vCol = iCol;
       float size = iA.x, c = cos(iA.y), s = sin(iA.y);
       vec4 mv = viewMatrix * vec4(iPos.x, iPos.y + lift, iPos.z, 1.0);
@@ -214,7 +300,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       if (vK.y > 0.0) col += vec3(0.9, 0.16, 0.02) * smoothstep(0.15, 0.6, vK.y * (0.4 + den)) * 0.7;
       return vec4(col, min(a, 1.0));
     }
-    void main() {${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? D.FPBlastFire.FRAG : ''}
+    void main() {${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
       if (vC.w < 0.0) {
         float r2 = dot(vQ, vQ);
         if (r2 >= 1.0) discard;
@@ -415,6 +501,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       this.back = p.solid ? 0.3 : 1;
       this.tall = p.tall || 1;
       this.lobe = 0; this.glow = 0; this.hub = null; this.side = 0; // see D.FPBlastFire
+      this.earth = p.earth || null; // [seconds held dense, seconds to fray, firelight]
     }
   }
 
@@ -602,7 +689,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
             const k = p.heat ? clamp01((0.62 - hot) / 0.45) : 1;
             iD[m * 4] = k * k * (3 - 2 * k);
             iD[m * 4 + 1] = (p.seed * 640 + p.age * 7) % 64;
-            iD[m * 4 + 2] = p.wide;
+            iD[m * 4 + 2] = p.earth && !lobes ? Math.min(1.6, 1 + (p.wide - p.tall) * 0.6) : p.wide;
             iD[m * 4 + 3] = p.seed;
             iCol[m * 4 + 3] *= 1 + p.gain * iD[m * 4];
           } else iD[m * 4] = 0;
@@ -633,12 +720,30 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
               iE[m * 4 + 3] = p.side * p.lobe * bulge * (0.74 + 0.26 * Math.min(1, play * 4));
             }
           }
+          if (p.earth && lobes && p.wispy) {
+            const E = p.earth, k = clamp01((p.age - E[0]) / E[1]);
+            iD[m * 4] = k * k * (3 - 2 * k);
+            iCol[m * 4 + 3] /= 1 + p.gain;
+            iB[m * 4 + 1] = E[2] ? E[2] * Math.max(0, 1 - (p.age + E[3]) / 0.55) ** 1.5 : 0;
+            if (!p.side) {
+              const sd = U.sunDir.value;
+              p.side = (p.x - cam.x) * sd.z - (p.z - cam.z) * sd.x > 0 ? -1 : 1;
+            }
+            const skip = 10 + ((p.seed * 3.77) % 1) * 8;
+            iE[m * 4] = ((p.seed * 7.31) % 1 < 0.5 ? 0 : 32) + skip + (31 - skip) * Math.min(1, p.age / (E[0] + E[1]));
+            iE[m * 4 + 1] = (((p.seed * 17.9) % 1) - 0.5) * 2.4 + p.spin * p.age * 0.4;
+            iE[m * 4 + 2] = p.side;
+            iB[m * 4 + 2] = -1;
+            iB[m * 4 + 3] = p.tall;
+            m++;
+            continue;
+          }
           if (p.spray) {
             iA[m * 4 + 1] = p.spray;
             iC[m * 4] = p.vx; iC[m * 4 + 1] = p.vy; iC[m * 4 + 2] = p.vz; iC[m * 4 + 3] = -1 - p.rot / TAU;
           }
           iB[m * 4 + 2] = p.back;
-          iB[m * 4 + 3] = p.tall;
+          iB[m * 4 + 3] = p.earth ? 1 : p.tall;
           m++;
         }
         send(m);
@@ -1597,16 +1702,59 @@ const DUST = [0.75, 0.52, 0.32];
       for (let i = 0; i < 4; i++) {
         const l = new THREE.PointLight(0xffa050, 0, 45, 2);
         scene.add(l);
-        lights.push({ l, life: 0, max: 1, peak: 0 });
+        lights.push({ l, life: 0, max: 1, peak: 0, glow: 0, span: 1, power: 0, y: 0, up: 0, now: 0 });
       }
       function flash(x, y, z, peak, life) {
         if (distTo(x, z) > 120) return;
         let s = lights[0];
         for (const o of lights) if (o.peak * (o.life / o.max) < s.peak * (s.life / s.max)) s = o;
+        // A muzzle flash leaves a burning blast its lamp while another is free.
+        if (s.glow > 0) for (const o of lights) if (!o.glow && !o.life && !o.hold) { s = o; break; }
+        if (s.glow > 0) unlit(s);
         s.l.position.set(x, Math.max(y, groundAt(x, z, y) + 3), z);
         s.life = s.max = life;
         s.peak = peak * K.light;
         s.hold = false;
+        return s;
+      }
+
+      /**
+       * In the ground view the same lamp burns on with the fire of a blast: brightest
+       * at the flash, reddening and dying as the smoke cools. life, max and peak keep
+       * the plain flash, which is what the tactical inset is shown.
+       */
+      const HOT = new THREE.Color(1.0, 0.34, 0.08), COOL = new THREE.Color(1.0, 0.2, 0.04);
+      function unlit(s) {
+        s.glow = s.now = 0;
+        s.l.position.y = s.y;
+        s.l.color.setHex(0xffa050);
+        s.l.decay = 2;
+        s.l.distance = K.on ? 80 : K.air ? 60 : 45;
+      }
+      function blaze(x, y, z, peak, life, power, span, up, reach) {
+        if (!under || K.on || K.air) return flash(x, y, z, peak, life);
+        if (distTo(x, z) > 120) return;
+        // The last lamp belongs to wreck fires.
+        let s = lights[0], crowd = 0;
+        for (let i = 0; i < 3; i++) {
+          const o = lights[i];
+          if (o.glow > 0) crowd += o.glow / o.span;
+          if ((o.glow ? o.now : o.peak * (o.life / o.max)) < (s.glow ? s.now : s.peak * (s.life / s.max))) s = o;
+        }
+        if (s.glow > 0 && s.now > power) return;
+        s.y = Math.max(y, groundAt(x, z, y) + 3);
+        s.up = groundAt(x, z, y) + up;
+        s.l.position.set(x, s.up, z);
+        s.life = s.max = life;
+        s.peak = peak * K.light;
+        s.hold = false;
+        s.glow = s.span = span;
+        // Blasts on top of one another share the light instead of washing out.
+        s.power = (power * (0.8 + 0.3 * marks.U.sunK.value)) / (1 + 0.45 * crowd);
+        s.now = s.power;
+        s.l.decay = 1.3;
+        s.l.distance = reach;
+        s.l.color.copy(HOT);
       }
 
       // ---------- scorch marks draped over the ground ----------
@@ -1719,6 +1867,91 @@ const DUST = [0.75, 0.52, 0.32];
         // The simulated lobes carry the fire. A full-size flash on top of them reads as a white disc.
         const live = !!(D.FPBlastFire && D.FPBlastFire.tex);
         spark(x, y + 1.2, z, { life: (B.hard ? 0.12 : 0.09) * (live ? 0.65 : 1), s0: (B.hard ? 3.2 : 2.2) * s * (live ? 0.42 : 1), s1: (B.hard ? 4.2 : 3) * s * (live ? 0.42 : 1), a: (B.hard ? 0.4 : 0.3) * (live ? 0.5 : 1), st: 0 });
+        if (live && smoke.U.wisps.value) {
+          // Earth thrown up in an uneven fan. Each throw is a few billows that part
+          // from one another, and the heaviest of it falls back.
+          const col0 = B.hard ? FUME : mixc(soil, G.dust, 0.08), col1 = B.hard ? mixc(GREY, G.dust, 0.5) : mixc(soil2, G.grain, 0.35);
+          const lean = Math.random() * TAU, lx = Math.cos(lean), lz = Math.sin(lean);
+          const jets = count(B.jets * 0.6 * s + 1), a0 = Math.random() * TAU;
+          for (let i = 0; i < jets; i++) {
+            const a = a0 + ((i + rnd(0.3)) / jets) * TAU, ox = Math.cos(a), oz = Math.sin(a);
+            const tilt = i === 0 ? 0.1 : i === 1 ? 0.4 : rr(0.6, 1), out = (3 + tilt * 9) * lift * B.out, up = (22 - tilt * 12) * rr(0.8, 1.15) * lift * B.up;
+            const shade = rr(0.9, 1.4), c0 = soil.map((v) => v * shade);
+            for (let j = 0, m = budget() > 0.5 && !B.hard ? 2 : 1; j < m; j++) {
+              const f = j ? rr(0.5, 0.65) : 1, wait = 0.03 + Math.random() * 0.07;
+              cloud(x + ox * 0.6 * s, y + 0.6 * s, z + oz * 0.6 * s, {
+                vx: ox * out * f + lx * 1.5, vy: up * f, vz: oz * out * f + lz * 1.5, drag: 3, rise: rr(0.2, 1.2), life: rr(2.4, 3.6), s0: 0.9 * s, s1: rr(2.7, 3.8) * s * (j ? 0.85 : 1), grow: 4, a: 0.68,
+                c0, c1: col1, o: [ox, j ? -0.2 : rr(0.2, 0.7), oz], solid: true, fin: 0.08, wait, spin: 0.9, drift: 1.6, lean: [ox * 1.2 + lx * 0.8, rnd(0.6), oz * 1.2 + lz * 0.8],
+                wide: rr(0.8, 1.05), tall: rr(1.05, 1.35), g, earth: [rr(0.3, 0.5), rr(0.6, 1.0), j ? 1.2 : 0.7, wait],
+              });
+            }
+            // The heavy core of the throw arcs over and rains back down.
+            if (B.fall && far < 70 && budget() > 0.6) {
+              const grain = G.grain.map((v) => v * 0.4), grain2 = G.grain.map((v) => v * 0.75);
+              for (let j = 0; j < 2; j++) {
+                const o2 = (2.5 + tilt * 6 + j * 2) * lift * B.out, u2 = rr(9, 14) * (1.1 - tilt * 0.3) * lift * B.up, life = (u2 / 12) * 1.8;
+                const vx = ox * o2 + rnd(1.2), vz = oz * o2 + rnd(1.2);
+                cloud(x, y + 0.5, z, { vx: vx * 1.15, vy: u2 * 1.05, vz: vz * 1.15, drag: 0.15, grav: 12, life, s0: 0.8 * s, s1: rr(2.2, 3.2) * s, a: 1, c0: grain, c1: grain2, spray: 0.14, fin: 0.05, g });
+              }
+            }
+          }
+        // A scatter of dark grit that still reads from farther off.
+        if (B.bits && !B.soft) for (let i = 0, n = count(14 * s); i < n; i++) {
+          const a = Math.random() * TAU, sp = rr(4, 12) * lift, up = rr(7, 15) * lift;
+          cloud(x, y + 0.4, z, { vx: Math.cos(a) * sp, vy: up, vz: Math.sin(a) * sp, grav: 13, drag: 0.2, life: (up / 13) * 1.8, s0: rr(0.16, 0.3) * s, s1: rr(0.2, 0.32) * s, a: 1, c0: C.earth, c1: C.earth, solid: true, fin: 0.02, g });
+        }
+          // What is left of the column: loose clumps at different heights that drift apart.
+          for (let i = 0, n = count(3 * s * B.col); i < n; i++) {
+            const a = a0 + i * 2.4 + rnd(0.5), h = (i + Math.random()) / n, r = rr(0.6, 1), ox = Math.cos(a) * r, oz = Math.sin(a) * r, sp = (B.hard ? 6 : 4.5) * s * (0.4 + h);
+            const wait = 0.14 + i * 0.05;
+            cloud(x + ox, y + 0.5 + h * 2.0 * s * B.up, z + oz, {
+              vx: ox * sp + lx * 1.2, vy: (0.8 + h * 10 * Math.max(0.8, B.up)) * lift * rr(0.8, 1.2), vz: oz * sp + lz * 1.2, drag: 2, rise: rr(0.4, 1.4), life: rr(3.2, 5.2), s0: 1.2 * s, s1: rr(3.2, 4.8) * s, grow: 3, a: 0.52,
+              c0: col0.map((v) => v * rr(0.85, 1.3)), c1: col1, o: [ox, h * 1.4 - 0.6, oz], wait, fin: 0.25, spin: 0.6, drift: 1.8, lean: [ox * 1.3 + lx * 0.8, h - 0.4, oz * 1.3 + lz * 0.8],
+              wide: rr(0.9, 1.25), tall: rr(0.85, 1.1), g: g - 0.6, earth: [rr(0.2, 0.45), rr(0.7, 1.1), 0.5, wait],
+            });
+          }
+          strands(x, y + 0.5, z, g - 0.8, 2.5 * s, lift, s * 0.75, B.hard ? SOOT2 : mixc(soil, G.dust, 0.3), col1, 0.25);
+          // A surge of dust racing out along the ground, rolling over as it slows.
+          // Its front is ragged: some sectors run farther and carry more.
+          const ph = Math.random() * TAU, ph2 = Math.random() * TAU, n = count(11 * s);
+          const sandy = B.hard ? G.dust : G.dust.map((v, k) => v * [1.05, 0.95, 0.8][k]);
+          const ring0 = mixc(sandy, soil, B.hard ? 0.2 : 0.4), ring1 = sandy;
+          for (let i = 0; i < n; i++) {
+            const a = ((i + rnd(0.4)) / n) * TAU, ox = Math.cos(a), oz = Math.sin(a);
+            const w = 1 + 0.25 * Math.sin(a * 2 + ph) + 0.2 * Math.sin(a * 3 + ph2) + rnd(0.15);
+            const sp = 16 * w * (0.5 + 0.5 * s) * (B.hard ? 1.2 : 1), wait = 0.02 + Math.random() * 0.06;
+            const p = cloud(x + ox * 1.2 * s, g + 0.4 * s, z + oz * 1.2 * s, {
+              vx: ox * sp, vy: rr(0.3, 1.4) * w, vz: oz * sp, drag: 3.2, rise: rr(0.1, 0.6), life: rr(2.2, 3.6), s0: 1.1 * s, s1: rr(2.8, 3.8) * s * (0.65 + 0.35 * w), grow: 3.4, a: 0.5 * Math.min(1.1, B.dust) * Math.min(1.2, 0.6 + 0.4 * w),
+              c0: ring0.map((v) => v * rr(0.85, 1.15)), c1: ring1, o: [ox * 0.9, rr(-0.1, 0.4), oz * 0.9], fin: 0.1, wait, spin: 1.2, drift: 1.0, blow: 0.35,
+              wide: rr(1.25, 1.55), tall: rr(0.7, 0.9), g: g - 0.4, earth: [rr(0.35, 0.6), rr(0.8, 1.2), 1.0, wait],
+            });
+            p.spin = (i % 2 ? 1 : -1) * rr(0.6, 1.2);
+          }
+          // Dust left hanging over the crater behind the surge.
+          for (let i = 0, m = count(3 * s); i < m; i++) {
+            const a = ((i + Math.random()) / m) * TAU, ox = Math.cos(a), oz = Math.sin(a), sp = rr(4, 8) * (0.5 + 0.5 * s);
+            cloud(x + ox, g + 0.6 * s, z + oz, {
+              vx: ox * sp, vy: rr(0.5, 1.5), vz: oz * sp, drag: 2.6, rise: 0.4, life: rr(2.4, 3.6), s0: 1.2 * s, s1: rr(3, 4) * s, grow: 3, a: 0.45,
+              c0: mixc(ring0, soil, 0.3), c1: ring1, o: [ox * 0.6, 0, oz * 0.6], fin: 0.15, wait: 0.12, drift: 0.8, wide: 1.4, tall: 0.85, g: g - 0.5, earth: [0.3, 0.9, 0.8, 0.12],
+            });
+          }
+          // A lower, faster skirt ahead of it.
+          for (let i = 0, m = count(5 * s); i < m; i++) {
+            const a = ((i + Math.random()) / m) * TAU, ox = Math.cos(a), oz = Math.sin(a), sp = rr(20, 28) * (0.5 + 0.5 * s);
+            cloud(x + ox, g + 0.4, z + oz, {
+              vx: ox * sp, vy: rr(0.2, 0.8), vz: oz * sp, drag: 3.4, life: rr(1.6, 2.6), s0: 1.2 * s, s1: rr(3, 4.2) * s, grow: 3.5, a: 0.28 * B.dust,
+              c0: mixc(sandy, soil, 0.2), c1: sandy, fin: 0.12, wait: 0.08, g: g - 0.6, wisp: true, wide: 1.8, drift: 0.8,
+            });
+          }
+          // Grit skimming out with the surge.
+          if (B.fall && far < 60 && budget() > 0.6) {
+            const grain = G.grain.map((v) => v * 0.45);
+            for (let i = 0, m = count(6 * s); i < m; i++) {
+              const a = ((i + Math.random()) / m) * TAU, sp = rr(10, 17) * lift, up = rr(2.5, 5) * lift;
+              cloud(x, y + 0.3, z, { vx: Math.cos(a) * sp, vy: up, vz: Math.sin(a) * sp, drag: 0.8, grav: 11, life: (up / 11) * 1.8 + 0.1, s0: 0.7 * s, s1: rr(1.8, 2.6) * s, a: 0.9, c0: grain, c1: G.grain, spray: 0.1, fin: 0.04, g });
+            }
+          }
+        } else {
         const jets = count(B.jets * s);
         for (let i = 0; i < jets; i++) {
           const a = (i / jets) * TAU + rnd(0.7);
@@ -1770,6 +2003,7 @@ const DUST = [0.75, 0.52, 0.32];
             c0: G.dust2, c1: G.dust, fin: 0.06, g: g - 0.6, wisp: true, wide: 1.5,
           });
         }
+        }
         if (B.sparks) api.sparks(x, y + 0.4, z, Math.round(B.sparks * s * budget()), 13);
         if (B.bits && far < 140) {
           const n = B.bits * s * Math.max(0.35, budget()) * (far > 70 ? 0.5 : 1);
@@ -1779,7 +2013,7 @@ const DUST = [0.75, 0.52, 0.32];
               B.stone[0] * k, B.stone[1] * k, B.stone[2] * k);
           }
         }
-        flash(x, y + 2, z, (B.hard ? 150 : 110) * s, 0.25);
+        blaze(x, y + 2, z, (B.hard ? 150 : 110) * s, 0.25, (B.hard ? 165 : 160) * (0.4 + 0.6 * s), 0.75 * B.burn, 3.0 + 1.0 * s, 24 + 8 * s);
         if (ground) craters.add(x, z, B.size * s, B.cell === 0 ? (Math.random() < 0.5 ? 0 : 1) : B.cell, ground);
         smog = Math.min(1, smog + 0.015 * s);
       }
@@ -1858,7 +2092,7 @@ const DUST = [0.75, 0.52, 0.32];
             bit({ x, y: y + 0.4, z, vx: Math.cos(a) * sp, vy: rr(7, 18), vz: Math.sin(a) * sp, s: rr(0.04, 0.09) * s, life: 2.8, ground: g }, 0.16 * k, 0.11 * k, 0.07 * k);
           }
         }
-        flash(x, y + 2, z, 110 * s, 0.25);
+        blaze(x, y + 2, z, 110 * s, 0.25, 120 * (0.4 + 0.6 * s), 0.9, 4.2, 30 + 8 * s);
         if (!onHull) scorch(x, z, 3.6 * s);
         smog = Math.min(1, smog + 0.015 * s);
       }
@@ -1941,7 +2175,7 @@ const DUST = [0.75, 0.52, 0.32];
           p.drift *= rr(0.6, 1.4);
         }
         strands(x, y + 1.5 * s, z, g - 0.8, 7 * s, 1.3 * sp, s, CHAR, FRAY, 0.5);
-        flash(x, y + 2.5, z, 220 * s, 0.7);
+        blaze(x, y + 2.5, z, 220 * s, 0.7, 190 * (0.5 + 0.6 * Math.min(s, 2)), 1.8, 4 + 1.5 * s, 40 + 12 * Math.min(s, 2));
         scorch(x, z, 5 * s, 60);
         smog = Math.min(1, smog + 0.12 * s);
       }
@@ -2113,6 +2347,7 @@ const DUST = [0.75, 0.52, 0.32];
           K.light = on ? 3 : 1;
           marks.U.overhead.value = on ? 1 : 0;
           smoke.U.pull.value = on ? 0.5 : 0;
+          for (const o of lights) if (o.glow > 0) (unlit(o), (o.l.intensity = o.peak * (o.life / o.max)));
           for (const o of lights) o.l.distance = on ? 80 : 45;
         },
 
@@ -2126,6 +2361,12 @@ const DUST = [0.75, 0.52, 0.32];
           const was = { K: Object.assign({}, K), over: marks.U.overhead.value, sunK: marks.U.sunK.value, pull: U.pull.value, fog: U.fogDen.value, scale: glow.U.scale.value, dir: U.sunDir.value.clone(), sun: U.sunCol.value.clone(), amb: U.ambCol.value.clone() };
           const flat = [];
           if (!decals) for (const o of group.children) if (o.visible && o.material.polygonOffset) (o.visible = false), flat.push(o);
+          // The inset sees the plain flash.
+          const lit = [];
+          for (const o of lights) if (o.glow > 0) {
+            lit.push([o, o.l.color.clone()]);
+            o.l.position.y = o.y; o.l.intensity = o.peak * (o.life / o.max); o.l.color.setHex(0xffa050);
+          }
           K.on = true; K.air = null; K.smoke = 1.45;
           marks.U.overhead.value = 1;
           U.pull.value = 0.5;
@@ -2141,6 +2382,7 @@ const DUST = [0.75, 0.52, 0.32];
             ready() { smoke.update(0, eye.position); },
             done() {
               Object.assign(K, was.K);
+              for (const [o, col] of lit) { o.l.position.y = o.up; o.l.intensity = o.now; o.l.color.copy(col); }
               if (rounds) { glow.trim(lent); rounds.mesh.visible = true; }
               glow.scale(1 / spark[0], 1 / spark[1]);
               glow.U.scale.value = was.scale;
@@ -2163,6 +2405,7 @@ const DUST = [0.75, 0.52, 0.32];
           K.light = on ? 1.5 : 1;
           marks.U.overhead.value = on ? 2 : 0;
           smoke.U.pull.value = on ? 0.15 : 0;
+          for (const o of lights) if (o.glow > 0) (unlit(o), (o.l.intensity = o.peak * (o.life / o.max)));
           for (const o of lights) o.l.distance = on ? 60 : 45;
         },
 
@@ -2551,7 +2794,7 @@ const DUST = [0.75, 0.52, 0.32];
               bit({ x, y, z, vx: (n.x + rnd(0.8)) * v, vy: (n.y + rr(-0.2, 1)) * v, vz: (n.z + rnd(0.8)) * v, s: rr(0.04, 0.13), life: 3, ground: g }, 0.28 * l, 0.25 * l, 0.21 * l);
             }
           }
-          flash(x + n.x * 2, y, z + n.z * 2, 110 * s, 0.25);
+          blaze(x + n.x * 2, y, z + n.z * 2, 110 * s, 0.25, 110 * (0.4 + 0.6 * s), 0.8, Math.max(2.5, y - g), 30 + 8 * s);
           smog = Math.min(1, smog + 0.015 * s);
         },
 
@@ -2892,6 +3135,16 @@ const DUST = [0.75, 0.52, 0.32];
           }
           for (const s of lights) {
             s.life = Math.max(0, s.life - dt);
+            if (s.glow > 0) {
+              s.glow = Math.max(0, s.glow - dt);
+              if (s.glow > 0) {
+                const t = 1 - s.glow / s.span, left = 1 - t;
+                s.now = s.l.intensity = s.power * Math.pow(left, 1.6) * (0.75 + 0.25 * Math.exp(-t * 10));
+                s.l.color.lerpColors(HOT, COOL, Math.min(1, t * 1.8));
+                continue;
+              }
+              unlit(s);
+            }
             s.l.intensity = s.peak * (s.hold ? (s.life > 0 ? 1 : 0) : s.life / s.max);
             if (!s.life) s.hold = false;
           }
@@ -2906,7 +3159,7 @@ const DUST = [0.75, 0.52, 0.32];
           shells.clear();
           if (rounds) rounds.clear();
           smog = 0;
-          for (const s of lights) s.l.intensity = s.life = 0;
+          for (const s of lights) { if (s.glow > 0) unlit(s); s.l.intensity = s.life = 0; }
           for (const m of scorches) {
             group.remove(m);
             m.geometry.dispose();

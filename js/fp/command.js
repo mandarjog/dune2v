@@ -713,8 +713,8 @@
       take(ground.group);
       api.light(D.Weather.forGame(game), 0);
       placeSun();
-      for (const [a, b] of I.lamps) (b.position.copy(a.position), (b.position.y += lift), (b.intensity = a.intensity * 2.5), b.color.copy(a.color));
       look = H.fx.overheadLook(cam, scene.fog.density, lift, S.shared, ph, FOV);
+      for (const [a, b] of I.lamps) (b.position.copy(a.position), (b.position.y += lift), (b.intensity = a.intensity * 2.5), b.color.copy(a.color));
       take(H.fx.group);
       H.fx.setLight(lightDir, sunC, S.sun.intensity, D.FP.command.mood().mood.hemiSky);
       look.ready();
