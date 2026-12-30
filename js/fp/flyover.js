@@ -312,6 +312,7 @@
 
     const ground = make('fly-ground', LIFT_V, '', HEAD + OUTER + gh + 'uniform sampler2D tRel0; varying float vWay;' + (D.AirLand ? D.AirLand.RIM_GLSL : ''), gb, S.groundLift + GROUND_V);
     if (D.AirSpice) D.AirSpice.dress(ground);
+    if (D.AirRuts) D.AirRuts.dress(ground);
 
     // ---- broken stone ----
     const sb = sub(S.stoneBody, [
@@ -1009,6 +1010,7 @@
       if (D.AirWorks) D.AirWorks.enter(THREE, S.scene, game);
       if (D.AirWreck) D.AirWreck.enter(THREE, { game, scene: S.scene, camera: S.camera, ground: W.ground.heightAt, fx: S.fx, sun: S.sun, hemi: S.hemi, dir });
       if (D.AirField) D.AirField.enter(THREE, { game, scene: S.scene, camera: S.camera, terrain: W.ground, fx: S.fx, sun: S.sun, dir, units: S.units, remains: D.FP.command.handles().remains });
+      if (D.AirRuts) D.AirRuts.enter(THREE, { game, scene: S.scene, camera: S.camera, renderer: S.renderer, terrain: W.ground, fx: S.fx, sun: S.sun, units: S.units, breeze: S.breeze });
       return owner;
     },
 
@@ -1031,6 +1033,7 @@
       if (D.AirWorks) D.AirWorks.update(S.buildings, S.camera);
       if (D.AirWreck) D.AirWreck.update(dt);
       if (D.AirField) D.AirField.update(dt);
+      if (D.AirRuts) D.AirRuts.update(dt);
       if ((cullIn -= dt) <= 0) (cullIn = 0.25), cull();
     },
 
@@ -1071,6 +1074,7 @@
       D.CmdUnits.end(0);
       if (D.AirMen) D.AirMen.leave();
       if (D.AirWreck) D.AirWreck.leave();
+      if (D.AirRuts) D.AirRuts.leave();
       if (D.AirField) D.AirField.leave();
       if (D.AirRoofs) D.AirRoofs.leave();
       if (D.AirWorks) D.AirWorks.leave();
