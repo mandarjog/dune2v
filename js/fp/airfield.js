@@ -223,6 +223,7 @@
           reflectedLight.indirectDiffuse *= wFill;
           reflectedLight.indirectDiffuse += diffuseColor.rgb * 0.12 * (1.0 - wIn);
           reflectedLight.indirectSpecular *= 1.0 - wIn;`);
+      if (D.AirForm) D.AirForm.wreck(sh, live);
     };
     m.customProgramCacheKey = () => 'air-hulk';
     return m;

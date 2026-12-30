@@ -51,6 +51,26 @@ describe('close-up units in flight', () => {
     assert.equal(A.wants(squad(), { x: 1, y: 0, z: 0 }), false);
   });
 
+  it('spends the vehicle budget on hulls in view first', () => {
+    // A stand-in frustum: everything with x > 0 is in view.
+    class Frustum { constructor() { this.planes = Array.from({ length: 6 }, () => ({ distanceToPoint: (p) => p.x })); } setFromProjectionMatrix() { return this; } }
+    class Matrix4 { multiplyMatrices() { return this; } }
+    const c = Object.assign(cam(1), { matrixWorldInverse: {} });
+    const L = [];
+    for (let i = 0; i < 10; i++) L.push({ C: {}, p: { x: -20 - i, y: 0, z: 0 } });
+    for (let i = 0; i < 6; i++) L.push({ C: {}, p: { x: 40 + i, y: 0, z: 0 } });
+    let got;
+    for (let f = 0; f < 3; f++) {
+      A.begin({ Frustum, Matrix4 }, null, c, () => 0);
+      got = L.filter((e) => A.wantsTank(e.C, e.p, true));
+    }
+    assert.equal(got.length, 8);
+    assert.equal(got.filter((e) => e.p.x > 0).length, 6);
+    // What is left over still goes to the nearest hulls out of view.
+    assert.deepEqual(got.filter((e) => e.p.x < 0).map((e) => e.p.x), [-20, -21]);
+    A.leave();
+  });
+
   it('stands each man on his own ground', () => {
     A.begin(null, null, cam(1), (x) => x * 0.2);
     assert.ok(Math.abs(A.ground(2, 0, { x: 0, y: 0, z: 0 }) - 0.4) < 0.05);

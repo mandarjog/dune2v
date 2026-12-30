@@ -1111,6 +1111,7 @@
     },
     setAir(eye) {
       air = eye || null;
+      if (D.AirForm) D.AirForm.set(air);
       murk.value = air ? 0 : murkK;
       paints.forEach(paint);
       drawn.blob.mesh.material.opacity = air ? 0.75 : 0.9;
@@ -1254,6 +1255,7 @@
   function place(v, o, C, dt) {
     if (air && C.K && !v.fallen) o.scale.setScalar(C.s * reach(o.position, 400, 1.45));
     o.updateMatrixWorld(true);
+    if (air && C.K && D.AirForm && !C.K.airForm) D.AirForm.bake(C.K, THREE);
     if (air && D.AirField) { if (!C.wreck) D.AirField.alive(v, o, C); else if (D.AirField.draw(v, o, C, dt, nearKind, D.AirShade ? D.AirShade.wreck(C.K, drawn.blob.add) : drawn.blob.add)) return; }
     if (!air) {
       if (C.wreck) return drawBroken(v, o, C, dt);

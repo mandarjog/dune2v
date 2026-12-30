@@ -19,6 +19,16 @@
   const asked = [], askedT = [];
   const TANKS = 8, TANK_REACH = 60;
   let reachT = TANK_REACH, usedT = 0, builtT = false;
+  // Hulls just outside the view queue behind those in it, and all others behind them.
+  // Meters outside the view: about half a hull, then a lead-in; held hulls get more so they do not flicker.
+  const SEEN = 3, LEAD = 12, HELD = 4;
+  let view = null, viewKept = null, viewM = null;
+  function inView(p, r) {
+    if (!view) return true;
+    const P = view.planes;
+    for (let i = 0; i < 6; i++) if (P[i].distanceToPoint(p) < -r) return false;
+    return true;
+  }
   const sets = {};
   let body = null, shade = null, poses = null;
 
@@ -369,7 +379,12 @@
       mag = cam.projectionMatrix.elements[5];
       reach = budget(asked, MOST, REACH);
       asked.length = 0; used = 0; frame++;
-      reachT = budget(askedT, TANKS, TANK_REACH);
+      reachT = budget(askedT, TANKS, TANK_REACH * 3);
+      view = null;
+      if (three && three.Frustum && cam.matrixWorldInverse) {
+        viewM = viewM || new three.Matrix4();
+        view = (viewKept = viewKept || new three.Frustum()).setFromProjectionMatrix(viewM.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+      }
       askedT.length = 0; usedT = 0; builtT = false;
       if (D.AirFight) D.AirFight.begin(three, g, cam, heightAt);
     },
@@ -409,8 +424,11 @@
     /** The same choice for vehicles. At most one new model is built in a frame. */
     wantsTank(C, p, ready) {
       if (!eye) return false;
-      const d = apparent(Math.hypot(p.x - eye.position.x, p.y - eye.position.y, p.z - eye.position.z), mag) * (C.full === frame - 1 ? 0.88 : 1);
+      const held = C.full === frame - 1;
+      let d = apparent(Math.hypot(p.x - eye.position.x, p.y - eye.position.y, p.z - eye.position.z), mag) * (held ? 0.88 : 1);
       if (d >= TANK_REACH) return false;
+      const more = held ? HELD : 0;
+      if (!inView(p, SEEN + more)) d += inView(p, LEAD + more) ? TANK_REACH : TANK_REACH * 2;
       askedT.push(d);
       if (d >= reachT || usedT >= TANKS || (!ready && builtT)) return false;
       if (!ready) builtT = true;
