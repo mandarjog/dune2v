@@ -2130,6 +2130,7 @@
       if (!cmd && !st.flight && D.FPDress) D.FPDress.sync(THREE, b, v, dist, game);
     }
     if (!cmd) numbers.end();
+    if (!cmd && !st.flight && fx.stacks) fx.stacks(game, buildings, dt);
     if (!cmd && D.FPFooting) D.FPFooting.sync(THREE, game, terrain, buildings);
     if (!cmd && !st.flight && D.FPYard) D.FPYard.sync(THREE, game, terrain, buildings, dt, camera.position);
     for (const [id, v] of buildings) {
