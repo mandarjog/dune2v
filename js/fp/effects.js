@@ -1813,6 +1813,11 @@ const DUST = [0.75, 0.52, 0.32];
       /** Run the older effect for the inset alone. */
       const forInset = (fn) => { lane = 1; try { fn(); } finally { lane = 0; } };
       let breach = null; // js/fp/breach.js, made below
+      const arms = D.FPSmallArms && gunfire ? D.FPSmallArms.create(THREE, group, Object.assign({ scale: glow.U.scale }, smoke.U), {
+        cloud: (x, y, z, o) => { if (smoke.list.length > 2300) return o; o.lane = 2; return cloud(x, y, z, o); },
+        budget, groundAt, bed: (x, z) => under(x, z), dust: (x, z) => { const k = under(x, z); return groundCol(k === 'paved' ? 'bedrock' : k); },
+      }) : null;
+      const armsOn = () => !!arms && gunOn();
       const breachOn = () => !!breach && gunOn() && fuel.on() && smoke.U.fuelOn.value > 0;
 
       // ---------- lights ----------
@@ -2525,6 +2530,7 @@ const DUST = [0.75, 0.52, 0.32];
           const lent = rounds ? glow.lend(gunfire ? (emit) => { rounds.legacy(emit); glow.kept(emit); } : rounds.legacy, spark[0], spark[1]) : 0;
           if (rounds) rounds.mesh.visible = false;
           if (gunfire) gunfire.mesh.visible = false;
+          if (arms) arms.mesh.visible = false;
           group.position.y = lift;
           return {
             ready() { smoke.update(0, eye.position); },
@@ -2533,6 +2539,7 @@ const DUST = [0.75, 0.52, 0.32];
               for (const [o, col] of lit) { o.l.position.y = o.up; o.l.intensity = o.now; o.l.color.copy(col); }
               if (rounds) { glow.trim(lent); rounds.mesh.visible = true; }
               if (gunfire) gunfire.mesh.visible = true;
+              if (arms) arms.mesh.visible = true;
               glow.scale(1 / spark[0], 1 / spark[1]);
               glow.U.scale.value = was.scale;
               marks.U.overhead.value = was.over; marks.U.sunK.value = was.sunK;
@@ -2863,6 +2870,11 @@ const DUST = [0.75, 0.52, 0.32];
             gunfire.muzzle(p, dir, cam);
             return;
           }
+          if (kind === 'bullet' && !lane && armsOn()) {
+            forInset(() => plain.muzzle(p, dir, kind, small));
+            arms.muzzle(p, dir, small, cam);
+            return;
+          }
           const big = kind === 'shell';
           const g = groundAt(p.x, p.z, p.y - 2);
           if (!big) {
@@ -2921,6 +2933,7 @@ const DUST = [0.75, 0.52, 0.32];
             if (lit && i === 0 && closeUp()) rounds.tracer(a, end, dur, heavy);
             else if (lit && i === 0) tracers.push({ a: a.clone(), b: end, t: 0, dur, heavy });
             if (on) end.on = on;
+            if (kind === 'bullet' && armsOn()) arms.round(end, a, b, i, on);
             later.push({ t: dur + i * 0.08, f: () => api.impact(end, kind, false, hit) });
           }
         },
@@ -2931,6 +2944,11 @@ const DUST = [0.75, 0.52, 0.32];
           if (on && !lane && hit === 'armor' && (kind === 'shell' || kind === 'rocket') && gunOn()) {
             forInset(() => plain.impact(p, kind, heavy, hit));
             gunfire.hit(on, kind === 'rocket' ? 0.5 : heavy ? 1.35 : 1, cam);
+            return;
+          }
+          if (kind === 'bullet' && !lane && armsOn()) {
+            forInset(() => plain.impact(p, kind, heavy, hit));
+            arms.hit(p, hit, cam);
             return;
           }
           const g = groundAt(p.x, p.z, p.y - 0.6);
@@ -3298,6 +3316,7 @@ const DUST = [0.75, 0.52, 0.32];
             if ((s.heavy || K.on) && Math.random() < dt * (K.on ? 40 : 25)) cloud(s.x, s.y, s.z, { life: 1, s0: 0.3, s1: 1.3, a: 0.18, c0: GREY2, g: -1e4 });
           }
           if (rounds && closeUp()) rounds.update(dt, budget());
+          if (arms) { if (armsOn()) arms.update(dt, cam); else if (arms.busy) arms.clear(); }
           if (gunfire) {
             smoke.gun = glow.hide = gunOn();
             if (smoke.gun) gunfire.update(dt, cam); else if (gunfire.list.length) gunfire.clear();
@@ -3381,6 +3400,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (rounds) rounds.clear();
           if (gunfire) gunfire.clear();
           if (breach) breach.clear();
+          if (arms) arms.clear();
           smog = 0;
           for (const s of lights) { if (s.glow > 0) unlit(s); s.l.intensity = s.life = 0; }
           for (const m of scorches) {

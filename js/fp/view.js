@@ -2276,7 +2276,7 @@
           b.x += ((a.x - b.x) / l) * (over() ? 2.5 : 1.4);
           b.z += ((a.z - b.z) / l) * (over() ? 2.5 : 1.4);
         }
-        fx.tracer(a, b, kind, hit, kind === 'rocket' && hit === 'armor' && !wall && D.FPGunfire && !cmd && !st.flight ? D.FPGunfire.roundStrike(f.x1, f.y1, a, units, st.unitId) : null);
+        fx.tracer(a, b, kind, hit, kind === 'rocket' && hit === 'armor' && !wall && D.FPGunfire && !cmd && !st.flight ? D.FPGunfire.roundStrike(f.x1, f.y1, a, units, st.unitId) : kind === 'bullet' && D.FPSmallArms && !cmd && !st.flight ? D.FPSmallArms.aim(f, a, b, hit, mark, wall, units, wrecks, st.unitId) : null);
         if (kind === 'rocket') snd.explode(b, 0.3);
       } else if (f.type === 'explode') {
         if (f.impact && f.wk !== 'shell') continue;
