@@ -289,7 +289,7 @@
         sh.uniforms.tWear = { value: X.bldgwear.arm };
         sh.uniforms.tCast = { value: X.bldgcast.nor };
         sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 aRoof; varying vec3 vRoof;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvRoof = aRoof;');
-        sh.fragmentShader = s;
+        sh.fragmentShader = D.AirWreck ? D.AirWreck.patch(s, U.kind, sh) : s;
       };
       m.customProgramCacheKey = () => key + '-air';
       D.FPScars.guard(m);

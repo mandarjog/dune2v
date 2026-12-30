@@ -776,11 +776,14 @@
       return Math.hypot(x - c.x, z - c.z) < 560;
     },
     gone(v) { D.CmdWorms.swallow(game, v); },
+    fall: (v) => !!D.AirWreck && D.AirWreck.fall(v),
+    blast: (e) => !!D.AirWreck && D.AirWreck.blast(e),
     pace: () => 1,
     building(b, v, d) {
       const c = S.camera.position, p = v.obj.position;
       if (D.AirRoofs) D.AirRoofs.sync(THREE, b, v, game);
-      if (Math.abs(p.x - c.x) + Math.abs(p.z - c.z) < 600) D.Command.smoke(game, S.fx, b, v, d);
+      if (D.AirWreck) D.AirWreck.sync(THREE, b, v);
+      if (Math.abs(p.x - c.x) + Math.abs(p.z - c.z) < 600) (D.AirWreck || D.Command).smoke(game, S.fx, b, v, d);
     },
     light(s) {
       const { mood: m, sunDir, k } = D.FP.command.mood();
@@ -1000,6 +1003,7 @@
       veilStep(0, true);
       owner.light(D.Weather.forGame(game));
       cullIn = 0;
+      if (D.AirWreck) D.AirWreck.enter(THREE, { game, scene: S.scene, camera: S.camera, ground: W.ground.heightAt, fx: S.fx, sun: S.sun, hemi: S.hemi, dir });
       return owner;
     },
 
@@ -1019,6 +1023,7 @@
     end(dt) {
       D.CmdUnits.end(dt);
       if (D.AirRoofs) D.AirRoofs.tend(THREE, game, S.buildings);
+      if (D.AirWreck) D.AirWreck.update(dt);
       if ((cullIn -= dt) <= 0) (cullIn = 0.25), cull();
     },
 
@@ -1058,6 +1063,7 @@
       W.ground.U.uFogOn.value = saved.fog;
       D.CmdUnits.end(0);
       if (D.AirMen) D.AirMen.leave();
+      if (D.AirWreck) D.AirWreck.leave();
       if (D.AirRoofs) D.AirRoofs.leave();
       D.CmdUnits.setAir(null);
       D.CmdUnits.group().visible = false;
