@@ -146,4 +146,79 @@ describe('soldier turning and combat reactions', () => {
     assert.ok(r.low > 0.15, 'ducks');
     smooth(r);
   });
+
+  describe('keeping clear of hulls', () => {
+    const { afterEach } = require('node:test');
+    afterEach(() => { D.FPIdle.hulls = null; });
+    const tank = (x, z, heading, speed = 0) => Object.assign(D.FPDrive.body('combatTank'), { x, z, heading, speed });
+    // Distance from a point to a hull's skin.
+    const skin = (h, p) => {
+      const c = Math.cos(h.heading), n = Math.sin(h.heading), dx = p.x - h.x, dz = p.z - h.z;
+      const a = Math.abs(dx * c + dz * n) - h.hl, b = Math.abs(dz * c - dx * n) - h.hw;
+      return a > 0 || b > 0 ? Math.hypot(Math.max(a, 0), Math.max(b, 0)) : Math.max(a, b);
+    };
+    function stage(list) {
+      const t = squad(), crowd = D.FPDrive.crowd();
+      D.FPIdle.hulls = crowd;
+      t.root.rotation.y = D.FPFrame.yaw(0);
+      const r = { least: 1e9, jump: 0, inside: 0 };
+      let last = null;
+      const run = (n, v, each) => {
+        for (let i = 0; i < n; i++) {
+          t.root.position.x += v / 60;
+          for (const h of list) { h.x += (Math.cos(h.heading) * h.speed) / 60; h.z += (Math.sin(h.heading) * h.speed) / 60; }
+          crowd.update(list);
+          t.step(v);
+          const now = t.ss.map(t.at);
+          now.forEach((p, j) => {
+            for (const h of list) { const d = skin(h, p); r.least = Math.min(r.least, d); if (d < 0) r.inside++; }
+            if (last) r.jump = Math.max(r.jump, p.distanceTo(last[j]));
+          });
+          last = now;
+          if (each) each(now);
+        }
+        return r;
+      };
+      return Object.assign(t, { run, r });
+    }
+    const home = (t) => t.ss.every((s) => Math.hypot(s.idle.x - s.idle.homeX, s.idle.z - s.idle.homeZ) < 1e-6);
+
+    it('runs round a parked tank and falls back in', () => {
+      for (const [dz, heading] of [[0, 0], [0.8, 0.4], [-1, 1.57], [0.3, 2.3]]) {
+        const t = stage([tank(68, 50 + dz, heading)]);
+        t.run(10, 0);
+        const r = t.run(260, 7, () => { for (const s of t.ss) assert.equal(s.cur, 'run'); });
+        assert.ok(r.least > 0.3, 'stays out of the hull: ' + r.least);
+        assert.ok(r.jump < 0.25, 'no snapping: ' + r.jump);
+        t.run(150, 7);
+        assert.ok(home(t), 'back in place');
+      }
+    });
+
+    it('stops beside a tank parked on his place', () => {
+      const t = stage([tank(66, 50.5, 0.7)]);
+      t.run(10, 0);
+      t.run(137, 7);
+      const r = t.run(240, 0);
+      assert.ok(r.least > 0.3, 'stays out of the hull: ' + r.least);
+      for (const s of t.ss) assert.equal(s.cur, 'stand');
+    });
+
+    it('gets out of the way of a tank driving at him', () => {
+      const h = tank(80, 50.4, Math.PI, 8), t = stage([h]);
+      let ran = false;
+      const r = t.run(420, 0, () => { if (t.ss.some((s) => s.cur === 'run')) ran = true; });
+      assert.ok(ran, 'runs clear');
+      assert.ok(r.least > 0.2, 'stays out of the hull: ' + r.least);
+      assert.ok(r.jump < 0.3, 'no snapping: ' + r.jump);
+      t.run(120, 0);
+      assert.ok(home(t), 'back in place');
+    });
+
+    it('leaves men alone when no hull is in the way', () => {
+      const t = stage([tank(60, 58, 0)]);
+      t.run(10, 0);
+      t.run(200, 7, () => assert.ok(home(t)));
+    });
+  });
 });

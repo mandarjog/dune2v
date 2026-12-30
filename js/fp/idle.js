@@ -668,6 +668,7 @@
 
   function home(m) {
     m.x = m.tx = m.homeX; m.z = m.tz = m.homeZ; m.yaw = m.tyaw = m.homeYaw; m.sp = 0;
+    if (m.dodge) m.dodge.on = false;
     m.low = 0; m.rest = null; m.act = null; m.w = 0; m.planted = false; m.tilt = 0;
     m.s.holder.position.x = m.x; m.s.holder.position.z = m.z; m.s.holder.rotation.y = m.yaw;
     if (m.ss[0].at) m.ss[0].at.x = null;
@@ -676,9 +677,11 @@
 
   function stepMan(m, dt, q, near) {
     m.clock += dt;
-    const busy = q.busy, alert = q.alert > 0 && !busy;
-    if (busy || alert) { m.calm = 0; if (m.act) { m.act = null; m.wait = rr(0.5, 2.5); } m.down = false; m.tx = m.homeX; m.tz = m.homeZ;
-      m.tyaw = alert ? clamp(wrap(faceTo(m, q.tx, q.tz)), -1.2, 1.2) : q.moving ? 0 : m.homeYaw; }
+    const g = m.dodge && m.dodge.on ? m.dodge : null;
+    const busy = q.busy || !!(g && g.go), alert = q.alert > 0 && !busy;
+    const moving = g ? g.go : q.moving;
+    if (busy || alert) { m.calm = 0; if (m.act) { m.act = null; m.wait = rr(0.5, 2.5); } m.down = false; m.tx = g ? m.x : m.homeX; m.tz = g ? m.z : m.homeZ;
+      m.tyaw = alert ? clamp(wrap(faceTo(m, q.tx, q.tz)), -1.2, 1.2) : moving ? (g ? g.yaw : 0) : m.homeYaw; }
     else m.calm += dt;
 
     // Small habits.
@@ -719,7 +722,8 @@
     const ox = m.x, oz = m.z, oyaw = m.yaw;
     const dx = m.tx - m.x, dz = m.tz - m.z, d = Math.hypot(dx, dz);
     let goal = m.tyaw;
-    if (busy && m.low > 0.3) {
+    if (g) m.tx = m.x, m.tz = m.z;
+    else if (busy && m.low > 0.3) {
       // Find his feet before setting off.
       m.x -= q.mx; m.z -= q.mz;
       const lag = Math.hypot(m.x - m.homeX, m.z - m.homeZ);
@@ -737,9 +741,9 @@
     if (busy && m.low <= 0.3 && dt > 0) {
       // Each man comes round on his own spot, easing in and out at his own pace.
       const dy = wrap(goal - m.yaw);
-      const top = (q.moving ? 10 : 6.5) * m.quick * (0.9 + 0.1 * m.rate);
-      const want = clamp(dy * (q.moving ? 11 : 7) * m.quick, -top, top);
-      m.spin += (want - m.spin) * (1 - Math.exp(-dt * 16));
+      const top = (g && moving ? 13 : moving ? 10 : 6.5) * m.quick * (0.9 + 0.1 * m.rate);
+      const want = clamp(dy * (g && moving ? 16 : moving ? 11 : 7) * m.quick, -top, top);
+      m.spin += (want - m.spin) * (1 - Math.exp(-dt * (g && moving ? 30 : 16)));
       let st = m.spin * dt;
       if (Math.abs(dy) < 0.004 || (st * dy > 0 && Math.abs(st) > Math.abs(dy))) { st = dy; m.spin = 0; }
       m.yaw = wrap(m.yaw + st);
@@ -788,6 +792,7 @@
     for (const man of ss) {
       const m = man.idle;
       keep(m, 'x', 'z'); keep(m, 'tx', 'tz'); keep(m, 'homeX', 'homeZ');
+      if (m.dodge) m.dodge.yaw = wrap(m.dodge.yaw - a);
       m.yaw = wrap(m.yaw - a); m.tyaw = wrap(m.tyaw - a);
       if (m.endYaw !== undefined) m.endYaw = wrap(m.endYaw - a);
       for (const f of m.feet) {
@@ -1053,7 +1058,7 @@
       const w = r.wait[i];
       if ((w.t -= dt) <= 0) { r.wait.splice(i, 1); w.fn(); }
     }
-    r.stand = toward(r.stand, q.moving ? 0 : 1, dt * 4);
+    r.stand = toward(r.stand, (m.dodge && m.dodge.on ? m.dodge.go : q.moving) ? 0 : 1, dt * 4);
     if (!r.on) return;
     settleSprings(r, dt);
     if (!r.on) return;
@@ -1146,6 +1151,368 @@
     };
   }
 
+  // ---------- keeping clear of hulls ----------
+
+  // Drawn hulls lag their simulated units and are longer than the circles the
+  // simulation keeps apart, so a squad's way often runs through a tank. Each man
+  // then leaves his place, runs round the hull and falls back in beyond it.
+  const ROOM = 0.5; // metres kept between a man and a hull
+  const probe = { x: 0, z: 0, near: [] };
+  const hulls = []; // hulls near the squad being updated
+  const pool = [];
+  const seg = { t0: 0, t1: 0 };
+  const out = { x: 0, z: 0, d: 0 };
+
+  function gatherHulls(root) {
+    hulls.length = 0;
+    const crowd = D.FPIdle.hulls;
+    if (!crowd) return hulls;
+    probe.x = root.position.x; probe.z = root.position.z;
+    for (const s of crowd.gather(probe)) {
+      if (s.unit && s.unit.hp <= 0) continue;
+      const c = Math.cos(s.heading), n = Math.sin(s.heading);
+      const h = pool[hulls.length] || (pool[hulls.length] = {});
+      h.id = s; h.x = s.x; h.z = s.z; h.c = c; h.n = n; h.l = s.hl;
+      // Gun sponsons stand out from the flanks of tanks.
+      h.w = s.hw + (s.type === 'combatTank' || s.type === 'siegeTank' ? 0.3 : 0);
+      h.v = s.speed || 0;
+      hulls.push(h);
+    }
+    return hulls;
+  }
+
+  const along = (h, x, z) => (x - h.x) * h.c + (z - h.z) * h.n;
+  const across = (h, x, z) => (z - h.z) * h.c - (x - h.x) * h.n;
+  const wx = (h, a, b) => h.x + a * h.c - b * h.n;
+  const wz = (h, a, b) => h.z + a * h.n + b * h.c;
+
+  /** How far (x, z) is from the hull's skin; negative inside. */
+  function gap(h, x, z) {
+    const a = Math.abs(along(h, x, z)) - h.l, b = Math.abs(across(h, x, z)) - h.w;
+    return a > 0 || b > 0 ? Math.hypot(Math.max(a, 0), Math.max(b, 0)) : Math.max(a, b);
+  }
+
+  /** Clip the segment from (x, z) along (dx, dz) to the hull grown by r. Leaves the span in seg. */
+  function clip(h, x, z, dx, dz, r, t0, t1) {
+    const a = along(h, x, z), b = across(h, x, z);
+    const da = dx * h.c + dz * h.n, db = dz * h.c - dx * h.n;
+    const A = h.l + r, B = h.w + r;
+    if (Math.abs(da) < 1e-9) { if (Math.abs(a) >= A) return false; }
+    else {
+      let p = (-A - a) / da, q = (A - a) / da;
+      if (p > q) { const t = p; p = q; q = t; }
+      if (p > t0) t0 = p; if (q < t1) t1 = q;
+      if (t0 >= t1) return false;
+    }
+    if (Math.abs(db) < 1e-9) { if (Math.abs(b) >= B) return false; }
+    else {
+      let p = (-B - b) / db, q = (B - b) / db;
+      if (p > q) { const t = p; p = q; q = t; }
+      if (p > t0) t0 = p; if (q < t1) t1 = q;
+      if (t0 >= t1) return false;
+    }
+    seg.t0 = t0; seg.t1 = t1;
+    return true;
+  }
+
+  /** Push (x, z) out to r from the hull's skin. Result in out; out.d is how far it moved. */
+  function evict(h, x, z, r) {
+    const a = along(h, x, z), b = across(h, x, z);
+    const ea = Math.abs(a) - h.l, eb = Math.abs(b) - h.w;
+    let na = a, nb = b;
+    out.d = 0; out.x = x; out.z = z;
+    if (ea >= r || eb >= r) return out;
+    if (ea > 0 && eb > 0) {
+      const d = Math.hypot(ea, eb);
+      if (d >= r) return out;
+      na = Math.sign(a) * (h.l + (ea / d) * r); nb = Math.sign(b) * (h.w + (eb / d) * r);
+      out.d = r - d;
+    } else if (ea > eb) { na = (a < 0 ? -1 : 1) * (h.l + r); out.d = r - ea; }
+    else { nb = (b < 0 ? -1 : 1) * (h.w + r); out.d = r - eb; }
+    out.x = wx(h, na, nb); out.z = wz(h, na, nb);
+    return out;
+  }
+
+  /** Half the hull's breadth measured along unit (ux, uz). */
+  const breadth = (h, ux, uz) => h.l * Math.abs(ux * h.c + uz * h.n) + h.w * Math.abs(uz * h.c - ux * h.n);
+
+  function dodger(m) {
+    return m.dodge || (m.dodge = { on: false, x: 0, z: 0, vx: 0, vz: 0, sp: 0, go: false, hull: null, side: 0, turn: 0, turnHull: null, face: 0, faceHull: null, far: 0, yaw: 0, fx: 0, fz: 0, wx: 0, wz: 0, tx: 0, tz: 0, lane0: (m.ph % 1) * 0.7 });
+  }
+
+  const goal = { x: 0, z: 0 };
+  const folk = new Set(); // men near enough to be kept apart
+
+  function note(m, q) {
+    const f = m.folk || (m.folk = { m, x: 0, z: 0, at: 0 });
+    f.x = q.px + m.x * q.c + m.z * q.sn; f.z = q.pz - m.x * q.sn + m.z * q.c; f.at = q.seen;
+    if (folk.size > 96) for (const o of folk) if (q.seen - o.at > 400) folk.delete(o);
+    folk.add(f);
+  }
+
+  /**
+   * Where the man would like to be: his place (hx, hz), moved aside from any hull
+   * on the way. (fx, fz) is the way the squad travels, at `pace` m/s.
+   */
+  function clearSpot(m, g, hx, hz, fx, fz, pace, q) {
+    let x = hx, z = hz;
+    const px = g.on ? g.x : hx, pz = g.on ? g.z : hz;
+    let held = null;
+    if (pace > 1.5) {
+      const nx = -fz, nz = fx;
+      // The hull that matters most: the one he is passing, else the first ahead.
+      let best = null, bt = 1e9, b0 = 0, b1 = 0;
+      for (const h of hulls) {
+        // A hull driving the same way faster than he runs is no obstacle.
+        const rel = pace - h.v * (h.c * fx + h.n * fz);
+        if (rel < 1) continue;
+        if (!clip(h, hx, hz, fx, fz, ROOM + 0.1, -4, 8)) continue;
+        const t = (h.id === g.hull ? -20 : 0) + (seg.t1 < 0 ? -seg.t1 + 3 : Math.max(0, seg.t0));
+        if (t < bt) { bt = t; best = h; b0 = seg.t0; b1 = seg.t1; }
+      }
+      if (best) {
+        const h = best;
+        const lat = (h.x - hx) * nx + (h.z - hz) * nz, E = breadth(h, nx, nz) + ROOM + 0.2;
+        // Lateral place of the squad's middle, so mates mostly keep together.
+        const mine = (hx - q.px) * nx + (hz - q.pz) * nz;
+        // The side is kept as a direction on the ground, so it survives a change of course.
+        if (g.hull === h.id) g.side = g.sx * nx + g.sz * nz < 0 ? -1 : 1;
+        else {
+          const from = (px - hx) * nx + (pz - hz) * nz;
+          const lean = from - lat - mine * 0.6;
+          g.side = Math.abs(lean) > 0.05 ? Math.sign(lean) : m.i ? 1 : -1;
+          g.hull = h.id;
+        }
+        g.sx = nx * g.side; g.sz = nz * g.side;
+        held = h.id;
+        const need = lat + g.side * (E + Math.max(0, mine * g.side) * 0.8 + g.lane0);
+        if (need * g.side > 0) {
+          const ramp = clamp(Math.abs(need) * 1.4 + 1.5, 2.5, 7.5);
+          const k = b0 > 0 ? ease(1 - b0 / ramp) : b1 < 0 ? ease(1 + b1 / Math.min(4, ramp)) : 1;
+          x += nx * need * k; z += nz * need * k;
+        }
+      }
+    }
+    // Step out of the lane of a hull bearing down.
+    for (const h of hulls) {
+      const dir = h.v < 0 ? -1 : 1;
+      // How fast it gains on him.
+      const v = Math.abs(h.v) - (fx * h.c + fz * h.n) * dir * pace;
+      if (v < 2.5) continue;
+      const a = along(h, x, z) * dir, b = across(h, x, z);
+      const reach = h.l + ROOM + 0.8 + Math.min(v, 10) * 0.7, wide = h.w + ROOM + (g.lane === h.id ? 0.6 : 0.2);
+      if (a < -h.l || a > reach || Math.abs(b) > wide) continue;
+      let side;
+      if (g.lane === h.id) side = g.laneSide;
+      else {
+        const pb = across(h, px, pz);
+        const drift = (fz * h.c - fx * h.n) * pace;
+        side = (pb + drift * 0.5) < 0 ? -1 : 1;
+        g.lane = h.id; g.laneSide = side;
+      }
+      const nb = side * (h.w + ROOM + 0.9);
+      x = wx(h, a * dir, nb); z = wz(h, a * dir, nb);
+      g.laneHeld = true;
+    }
+    if (!g.laneHeld) g.lane = null;
+    g.laneHeld = false;
+    if (!held) { g.hull = null; g.side = 0; }
+    // Still inside a hull: stand beside it, on the side he is already on.
+    let inside = null;
+    for (let it = 0; it < 2; it++) for (const h of hulls) {
+      if (gap(h, x, z) >= ROOM + 0.1) continue;
+      const A = h.l + ROOM + 0.15, B = h.w + ROOM + 0.15;
+      const a = along(h, x, z), b = across(h, x, z);
+      let f;
+      if (g.faceHull === h.id && it === 0) f = g.face;
+      else {
+        const pa = along(h, px, pz), pb = across(h, px, pz);
+        const cost = [A - a + (A - pa) * 0.7, A + a + (A + pa) * 0.7, B - b + (B - pb) * 0.7, B + b + (B + pb) * 0.7];
+        f = 0;
+        for (let i = 1; i < 4; i++) if (cost[i] < cost[f]) f = i;
+        if (it === 0) { g.faceHull = h.id; g.face = f; }
+      }
+      if (it === 0) inside = h.id;
+      const na = f === 0 ? A : f === 1 ? -A : a, nb = f === 2 ? B : f === 3 ? -B : b;
+      x = wx(h, na, nb); z = wz(h, na, nb);
+    }
+    if (!inside) g.faceHull = null;
+    // Mates sent to the same spot stand a pace apart.
+    if (m.i && (x !== hx || z !== hz)) for (let i = 0; i < m.i; i++) {
+      const o = m.ss[i].dodge;
+      if (!o || !o.on || !m.ss[i].holder.visible) continue;
+      let dx = x - o.tx, dz = z - o.tz, d = Math.hypot(dx, dz);
+      if (d >= 1.1) continue;
+      if (d < 0.05) { dx = q.c; dz = -q.sn; d = 1; }
+      x = o.tx + (dx / d) * 1.1; z = o.tz + (dz / d) * 1.1;
+      for (const h of hulls) { const e = evict(h, x, z, ROOM + 0.15); x = e.x; z = e.z; }
+    }
+    g.tx = x; g.tz = z;
+    goal.x = x; goal.z = z;
+    return goal;
+  }
+
+  const CORNER = [[1, 1], [-1, 1], [-1, -1], [1, -1]];
+  const way = { x: 0, z: 0, round: false, left: 0 };
+
+  /** The next point to head for on the way round whatever stands between. */
+  function route(g, tx, tz) {
+    const dx = tx - g.x, dz = tz - g.z, d = Math.hypot(dx, dz);
+    way.x = tx; way.z = tz; way.round = false; way.left = d;
+    if (d < 0.05) return way;
+    let hit = null, ht = 2;
+    for (const h of hulls) if (clip(h, g.x, g.z, dx, dz, ROOM * 0.6, 0, 1) && seg.t0 < ht) { ht = seg.t0; hit = h; }
+    if (!hit) { g.turnHull = null; return way; }
+    const h = hit, A = h.l + ROOM + 0.25 + g.lane0, B = h.w + ROOM + 0.25 + g.lane0;
+    const pa = along(h, g.x, g.z), pb = across(h, g.x, g.z), ta = along(h, tx, tz), tb = across(h, tx, tz);
+    const R = ROOM * 0.6;
+    const sees = (a0, b0, a1, b1) => { const X = wx(h, a0, b0), Z = wz(h, a0, b0); return !clip(h, X, Z, wx(h, a1, b1) - X, wz(h, a1, b1) - Z, R, 0, 1); };
+    let bestLen = 1e9, bestK = -1, bestS = 0;
+    for (const s of [1, -1]) {
+      for (let k = 0; k < 4; k++) {
+        // Only start on a corner that lies onward in this sense.
+        const ca = CORNER[k][0] * A, cb = CORNER[k][1] * B;
+        if ((pa * cb - pb * ca) * s < -1e-6 && Math.hypot(ca - pa, cb - pb) > 0.3) continue;
+        if (!sees(pa, pb, ca, cb)) continue;
+        let len = Math.hypot(ca - pa, cb - pb), j = k, a = ca, b = cb;
+        for (let n = 0; n < 3 && !sees(a, b, ta, tb); n++) {
+          j = (j + s + 4) % 4;
+          const na = CORNER[j][0] * A, nb = CORNER[j][1] * B;
+          len += Math.hypot(na - a, nb - b); a = na; b = nb;
+        }
+        len += Math.hypot(ta - a, tb - b);
+        if (hulls.length > 1) { const X = wx(h, ca, cb), Z = wz(h, ca, cb); for (const o of hulls) if (o !== h && gap(o, X, Z) < ROOM) len += 8; }
+        // Stick with the way round already chosen unless it has become much longer.
+        if (g.turnHull === h.id && s !== g.turn) len += 4;
+        if (len < bestLen) { bestLen = len; bestK = k; bestS = s; }
+      }
+    }
+    if (bestK < 0) { g.turnHull = null; return way; }
+    g.turnHull = h.id; g.turn = bestS;
+    let k = bestK;
+    // Already at that corner: carry on to the next.
+    if (Math.hypot(CORNER[k][0] * A - pa, CORNER[k][1] * B - pb) < 0.7) k = (k + bestS + 4) % 4;
+    way.x = wx(h, CORNER[k][0] * A, CORNER[k][1] * B); way.z = wz(h, CORNER[k][0] * A, CORNER[k][1] * B);
+    way.round = true; way.left = bestLen;
+    return way;
+  }
+
+  /** Move one man round the hulls near his squad. True while he is off his place. */
+  function dodge(m, q, dt, fresh) {
+    const c = q.c, sn = q.sn;
+    const hx = q.px + m.homeX * c + m.homeZ * sn, hz = q.pz - m.homeX * sn + m.homeZ * c;
+    if (!hulls.length && !(m.dodge && m.dodge.on)) return false;
+    const g = dodger(m);
+    const pace = Math.hypot(q.vx, q.vz);
+    // Look ahead only along a steady course; shuffling in a fight has none.
+    const course = Math.hypot(q.cx, q.cz);
+    const fx = course > 1e-3 ? q.cx / course : 0, fz = course > 1e-3 ? q.cz / course : 0;
+    const T = clearSpot(m, g, hx, hz, fx, fz, course > 3.5 ? Math.max(course, pace) : 0, q);
+    const tx = T.x, tz = T.z, off = Math.hypot(tx - hx, tz - hz);
+    if (!g.on) {
+      const x = q.px + m.x * c + m.z * sn, z = q.pz - m.x * sn + m.z * c;
+      let hit = off > 0.05;
+      if (!hit) for (const h of hulls) if (gap(h, x, z) < ROOM * 0.9) { hit = true; break; }
+      if (!hit) return false;
+      g.on = true; g.far = 0; g.cut = false; g.turnHull = null;
+      if (fresh) { g.x = tx; g.z = tz; g.vx = g.vz = g.fx = g.fz = 0; g.sp = 0; g.go = false; }
+      else { g.x = x - q.dx; g.z = z - q.dz; g.vx = g.fx = q.vx; g.vz = g.fz = q.vz; g.sp = pace; g.go = q.moving; g.yaw = 0; }
+    }
+    const ox = g.x, oz = g.z;
+    if (dt > 0) {
+      // Left far behind in a jam, he cuts through rather than lose his squad.
+      const lag = Math.hypot(tx - g.x, tz - g.z);
+      g.far = lag > 8 ? g.far + dt : Math.max(0, g.far - dt);
+      if (g.far > 1 || lag > 12) g.cut = true;
+      if (g.cut && lag < 1) { g.cut = false; g.far = 0; }
+      const W = g.cut ? ((way.x = tx), (way.z = tz), (way.round = false), (way.left = lag), way) : route(g, tx, tz);
+      let vx, vz;
+      const top = Math.max(8.8, pace + 2.4) + clamp(W.left - 4, 0, 5) * 0.7;
+      if (W.round) {
+        const dx = W.x - g.x, dz = W.z - g.z, d = Math.hypot(dx, dz) || 1;
+        const v = Math.min(top, Math.max(pace + Math.min(3.5, W.left * 1.5), Math.min(7, W.left * 3)));
+        vx = (dx / d) * v; vz = (dz / d) * v;
+      } else {
+        const ex = tx - q.vx * dt - g.x, ez = tz - q.vz * dt - g.z, e = Math.hypot(ex, ez);
+        let k = 5;
+        if (!q.moving) k = e > 1e-6 ? Math.min(7 + clamp(e - 4, 0, 5) * 0.7, e * 3.5 + 0.8) / e : 0;
+        vx = q.vx + ex * k; vz = q.vz + ez * k;
+        // A man standing still does not shuffle after every twitch of his spot.
+        if (!q.moving && e < (g.go || off <= 0.05 ? 0.04 : 0.6)) vx = vz = 0;
+      }
+      // Keep a little room from other men while on the move.
+      if (Math.hypot(vx, vz) > 1) for (const f of folk) {
+        const dx = g.x - f.x, dz = g.z - f.z;
+        if (dx > 1.2 || dx < -1.2 || dz > 1.2 || dz < -1.2 || f.m === m) continue;
+        if (q.seen - f.at > 400 || f.m.gone) { folk.delete(f); continue; }
+        const d = Math.hypot(dx, dz);
+        if (d >= 1.2 || d < 1e-3) continue;
+        const push = ((1.2 - d) * 6) / d;
+        vx += dx * push; vz += dz * push;
+      }
+      const v = Math.hypot(vx, vz);
+      let lim0 = top;
+      g.pivot = false;
+      // Setting off from a standstill, he turns before he runs.
+      if (!q.moving && v > 0.5) {
+        const miss = Math.abs(wrap(Math.atan2(-(vx * c - vz * sn), -(vx * sn + vz * c)) - m.yaw));
+        lim0 = top * (1 - 0.75 * ease((miss - 0.6) / 1.2));
+        g.pivot = miss > 0.8 && v > 1.5;
+      }
+      if (v > lim0) { vx *= lim0 / v; vz *= lim0 / v; }
+      g.wx = vx; g.wz = vz;
+      let ax = vx - g.vx, az = vz - g.vz;
+      const a = Math.hypot(ax, az), lim = (q.moving ? 28 : 36) * dt;
+      if (a > lim) { ax *= lim / a; az *= lim / a; }
+      g.vx += ax; g.vz += az;
+      let sx = g.vx * dt, sz = g.vz * dt;
+      if (!q.moving && !W.round) {
+        const e = Math.hypot(tx - g.x, tz - g.z);
+        if (Math.hypot(sx, sz) > e) { sx = tx - g.x; sz = tz - g.z; }
+      }
+      g.x += sx; g.z += sz;
+      // Hulls are solid. A hull that catches a man shoves him, but never throws him.
+      let cx = g.x, cz = g.z, shove = 0;
+      if (!g.cut) for (let it = 0; it < 2; it++) for (const h of hulls) {
+        const o = evict(h, cx, cz, ROOM);
+        if (o.d > 0) { cx = o.x; cz = o.z; shove = Math.max(shove, Math.abs(h.v)); }
+      }
+      cx -= g.x; cz -= g.z;
+      const cd = Math.hypot(cx, cz);
+      if (cd > 1e-6) {
+        const cap = Math.max(8, shove + 3) * dt;
+        if (cd > cap) { cx *= cap / cd; cz *= cap / cd; }
+        g.x += cx; g.z += cz;
+        // Slide along the skin.
+        const ux = cx / Math.hypot(cx, cz), uz = cz / Math.hypot(cx, cz), into = g.vx * ux + g.vz * uz;
+        if (into < 0) { g.vx -= ux * into; g.vz -= uz * into; }
+      }
+      const kf = 1 - Math.exp(-dt * 16);
+      g.fx += ((g.x - ox) / dt - g.fx) * kf; g.fz += ((g.z - oz) / dt - g.fz) * kf;
+      g.sp = Math.hypot(g.fx, g.fz);
+      // Facing in root space: along the way he is going, or means to go.
+      const hx2 = g.sp > 1.5 || q.moving ? g.fx : g.wx, hz2 = g.sp > 1.5 || q.moving ? g.fz : g.wz;
+      if (Math.hypot(hx2, hz2) > 0.3) g.yaw = Math.atan2(-(hx2 * c - hz2 * sn), -(hx2 * sn + hz2 * c));
+      const now = Math.hypot(g.x - ox, g.z - oz) / dt;
+      if (g.go) { if (g.sp < 0.4 && now < 0.4 && !g.pivot) g.go = false; }
+      else if (g.sp > 0.6 || (now > 1.2 && Math.hypot(g.vx, g.vz) > 1) || g.pivot) g.go = true;
+    }
+    const left = Math.hypot(g.x - hx, g.z - hz);
+    if (off <= 0.05 && left < 0.08 && Math.hypot(g.vx - q.vx, g.vz - q.vz) < 2.5) {
+      g.on = false; g.hull = null; g.side = 0; g.turnHull = null;
+      m.x = m.tx = m.homeX; m.z = m.tz = m.homeZ; m.sp = 0;
+      m.s.holder.position.x = m.x; m.s.holder.position.z = m.z;
+      if (m.ss[0].at) m.ss[0].at.x = null;
+      return false;
+    }
+    const X = g.x - q.px, Z = g.z - q.pz;
+    m.x = m.tx = X * c - Z * sn; m.z = m.tz = X * sn + Z * c;
+    m.sp = 0;
+    m.s.holder.position.x = m.x; m.s.holder.position.z = m.z;
+    if (m.ss[0].at) m.ss[0].at.x = null;
+    return true;
+  }
+
   // ---------- the world around ----------
 
   const world = { fights: [], by: null, left: 0 };
@@ -1194,6 +1561,7 @@
 
   D.FPIdle = {
     three: null,
+    hulls: null, // crowd of drawn hulls (D.FPDrive.crowd) that men keep clear of
     init(three) { D.FPIdle.three = three; },
 
     /** Animate one squad. Stands in for D.FPSoldiers.update on each of its men. */
@@ -1201,7 +1569,7 @@
       const lead = ss[0];
       if (dist > FAR + (lead.squadIdle && lead.squadIdle.on ? 6 : 0)) {
         if (lead.squadIdle && lead.squadIdle.on) {
-          lead.squadIdle.on = false;
+          lead.squadIdle.on = lead.squadIdle.aside = false;
           for (const s of ss) { restore(s.idle); calm(s.idle); home(s.idle); s.idle.down = false; s.idle.calm = 0; }
         }
         for (const s of ss) D.FPSoldiers.update(s, dt, speed, aiming);
@@ -1209,6 +1577,7 @@
       }
       if (!K) setup(lead);
       let q = lead.squadIdle;
+      const fresh = !q || !q.on;
       if (!q) {
         q = lead.squadIdle = { on: true, busy: false, alert: 0, tx: 0, tz: -10, scan: 0, hp: u.hp, order: u.order, since: 0, still: 0, yaw: root.rotation.y, px: root.position.x, pz: root.position.z, mx: 0, mz: 0, seen: 0 };
         ss.forEach((s, i) => make(s, i, ss));
@@ -1243,19 +1612,38 @@
       q.busy = moving || aiming || ordered || q.still < 0.6;
 
       const near = dist < NEAR;
+      q.c = c; q.sn = sn; q.dx = X; q.dz = Z;
+      if (fresh || q.vx === undefined) { q.vx = q.vz = q.cx = q.cz = 0; }
+      if (dt > 0) {
+        const kv = 1 - Math.exp(-dt * 10);
+        let vx = X / dt, vz = Z / dt;
+        const v = Math.hypot(vx, vz);
+        if (v > 14) { vx *= 14 / v; vz *= 14 / v; }
+        q.vx += (vx - q.vx) * kv; q.vz += (vz - q.vz) * kv;
+        const kc = 1 - Math.exp(-dt * 4);
+        q.cx += (vx - q.cx) * kc; q.cz += (vz - q.cz) * kc;
+        if (!moving && Math.hypot(q.vx, q.vz) < 0.3) q.vx = q.vz = 0;
+      }
+      gatherHulls(root);
+      q.aside = false;
       for (const s of ss) {
         const m = s.idle;
         if (!s.holder.visible) {
           if (m.w > 0 || m.posed) { restore(m); home(m); m.down = false; }
           calm(m);
+          if (m.dodge && m.dodge.on) home(m);
           continue;
         }
         restore(m);
+        const aside = dodge(m, q, dt, fresh);
+        if (aside && m.dodge.go) q.aside = true;
         stepMan(m, dt, q, near);
+        if (D.FPIdle.hulls) note(m, q);
         const was = s.cur;
         // The man whose muzzle flashes keeps his rifle up while he is firing.
         if (s === lead && aiming && q.clock - q.shotAt < 5 && s.cur !== 'rifle-reload' && (s.still + dt * m.rate) % 9 > 6.2) s.still = 0;
-        D.FPSoldiers.update(s, moving ? dt : dt * m.rate, speed, aiming);
+        const runs = aside ? m.dodge.go : moving;
+        D.FPSoldiers.update(s, runs ? dt : dt * m.rate, aside ? (runs ? Math.max(0.3, m.dodge.sp) : 0) : speed, aiming);
         // Mates setting off together do not march in step.
         if (s.cur !== was) { const a = s.actions[s.cur]; a.time = rnd() * a.getClip().duration; }
         if (m.w > 0) apply(m);
@@ -1275,6 +1663,8 @@
     release(s) {
       const m = s.idle;
       if (!m) return;
+      m.gone = true;
+      if (m.folk) folk.delete(m.folk);
       easeOut(m); restore(m); unmount(m); calm(m);
       m.w = 0; m.low = 0;
     },

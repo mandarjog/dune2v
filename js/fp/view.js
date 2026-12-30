@@ -1327,8 +1327,9 @@
     let best = null;
     let bestT = Infinity;
     const c = new THREE.Vector3();
-    const test = (e, v, r, h) => {
-      c.set(v.obj.position.x, v.obj.position.y + h * 0.5, v.obj.position.z).sub(o);
+    const test = (e, v, r, h, at) => {
+      const p = at || v.obj.position;
+      c.set(p.x, p.y + h * 0.5, p.z).sub(o);
       const t = c.dot(d);
       if (t <= 0 || t > 200) return;
       const miss = Math.sqrt(Math.max(0, c.lengthSq() - t * t));
@@ -1349,6 +1350,10 @@
       const v = units.get(e.id);
       if (!v || !v.obj.visible) continue;
       test(e, v, v.info.radius, v.info.height);
+      // A man who has stepped round a hull still stands for his squad.
+      if (v.parts.soldiers) for (const s of v.parts.soldiers) {
+        if (s.holder.visible && s.idle && s.idle.dodge && s.idle.dodge.on) test(e, v, 0.9, v.info.height, s.holder.getWorldPosition(new THREE.Vector3()));
+      }
     }
     for (const b of exact ? [] : game.buildings) {
       if (b.owner === u.owner || b.hp <= 0 || b.type === 'concrete') continue;
@@ -1612,6 +1617,7 @@
 
   /** Flag parked hulls that overlap a neighbor, so they shuffle apart. */
   function findCramped(dt, me, mp) {
+    if (D.FPIdle) D.FPIdle.hulls = null;
     // On the ground, hulls keep out of one another.
     if (!cmd && !st.flight) {
       const list = [];
@@ -1628,6 +1634,7 @@
         }
       }
       (st.crowd || (st.crowd = D.FPDrive.crowd())).update(list);
+      if (D.FPIdle) D.FPIdle.hulls = D.Crash && me && me.pilot ? st.firm : st.crowd;
     }
     st.crampedIn = (st.crampedIn || 0) - dt;
     if (st.crampedIn > 0) return;
@@ -1968,7 +1975,7 @@
       if (v.parts.soldiers.length && dist < 110) {
         v.animAcc = (v.animAcc || 0) + dt;
         // Distant soldiers animate at a lower rate.
-        if (dist < 40 || v.animAcc > 0.08) {
+        if (dist < 40 || v.animAcc > 0.08 || (v.parts.soldiers[0].squadIdle && v.parts.soldiers[0].squadIdle.aside)) {
           const mps = (moved / D.config.DT_SEC) * F().TILE * (game.speedMult || 1);
           const aiming = !!(u.order && (u.order.type === 'attack' || u.order.type === 'attack-ground')) || v.kick > 0;
           if (D.FPIdle) D.FPIdle.update(v.parts.soldiers, v.animAcc, mps, aiming, u, game, v.obj, terrain, dist);
