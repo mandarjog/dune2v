@@ -201,11 +201,15 @@
           float pitAt(vec2 p) {
             float k = 0.0;
             if (p.x < uPitBox.x || p.y < uPitBox.y || p.x > uPitBox.z || p.y > uPitBox.w) return k;
+            float rag = -1.0;
             for (int i = 0; i < ${PITS}; i++) {
               vec4 c = uPits[i];
               vec2 o = p - c.xy;
               float d = dot(o, o) / max(c.z * c.z, 1e-3);
-              if (d < 1.0) k = max(k, c.w * (1.0 - smoothstep(0.45, 1.0, d)));
+              if (d < 1.0) {
+                if (d > 0.32 && rag < 0.0) rag = 0.38 * smoothstep(0.2, 0.8, vn(p * 1.1) * 0.8 + 0.1 + 0.1 * sin(p.x * 5.1 + p.y * 3.7) * sin(p.y * 4.3 - p.x * 2.9));
+                k = max(k, c.w * (d < 0.32 ? 1.0 : 1.0 - smoothstep(0.0, 0.3, d - 0.32 - rag)));
+              }
             }
             return k;
           }
@@ -617,7 +621,7 @@
              float spVar = mix(0.4, 1.0, spMid) * mix(1.0, sqrt(spN1 / spN0), 0.85);
              // The spread is centred on the old strength, so the average colour of a field holds.
              float spSpan = min(mix(0.62, 0.3, spHeavy), min(spK * 0.75 / spM, (1.0 - spK) / (1.0 - spM))) * spVar;
-             float spD = (spCov - spM) * spSpan;
+             float spD = (spCov - spM) * spSpan * (1.0 - 0.7 * pit);
              float spR = spK + spD;
              // Body of the deposit carries the ripples' own light and shade.
              float spBody = 1.0 + (sl / 0.397 - 1.0) * 0.62;
