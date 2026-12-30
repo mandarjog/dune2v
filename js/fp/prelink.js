@@ -425,6 +425,10 @@
           }
           if (D.AirFight) for (const o of D.AirFight.standIns(foot.owner).slice(1)) if (!o.visible) { const s = one(o); s.userData.shade = true; yield s; }
         } else if (D.AirFight) for (const o of D.AirFight.standIns('player')) if (!o.visible) { const s = one(o); s.userData.shade = true; yield s; }
+        // Painted numbers first show when a flight comes down low over a tank.
+        const crowd = D.CmdUnits && D.CmdUnits.group && D.CmdUnits.group();
+        const nums = crowd && crowd.children && crowd.children.find((o) => o.name === 'numbers' && o.isInstancedMesh);
+        if (nums && !nums.visible) yield one(nums);
         yield* built(S);
         yield* skies();
       }

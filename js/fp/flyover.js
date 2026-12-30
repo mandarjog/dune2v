@@ -1035,6 +1035,7 @@
       if (D.AirGust) D.AirGust.enter(THREE, { game, world: W, scene: S.scene, camera: S.camera, weather: S.weather, sun: S.sun, hemi: S.hemi });
       if (W.scrub) D.AirScrub.enter(THREE, { game, world: W, scene: S.scene, camera: S.camera, renderer: S.renderer, composer: S.composer, fx: S.fx, sun: S.sun, units: S.units, remains: D.FP.command.handles().remains });
       if (D.AirShade) D.AirShade.enter(THREE, { game, world: W, scene: S.scene, camera: S.camera, renderer: S.renderer, composer: S.composer, k: D.FP.command.mood().k });
+      if (D.AirAhead) D.AirAhead.enter(THREE, { game, camera: S.camera, units: S.units, buildings: S.buildings });
       return owner;
     },
 
@@ -1068,6 +1069,7 @@
       if (world.rock) D.AirRock.update(dt, sunX, sunZ);
       if (world.scrub) D.AirScrub.update(dt);
       if (D.AirShade) D.AirShade.update(dt);
+      if (D.AirAhead) D.AirAhead.prepare();
     },
 
     /** Undress the ground for a moment so the command camera can look at it. Call the result to dress it again. */
@@ -1105,6 +1107,7 @@
       W.ground.kit.far.visible = true;
       W.ground.U.uFogOn.value = saved.fog;
       D.CmdUnits.end(0);
+      if (D.AirAhead) D.AirAhead.leave();
       if (D.AirShade) D.AirShade.leave();
       if (W.scrub) D.AirScrub.leave();
       if (D.AirGust) D.AirGust.leave();

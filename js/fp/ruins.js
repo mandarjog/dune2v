@@ -1719,6 +1719,8 @@
     prepare(...a) {
       try { return prepare(...a); } catch (e) { ahead.clear(); return true; }
     },
+    /** Take over what was made ready for this body before asking for its plan (js/fp/airwreck.js). */
+    claim(body) { if (ahead.size) claim(body, true); },
     /** The material of the bed under a ruin, once its grit is drawn. */
     bed(three) { if (!gritPx) return null; THREE = three; return gritMaterial(); },
     fall(...a) {

@@ -246,4 +246,15 @@ describe('preparing what turns up during play', () => {
     begin();
     assert.equal(forgot, 2);
   });
+
+  it('compiles the painted numbers of tanks ahead in flight', () => {
+    const { r, scene, fx, begin, run } = world();
+    const crowd = new THREE.Group(), nums = new THREE.InstancedMesh(new THREE.PlaneGeometry(), new THREE.MeshStandardMaterial(), 8);
+    nums.name = 'numbers'; nums.visible = false; crowd.add(nums); scene.add(crowd);
+    D.CmdUnits = { group: () => crowd };
+    begin.later(scene, { fx, game: { units: [], buildings: [] }, air: true, buildings: new Map() });
+    run(50);
+    assert.equal(warmed(r, nums.material).early, true);
+    assert.equal(nums.visible, false);
+  });
 });

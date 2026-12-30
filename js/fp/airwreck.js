@@ -795,6 +795,30 @@
   }
 
   const blasts = new Map();
+  let laying = []; // heaps still being laid out, with what goes on them once whole
+  let readied = false;
+
+  /** Work out ahead how building view `v` will break, about `ms` milliseconds at a time. True once done. */
+  function prepare(v, ms) {
+    if (!C || api.off || !D.FPRuins || !D.FPRuins.prepare || !D.FPRuins.claim) return true;
+    const obj = v.obj, p = obj.position, cam = C.camera.position, A = v.airWreck;
+    if (!v.airRoof || !v.airRoof.on || v.airRoof.fit || v.airSite || !obj.visible || (A && !A.on)) return true;
+    const dx = cam.x - p.x, dz = cam.z - p.z, d = Math.hypot(dx, dz);
+    if (d > REACH) return true;
+    const s = Math.min(1, 150 / Math.max(d, 1));
+    readied = true;
+    // fall() puts the rooftop plant back before the building breaks.
+    const fit = A ? A.fit : [];
+    for (const F of fit) F.e.o.geometry = F.e.g1;
+    try { return D.FPRuins.prepare(THREE, v, { x: p.x + dx * s, y: cam.y, z: p.z + dz * s }, ms); }
+    finally { for (const F of fit) F.e.o.geometry = F.g || F.e.g1; }
+  }
+  function settle(L) {
+    const { r, P, bind, id } = L;
+    if (P && r.top >= P.top - 0.01) crown(r, P, bind, id);
+    // Low sheet cladding adds little shadow from the air.
+    for (const o of r.grp.children) if (o.material.userData && o.material.userData.kind === 1) { o.castShadow = false; o.userData.flat = true; }
+  }
   function fall(v) {
     if (!C || api.off || !D.FPRuins || !D.FPRuins.kit) return false;
     const obj = v.obj, home = obj.parent, p = obj.position, cam = C.camera.position;
@@ -810,6 +834,7 @@
     const worn = body && body.children.find((c) => c.worn);
     const bind = worn && worn.onBeforeRender;
     const t0 = performance.now();
+    if (body && readied && !v.site && obj.scale.y >= 1) D.FPRuins.claim(body);
     const P = body && D.FPRuins.kit(THREE).planOf(body);
     if (!root) { root = new THREE.Group(); root.name = 'air-ruins'; C.scene.add(root); }
     root.add(obj);
@@ -817,16 +842,16 @@
     const s = Math.min(1, 150 / Math.max(d, 1));
     C.eye.set(p.x + dx * s, cam.y, p.z + dz * s);
     const crowd = D.FPRuins.stats().list.filter((r) => r.obj).length;
-    if (!D.FPRuins.fall(THREE, C.game, v, C.terrain, C.fx, C.eye)) {
+    // The heap stays hidden for a quarter second, so it is laid out over those frames.
+    if (!D.FPRuins.fall(THREE, C.game, v, C.terrain, C.fx, C.eye, !v.site)) {
       home.add(obj);
       return false;
     }
     const list = D.FPRuins.stats().list, r = list[list.length - 1];
     if (A) { pack(A, 0.95); }
-    if (P && r.top >= P.top - 0.01) crown(r, P, bind, v.id);
+    const L = { r, P, bind, id: v.id };
+    if (r.laying) laying.push(L); else settle(L);
     r.W.s.w = -2000;
-    // Low sheet cladding adds little shadow from the air.
-    for (const o of r.grp.children) if (o.material.userData && o.material.userData.kind === 1) { o.castShadow = false; o.userData.flat = true; }
     // The blast breaks out on the far flank, so that it does not hide the fall from the one watching.
     const turn = Math.atan2(-dz, -dx) + (v.id % 2 ? 0.7 : -0.7);
     blasts.set(ev, { r, crowd, bx: Math.cos(turn), bz: Math.sin(turn) });
@@ -882,7 +907,7 @@
 
   const api = {
     stats, off: false, patch, sync, smoke, plan, sizeOf, sitesOf,
-    fall: safe(fall, false), blast: safe(blast, false),
+    fall: safe(fall, false), prepare: safe(prepare, true), blast: safe(blast, false),
     /** ctx: { game, scene, camera, ground(x, z), fx, sun, hemi, dir }. */
     enter(three, ctx) {
       THREE = three; uniforms();
@@ -913,6 +938,11 @@
         C.eye.set(best.x + (cam.x - best.x) * s, cam.y, best.z + (cam.z - best.z) * s);
       }
       D.FPRuins.update(dt);
+      if (laying.length) laying = laying.filter((L) => {
+        if (L.r.laying) return true;
+        if (list.includes(L.r)) try { settle(L); } catch (e) { console.warn('air ruin skipped', e); }
+        return false;
+      });
       for (const r of list) r.W.s.w = -2000;
     },
     leave() {
@@ -920,6 +950,8 @@
       live = new Set();
       blasts.clear();
       if (root) { if (D.FPRuins) D.FPRuins.clear(); root.removeFromParent(); root = null; }
+      else if (readied) D.FPRuins.clear();
+      readied = false; laying = [];
       if (probe) probe.removeFromParent();
       C = null;
     },

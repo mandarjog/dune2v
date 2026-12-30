@@ -146,10 +146,13 @@
       }
     });
     // Found only once a flight comes close enough to see them.
-    K.marks = () => D.FPNumbers.tank('far:' + info.nation + ':' + type, info, () => ({
+    const spotKey = 'far:' + info.nation + ':' + type, spotSrc = () => ({
       at: free[0] && free[0].t.position.toArray(),
       parts: K.parts.map((p, i) => ({ geo: p.geo, host: i ? 1 : 0, m: i ? new THREE.Matrix4().makeTranslation(free[0].t.position) : null, grade: D.FPNumbers.armorGrade })),
-    }));
+    });
+    K.marks = () => D.FPNumbers.tank(spotKey, info, spotSrc);
+    /** Look for those spots for about `ms` milliseconds. True once they are known. */
+    K.marksAhead = (ms) => !D.FPNumbers.prepare || D.FPNumbers.prepare(spotKey, info, spotSrc, ms);
     kinds.set(key, K);
     return K;
   }
@@ -182,7 +185,35 @@
   /** The full model of a vehicle, in the same paint, for close looks from the ornithopter. */
   function nearKind(K) {
     if (K.near !== undefined) return K.near;
+    const job = K.making || makingNear(K);
+    K.making = null;
     K.near = null;
+    let s;
+    do s = job.next(); while (!s.done);
+    return (K.near = s.value);
+  }
+  /** Work on that model for about `ms` milliseconds ahead of need. True once it is ready. */
+  function nearAhead(K, ms) {
+    if (K.near !== undefined) return true;
+    const end = performance.now() + ms;
+    if (!K.making) {
+      if (D.FPWW1.prepare && !D.FPWW1.prepare(K.type, K.owner, false, ms)) return false;
+      K.making = makingNear(K);
+      return false;
+    }
+    for (;;) {
+      let s;
+      try { s = K.making.next(); } catch (e) { K.making = null; throw e; }
+      if (s.done) {
+        K.making = null;
+        K.near = s.value;
+        if (K.near) for (const p of K.near.parts) p.batch.mesh.visible = false;
+        return true;
+      }
+      if (performance.now() > end) return false;
+    }
+  }
+  function* makingNear(K) {
     const src = D.FPWW1.build(K.type, K.owner);
     src.traverse((o) => { if (o.isLOD) o.remove(o.levels[1].object); });
     src.traverse((o) => { if (o.isMesh) for (const k of ['run', 'rim']) o.geometry.deleteAttribute(k); });
@@ -192,14 +223,17 @@
     D.FPWW1.aim(mounts, 0, 0, null);
     for (const m of mounts) if (m.arc) m.t.rotation.y = m.arc[0];
     const free = mounts.filter((m) => !m.arc);
-    const geos = [mergeUnder(src, new Set(free.map((m) => m.t)))].concat(free.map((m) => mergeUnder(m.t, null)).filter(Boolean));
-    if (geos.length !== K.parts.length || !geos[0]) return null;
+    const geos = [mergeUnder(src, new Set(free.map((m) => m.t)))];
+    yield;
+    for (const m of free) { const g = mergeUnder(m.t, null); if (g) geos.push(g); }
+    if (geos.length !== K.parts.length || !geos[0]) { if (K.making) D.FPWW1.numberSpots(src, true); return null; }
+    for (let i = 0; i < geos.length; i++) { yield; geos[i] = withLite(geos[i], K.parts[i].geo); }
+    yield;
     const parts = geos.map((g, i) => {
       const p = K.parts[i];
-      g = withLite(g, p.geo);
       return { path: p.path, geo: g, batch: liteShadow(batch(g, p.batch.mesh.material, true, true)) };
     });
-    return (K.near = { parts, marks: D.FPWW1.numberSpots(src) });
+    return { parts, marks: D.FPWW1.numberSpots(src, true) };
   }
 
   // In a sandstorm, live units seen from the command camera keep more of their form and side color.
@@ -1058,6 +1092,10 @@
       numbers = D.FPNumbers.batch(group);
     },
     group: () => group,
+    /** Work on a vehicle's close-up model ahead of need (js/fp/airahead.js). */
+    nearAhead,
+    /** Let go of close-up models left half built. */
+    dropAhead() { for (const K of kinds.values()) K.making = null; },
     /** Run fn with units drawn in the command view's style even during a flight. */
     asCommand(fn) {
       const eye = air;

@@ -630,9 +630,14 @@
 
   function prepare() {
     if (!C.units) return;
+    C.seeking = false;
     for (const v of C.units.values()) {
       const K = v.obj && v.obj.crowd && v.obj.crowd.K;
-      if (K && !kit.kinds.has(K)) { kindOf(K); return; }
+      if (K && !kit.kinds.has(K)) {
+        // Finding where its numbers go is most of the work, so that is spread over several frames.
+        if (K.marksAhead && !K.marksAhead(1.5)) { C.seeking = true; return; }
+        kindOf(K); return;
+      }
     }
   }
 
@@ -671,7 +676,7 @@
       try {
         choose();
         C.frame++;
-        if (C.frame % 5 === 0) prepare();
+        if (C.frame % 5 === 0 || (C.seeking && C.frame > 5)) prepare();
       } catch (e) { fail(e); }
     },
     leave() {

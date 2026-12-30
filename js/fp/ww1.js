@@ -2527,8 +2527,11 @@
   }
 
   /** Where a model's number goes. */
-  function numberSpots(obj) {
-    return D.FPNumbers.tank(obj.userData.key, obj.userData, spotSource(obj));
+  function numberSpots(obj, shed) {
+    const s = D.FPNumbers.tank(obj.userData.key, obj.userData, spotSource(obj));
+    // Spots are kept for good once found, so the surfaces they were sought on can go.
+    if (shed) built.get(obj.userData.key).parts = null;
+    return s;
   }
   function spotSource(obj) {
     const B = built.get(obj.userData.key);
