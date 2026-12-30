@@ -239,6 +239,8 @@
     new THREE.Matrix4().copy(model.matrixWorld).invert().multiply(gun.matrixWorld).decompose(gunP, gunQ, V());
 
     const speed = s.cur === 'rifle-run' || s.cur === 'rifle-walk' ? s.mps || 0 : 0;
+    // How far down on his belly he was.
+    const gnd = s.idle && s.idle.fight && s.idle.fight.w > 0.5 && s.idle.fight.gnd, belly = gnd ? gnd.u : 0;
     if (s.idle && D.FPIdle) D.FPIdle.release(s);
     if (s.mixer) { delete s.mixer.update; s.mixer.stopAllAction(); }
     if (helm) helm.quaternion.copy(helmQ);
@@ -257,9 +259,9 @@
 
     // Worked out from what killed him, where that is known.
     let own = null;
-    if (live && D.FPFall && D.FPFall.on && fromP.y >= 0.4) {
+    if (live && D.FPFall && D.FPFall.on && (fromP.y >= 0.4 || belly > 0)) {
       const inv0 = toWorld.clone().invert();
-      own = D.FPFall.plan({ three: THREE, off, from, fromP, speed, blow: blowOn(s, toWorld, inv0), room: roomAbout(s, toWorld, inv0, terrain) });
+      own = D.FPFall.plan({ three: THREE, off, from, fromP, speed: belly > 0.3 ? 0 : speed, belly, g, blow: blowOn(s, toWorld, inv0), room: roomAbout(s, toWorld, inv0, terrain) });
       s.fell = own.kind;
     }
 

@@ -5,7 +5,8 @@
  * a few steps, fusses with his rifle or helmet, and after a quiet spell may sit
  * or kneel to rest. Orders, movement and nearby fighting bring him back up.
  * On the move each man carries his rifle his own way and works it with his stride.
- * In a fight each takes his own stance, standing, crouched or kneeling, and works the bolt between shots.
+ * In a fight each takes his own stance, standing, crouched, kneeling or lying prone, and works the bolt between shots.
+ * Under fire men run low, and some throw themselves down at a burst.
  * Poses are solved on the bones after the mixer; the simulation is untouched.
  */
 (function (global) {
@@ -804,6 +805,7 @@
     if (m.rock) D.FPDetour.reset(m.rock);
     m.low = 0; m.rest = null; m.act = null; m.w = 0; m.planted = false; m.tilt = 0;
     if (m.gait) m.gait.w = 0;
+    m.rush = 0;
     dropFight(m);
     m.s.holder.position.x = m.x; m.s.holder.position.z = m.z; m.s.holder.rotation.y = m.yaw;
     if (m.ss[0].at) m.ss[0].at.x = null;
@@ -867,22 +869,30 @@
     const dx = m.tx - m.x, dz = m.tz - m.z, d = Math.hypot(dx, dz);
     let goal = m.tyaw;
     if (g) m.tx = m.x, m.tz = m.z;
-    else if (busy && m.low > 0.3) {
+    else if (proneHeld(m, q, dt)) {
+      // A man on the ground gets his feet under him before he sets off.
+      m.x -= q.mx; m.z -= q.mz;
+      const lag = Math.hypot(m.x - m.homeX, m.z - m.homeZ);
+      if (lag > 1.4) { m.x = m.homeX + ((m.x - m.homeX) / lag) * 1.4; m.z = m.homeZ + ((m.z - m.homeZ) / lag) * 1.4; }
+      m.sp = 0;
+    } else if (busy && m.low > 0.3) {
       // Find his feet before setting off.
       m.x -= q.mx; m.z -= q.mz;
       const lag = Math.hypot(m.x - m.homeX, m.z - m.homeZ);
       if (lag > 2.5) { m.x = m.homeX + ((m.x - m.homeX) / lag) * 2.5; m.z = m.homeZ + ((m.z - m.homeZ) / lag) * 2.5; }
     } else if (d > 0.01 && m.low <= 0.3) {
       let top = busy ? 5 : alert ? 1.8 : 0.7 * Math.min(1.1, m.rate);
+      if (busy && m.fight && m.fight.gnd && m.fight.gnd.lag) top = m.fight.gnd.u > 0 ? 1.5 : 3;
       if (!urgent && d > 0.25) { goal = faceTo(m, m.tx, m.tz); if (Math.abs(wrap(goal - m.yaw)) > 0.8) top = 0; }
       m.sp = toward(m.sp, Math.min(top, d * 2.5 + 0.15), dt * (urgent ? 12 : 2.5));
       const st = Math.min(d, m.sp * dt);
       m.x += (dx / d) * st; m.z += (dz / d) * st;
     } else {
       m.sp = 0;
-      if (d <= 0.01) { m.x = m.tx; m.z = m.tz; }
+      if (d <= 0.01) { m.x = m.tx; m.z = m.tz; if (m.fight && m.fight.gnd) m.fight.gnd.lag = false; }
     }
-    if (busy && m.low <= 0.3 && dt > 0) {
+    if (m.fight && m.fight.gnd && m.fight.gnd.u > 0.12 && !(g && g.go)) m.spin = 0; // no pivoting on his belly
+    else if (busy && m.low <= 0.3 && dt > 0) {
       // Each man comes round on his own spot, easing in and out at his own pace.
       const dy = wrap(goal - m.yaw);
       const top = (g && moving ? 13 : moving ? 10 : 6.5) * m.quick * (0.9 + 0.1 * m.rate);
@@ -1183,7 +1193,7 @@
       battle.seen.add(f);
       if (f.type === 'tracer') {
         const dx = f.x1 - f.x0, dz = f.y1 - f.y0, l = Math.hypot(dx, dz) || 1;
-        L.push({ seq: ++battle.seq, at: now, x: f.x1 * 10, z: f.y1 * 10, dx: dx / l, dz: dz / l, blast: f.wk === 'rocket' ? 0.5 : 0 });
+        L.push({ seq: ++battle.seq, at: now, x: f.x1 * 10, z: f.y1 * 10, dx: dx / l, dz: dz / l, blast: f.wk === 'rocket' ? 0.5 : 0, len: l * 10, src: f.src, owner: f.owner, gun: proneOn() && f.wk === 'bullet' && mounted(game, f.src) });
       } else if (f.type === 'explode') {
         if ((f.impact && f.wk !== 'shell') || f.kill === 'infantry' || f.color === '#c2a05a') continue;
         const p = f.kill === 'building' ? 1.8 : f.kill === 'vehicle' ? 1.4 : f.heavy ? 1.3 : 1;
@@ -1320,12 +1330,14 @@
     for (let f = 0; f < 2; f++) { K.foot[f].copy(P[LEG[f] + 2]); K.footQ[f].copy(Q[LEG[f] + 2]); }
 
     // A man sitting or running gives less.
-    const g = 1 - 0.6 * ease(m.low) * ease(m.w);
     const F = m.fight, knelt = F && F.w > 0 ? F.k : 0;
-    const st = ease(r.stand) * g * (1 - ease(m.low)) * (1 - (knelt ? knelt * Math.min(0.85, F.down * 0.8) : 0));
-    const kick = x[KICK], rock = x[ROCK], hunch = x[HUNCH] * g, duck = x[DUCK] * g, shy = x[SHY] * g;
+    // Lying down, the ground takes most of the blow.
+    const flatK = knelt && F.gnd ? ramp(F.gnd.u, 0.2, 0.8) * knelt : 0;
+    const g = (1 - 0.6 * ease(m.low) * ease(m.w)) * (1 - 0.75 * flatK);
+    const st = ease(r.stand) * g * (1 - ease(m.low)) * (1 - (knelt ? knelt * Math.min(0.85, F.down * 0.8) : 0)) * (1 - flatK);
+    const kick = x[KICK] * (1 - 0.3 * flatK), rock = x[ROCK] * (1 - 0.6 * flatK), hunch = x[HUNCH] * g, duck = x[DUCK] * g, shy = x[SHY] * g;
     const jx = x[JOLTX] * g, jz = x[JOLTZ] * g, tw = x[TWIST] * g;
-    const upper = lerp(0.6, 1, r.stand);
+    const upper = lerp(0.6, 1, r.stand) * (1 - 0.5 * flatK);
 
     // Weight shifts over planted feet.
     const mvx = jx * 0.22 * st, mvz = (jz * 0.22 - rock * 0.025 - hunch * 0.03) * st;
@@ -1524,7 +1536,7 @@
     for (let i = 1; i < LEG[0]; i++) { place(i); Q[i].multiplyQuaternions(Q[PARENT[i]], B[i].quaternion); }
 
     // swing > 0 with the left leg ahead. load peaks just after each footfall.
-    const th = G.ph * TAU, amp = lerp(0.45, 1, run) * S.pump;
+    const th = G.ph * TAU, amp = lerp(0.45, 1, run) * S.pump * (1 + 0.6 * (m.rush || 0));
     const swing = Math.cos(th + 0.3), lag = Math.cos(th - 0.25);
     const load = Math.cos(2 * (th - 0.2 * TAU)), late = Math.cos(2 * (th - 0.2 * TAU) - 0.9);
     const bear = Math.cos(th - 0.2 * TAU); // > 0 over the left foot
@@ -1688,6 +1700,8 @@
     const F = m.fight;
     if (!F) return;
     F.w = 0; F.on = false; F.act = F.next = null; F.down = F.knee = F.rise = 0; F.held = false;
+    const G = F.gnd;
+    if (G) { G.u = G.hug = G.hugK = G.lie = G.aim = G.held = 0; G.want = G.keep = G.dive = G.turn = G.fit = false; }
   }
 
   function mateOf(m) {
@@ -1796,8 +1810,11 @@
 
   /** Advance one fighting man. `runs` when he is on the move. */
   function fightStep(m, dt, q, runs, dist, fresh) {
-    const hot = q.fight && !runs && m.low <= 0.05 && dist < 66;
-    if (!hot && (!m.fight || m.fight.w <= 0)) { if (m.fight) m.fight.on = m.fight.owed = false; return; }
+    const G0p = m.fight && m.fight.gnd;
+    // Caught in the open outside a fight of his own, a man still goes to ground.
+    const cover = !!G0p && (G0p.want || G0p.u > 0);
+    const hot = (q.fight || cover) && !runs && m.low <= 0.05 && dist < 66;
+    if (!hot && (!m.fight || m.fight.w <= 0)) { if (m.fight) m.fight.on = m.fight.owed = false; if (G0p) { G0p.cool -= dt; if (G0p.want && !(G0p.keep && q.fight && (G0p.shuffle += dt) < 1.2)) G0p.want = G0p.keep = false; } return; }
     const F = fighter(m);
     if (hot && !F.on) {
       F.on = true;
@@ -1808,7 +1825,19 @@
         if (fresh || F.pin) { takeStance(F, F.want, true); F.wait = 0; if (fresh) F.w = 1; }
         else { takeStance(F, 'stand', true); F.wait = 0.1 + F.lag * 0.6 + rr(0, 0.4); }
       }
+      if (q.fight && proneOn() && !cover && wantsProne(m, F, q)) {
+        const G = F.gnd;
+        goDown(m, F, 0.35 + F.lag * 0.9 + rr(0, 0.8) + (m.i ? 0.3 : 0), false);
+        G.keep = true; F.want = 'crouch'; F.stay = rr(12, 24);
+        if (fresh && dist > 30) { takeStance(F, 'crouch', true); G.u = 1; G.wait = 0; fitGround(m, q, G); }
+      } else if (F.gnd && F.gnd.pin) { goDown(m, F, 0, false); F.gnd.keep = true; }
     }
+    if (F.gnd) {
+      proneStep(m, F, dt, q, runs, dist);
+      if (F.gnd.u > 0) { F.rise = toward(F.rise, 0, dt / 0.5); F.swing = 0; }
+    }
+    const lying = !!F.gnd && (F.gnd.u > 0 || (F.gnd.want && !F.gnd.turn));
+    const down = !!F.gnd && F.gnd.u > 0;
     if (!hot) F.on = false;
     if (F.owed) { F.owed = false; if (hot) loosed(m); }
 
@@ -1817,13 +1846,28 @@
       F.w = Math.min(1, F.w + dt / (0.3 + F.lag * 0.15));
       // Swinging far round to a new target, a kneeling man comes up off his knee.
       const miss = Math.abs(wrap(m.tyaw - m.yaw));
-      if (miss > 0.9) F.swing = 1; else if (miss < 0.12) F.swing = 0;
-      F.rise = toward(F.rise, F.swing ? 0.75 : 0, dt / (F.swing ? 0.35 : 0.7));
-      if ((F.wait -= dt) <= 0) {
-        if (F.pin) F.want = F.pin;
-        else if ((F.stay -= dt) < 0 && !F.act) { F.want = pickStance(m, F, F.want); F.stay = rr(7, 15); }
-        takeStance(F, F.want);
+      if (down) {
+        if (!F.pin && F.gnd.keep && (F.stay -= dt) < 0 && !F.act) {
+          F.stay = rr(10, 20);
+          if (rnd() < 0.35) { F.gnd.want = F.gnd.keep = false; F.gnd.cool = rr(6, 12); F.want = 'kneel'; }
+        }
+      } else {
+        if (miss > 0.9) F.swing = 1; else if (miss < 0.12) F.swing = 0;
+        F.rise = toward(F.rise, F.swing ? 0.75 : 0, dt / (F.swing ? 0.35 : 0.7));
+        if ((F.wait -= dt) <= 0) {
+          if (F.pin) F.want = F.pin;
+          else if (!lying && (F.stay -= dt) < 0 && !F.act) {
+            F.stay = rr(7, 15);
+            if (wantsProne(m, F, q)) { goDown(m, F, 0.2, false); F.gnd.keep = true; F.stay = rr(12, 24); }
+            else F.want = pickStance(m, F, F.want);
+          }
+          if (!lying) takeStance(F, F.want);
+        }
       }
+    } else if (down) {
+      F.swing = 0;
+      if (F.act) F.cut = Math.min(F.cut, 0.999);
+      F.next = null;
     } else {
       F.swing = 0;
       if (F.act) F.cut = Math.min(F.cut, 0.999);
@@ -1842,12 +1886,13 @@
     F.k = ease(F.w) * far;
     if (F.w <= 0) { dropFight(m); if (m.w <= 0) unmount(m); return; }
     if (F.mix < 1) F.mix = Math.min(1, F.mix + dt / (0.75 / F.pace));
-    const spin = runs ? 0 : Math.abs(m.spin);
+    const spin = runs || down ? 0 : Math.abs(m.spin);
     F.tread = toward(F.tread, ease((spin - 0.8) / 2), dt * 6);
     if (F.tread > 0) { F.trod = (F.trod + dt * (9 + Math.min(spin, 6) * 1.5)) % TAU; if (spin > 0.5) F.trodWay += (Math.sign(m.spin) - F.trodWay) * Math.min(1, dt * 10); }
 
     // Between shots.
     F.since += dt;
+    if (F.next && lying && (F.gnd.u < 1 || F.gnd.hugK > 0 || !F.gnd.want) && F.since > 0.35) F.next = null;
     if (F.next && F.since > 0.35 && !F.act) {
       F.act = F.last = F.next; F.next = null; F.t = 0; F.dur = F.ndur; F.cut = 1;
       F.side = rnd() < 0.5 ? -1 : 1; F.glance = rr(0.35, 0.65);
@@ -1866,9 +1911,32 @@
 
   /** Solve the fighting pose into K.P / K.Q, rifle at K.o / K.q4. */
   function fightPose(m, F) {
+    const G = F.gnd;
+    if (!G || G.u <= 0) { fightSolve(m, F, null); return; }
+    if (!K.pv) { K.pv = [0, 1, 2, 3, 4, 5, 6, 7].map(() => new T.Vector3()); K.bq = NAMES.map(() => new T.Quaternion()); K.bh = new T.Vector3(); K.bo = new T.Vector3(); K.boq = new T.Quaternion(); }
+    // Leaving the stance, carry over how its feet sat on the ground.
+    const carryK = 1 - ramp(G.u, 0, 0.22);
+    if (carryK > 0) {
+      fightSolve(m, F, null);
+      for (let i = 0; i < NB; i++) K.bq[i].copy(K.Q[i]);
+      K.bh.copy(K.P[0]); K.bo.copy(K.o); K.boq.copy(K.q4);
+    }
+    fightSolve(m, F, G);
+    proneTilt(G);
+    if (carryK > 0) {
+      for (let i = 0; i < NB; i++) K.Q[i].slerp(K.bq[i], carryK);
+      K.P[0].lerp(K.bh, carryK);
+      for (let i = 1; i < NB; i++) place(i);
+      K.o.lerp(K.bo, carryK); K.q4.slerp(K.boq, carryK);
+    }
+  }
+
+  function fightSolve(m, F, G) {
     const P = F.P, { Q, P: W } = K;
     common(P);
     stanceBody(P, F, m);
+    const L = G ? ramp(G.u, 0.5, 0.95) : 0, hug = G ? ease(G.hugK) * L : 0;
+    if (G) proneBody(P, F, m);
     const u = F.act ? F.t / F.dur : 0, c = F.act ? ease(F.cut) : 0;
     let off = 0, load = 0, hand = 0, glance = 0, nod = 0, cant = 0, lift = 0;
     let hx = -0.06, hy = 0.07, hz = 0.0, pouch = 0;
@@ -1881,7 +1949,7 @@
       hx = -0.09 + up * 0.04; hy = 0.09 + up * 0.07; hz = 0.02 - back * 0.13;
       nod = 0.12 * off;
       // The body gives a little with each stroke.
-      add(P, 'chestR', 0, -0.1 * back * c);
+      add(P, 'chestR', 0, -0.1 * back * c * (1 - L * 0.7));
       add(P, 'chestR', 1, -0.04 * back * c);
     } else if (F.act === 'peer') {
       // Rifle down from the cheek to look over it along the line.
@@ -1905,20 +1973,30 @@
       nod = 0.4 * load;
     }
     const breath = Math.sin(m.breath * 1.4) * (1 + m.wind);
-    const lead = m.lead;
-    add(P, 'hip', 0, F.sway * 0.025 * (1 - F.knee * 0.6));
-    add(P, 'hip', 1, -0.006 * breath + lift * 0.03 * (F.knee ? 0.5 : 1));
-    add(P, 'chestR', 0, lead * 0.4 + glance * 0.3 + load * 0.3);
-    add(P, 'chestR', 1, -breath * 0.015 - off * 0.08 + load * 0.06);
+    const lead = G ? m.lead * (1 - ramp(G.u, 0, 0.3)) : m.lead;
+    const up = 1 - L;
+    add(P, 'hip', 0, F.sway * 0.025 * (1 - F.knee * 0.6) * up);
+    add(P, 'hip', 1, (-0.006 * breath + lift * 0.03 * (F.knee ? 0.5 : 1)) * up);
+    add(P, 'chestR', 0, lead * 0.4 + (glance * 0.3 + load * 0.3) * (1 - L * 0.8));
+    add(P, 'chestR', 1, -breath * 0.015 - off * 0.08 * (1 - L * 0.5) + load * 0.06);
     add(P, 'chestR', 2, -F.sway * 0.03);
-    const aimYaw = F.aimX + lead * 0.6;
+    const aimYaw = F.aimX + lead * 0.6 + (G ? G.aim : 0);
     const weld = 1 - Math.max(off, load);
     put(P, 'headR', aimYaw + glance + load * 0.25 - 0.08 * weld, 0.06 + 0.1 * weld + nod + F.knee * 0.04, 0.16 * weld + m.style.tilt * 0.5);
 
-    const kn = G0.kneel;
-    G0.kneel = F.knee * G0.w;
-    pose(P, true);
-    G0.kneel = kn;
+    if (G) {
+      // Head up behind the sights; ducked and turned aside under a burst.
+      const way = bell(G.u, 0.3, 0.5, 0.7, 0.95);
+      add(P, 'headR', 1, way * 0.25 + L * (0.0 - nod * 0.5) + hug * 0.7);
+      add(P, 'headR', 0, hug * 0.7 * G.side);
+      P[C.headR] -= glance * 0.4 * L;
+      proneSolve(P, F);
+    } else {
+      const kn = G0.kneel;
+      G0.kneel = F.knee * G0.w;
+      pose(P, true);
+      G0.kneel = kn;
+    }
 
     if (!K.fv) K.fv = [0, 1, 2, 3, 4, 5, 6, 7].map(() => new T.Vector3());
     const [dir, upv, g, tgt, pole, alt, altD, side] = K.fv;
@@ -1927,25 +2005,53 @@
     const S = W[ri], H = W[HEAD], Ch = W[CHEST];
 
     // Shouldered: butt in the pocket, sights under the right eye.
-    dir.set(Math.sin(aimYaw) + glance * 0.35, F.aimY + breath * 0.004 - off * 0.24, Math.cos(aimYaw)).normalize();
+    dir.set(Math.sin(aimYaw) + glance * 0.35, F.aimY + breath * 0.004 - off * 0.24 * (1 - L * 0.85), Math.cos(aimYaw)).normalize();
     side.set(dir.z, 0, -dir.x).normalize();
     g.copy(S).lerp(H, 0.45);
     g.y = Math.max(S.y + 0.03, H.y - 0.1) - off * 0.17;
     g.addScaledVector(dir, 0.31 - off * 0.03);
     upv.set(0, 1, 0).addScaledVector(side, cant);
+    let carryK = 0;
+    if (G) {
+      if (L > 0) {
+        // Prone: butt in the shoulder, cheek down on the stock, elbows under it.
+        alt.copy(S).lerp(H, 0.45);
+        alt.y = Math.max(0.17, H.y - 0.1) - off * 0.04;
+        alt.addScaledVector(dir, 0.25 - off * 0.02);
+        g.lerp(alt, L);
+        if (hug > 0) {
+          alt.set(S.x - 0.08, 0.13, S.z + 0.22);
+          g.lerp(alt, hug); dir.lerp(altD.set(0.35, 0.06, 1).normalize(), hug).normalize();
+          upv.lerp(tgt.set(0.8, 1, 0), hug);
+        }
+      }
+      // On the way down the rifle rides in the right hand, muzzle up and clear.
+      carryK = bell(G.u, 0.05, 0.45, 0.7, 1);
+      if (carryK > 0) {
+        alt.set(S.x - 0.16, Math.max(0.18, S.y - 0.32), S.z + 0.14);
+        g.lerp(alt, carryK); dir.lerp(altD.set(0.05, 0.16, 1).normalize(), carryK).normalize();
+        upv.lerp(tgt.set(-0.3, 1, 0), carryK);
+      }
+    }
     if (load > 0) {
       altD.set(0.55, 0.3, 0.78).normalize();
       alt.set(-0.06, -0.06, 0.27).applyQuaternion(rot(K.q, P[C.chestR] * 0.5, P[C.chestR + 1] * 0.5, 0)).add(Ch);
+      if (L > 0) { alt.set(S.x + 0.02, 0.2, S.z + 0.3); altD.set(0.5, 0.14, 0.85).normalize(); }
       g.lerp(alt, load); dir.lerp(altD, load).normalize();
       upv.lerp(tgt.set(-0.35, 1, 0.1), load);
     }
     gunFrame(K.q4, dir, upv);
     // Keep the fore-end within the left hand's reach.
-    const L = K.limbs[li], most = (L.l1 + L.l2) * lerp(0.93, 0.86, F.brace);
-    const fore = lerp(0.25 - 0.04 * F.brace, 0.3, load);
+    const LA = K.limbs[li], most = (LA.l1 + LA.l2) * lerp(lerp(0.93, 0.86, F.brace), 0.74, L);
+    const fore = lerp(0.25 - 0.04 * F.brace - 0.1 * L, 0.3 - 0.08 * L, load);
     tgt.set(0.03, 0.0, fore).applyQuaternion(K.q4).add(g).sub(W[li]);
     const over = tgt.length() - most;
-    if (over > 0) g.addScaledVector(tgt.normalize(), -over);
+    if (over > 0) g.addScaledVector(tgt.normalize(), -over * (1 - carryK));
+    if (G) {
+      // Keep butt and muzzle out of the sand.
+      const low = Math.min(g.y - dir.y * 0.32 - 0.08, g.y + dir.y * F.len - 0.0);
+      if (low < 0.08) g.y += (0.08 - low) * ramp(G.u, 0, 0.3);
+    }
     K.o.copy(g);
 
     // Right arm, on the grip or working the bolt.
@@ -1954,7 +2060,7 @@
     pole.set(-1, lerp(-0.8, -0.2, F.elbow) * weld - (1 - weld) * 0.9, -0.15);
     if (hand > 0) {
       alt.set(hx, hy, hz).applyQuaternion(K.q4).add(g);
-      if (pouch > 0) alt.lerp(tgt.set(-0.1, 0.1, 0.17).applyQuaternion(Q[HIPS]).add(W[HIPS]), pouch);
+      if (pouch > 0) alt.lerp(L > 0 ? tgt.set(Ch.x - 0.36, 0.14, Ch.z + 0.16) : tgt.set(-0.1, 0.1, 0.17).applyQuaternion(Q[HIPS]).add(W[HIPS]), pouch);
       // The wrist trails the fingers.
       tgt.subVectors(alt, S).normalize();
       alt.addScaledVector(tgt, -0.08);
@@ -1962,7 +2068,11 @@
       wrist.lerp(alt, hand);
       pole.lerp(tgt.set(-1, -0.1 - pouch * 0.5, -0.4), hand);
     }
-    solve(ri, wrist, pole);
+    if (G) {
+      pole.lerp(K.pv[5].set(-0.8, -1 + hand * L * 0.8, -0.1 - hand * L * 0.3), Math.max(carryK, L));
+      if (L > 0 && wrist.y < 0.07) wrist.y = lerp(wrist.y, 0.07, L);
+      prop(ri, wrist, pole, 0.055, L * (1 - hand * 0.8), -1);
+    } else solve(ri, wrist, pole);
     if (hand > 0) Q[ri + 2].slerpQuaternions(K.q2, K.q3.setFromAxisAngle(K.limbs[ri].axis, -0.6).premultiply(Q[ri + 1]), hand);
     else Q[ri + 2].copy(K.q2);
 
@@ -1970,10 +2080,23 @@
     tgt.set(0.03, 0.0, fore).applyQuaternion(K.q4).add(g);
     pole.set(0.4, -1, 0);
     if (F.brace > 0) pole.lerp(alt.subVectors(W[LEG[0] + 1], W[li]).normalize(), 0.9 * F.brace * (1 - load));
-    solve(li, tgt, pole);
+    let plantK = 0;
+    if (G) {
+      // The free hand goes to the ground to take his weight.
+      plantK = bell(G.u, 0.2, 0.5, 0.66, 1);
+      if (plantK > 0) {
+        tgt.lerp(K.pv[5].set(0.22, 0.07, 0.5), plantK);
+        // Swing the hand out and forward on its way, clear of the shoulder.
+        const arc = Math.sin(Math.PI * plantK) * (G.u > 0.6 ? 1 : 0.4);
+        tgt.x += arc * 0.06; tgt.z += arc * 0.08;
+      }
+      pole.lerp(K.pv[5].set(1, -0.6, -0.1), ramp(G.u, 0.2, 0.6));
+      prop(li, tgt, pole, 0.055, ramp(G.u, 0.55, 0.95), 1);
+    } else solve(li, tgt, pole);
     K.a.copy(K.limbs[li].axis).applyQuaternion(Q[li + 1]);
     K.b.set(-0.6, 0.7, 0.3).normalize().applyQuaternion(K.q4);
-    K.a.lerp(K.b, 0.6).normalize();
+    if (plantK > 0) K.b.lerp(K.pv[5].set(-0.1, -0.1, 1).normalize(), plantK).normalize();
+    K.a.lerp(K.b, 0.6 + 0.3 * plantK).normalize();
     K.b.copy(K.limbs[li].axis).applyQuaternion(Q[li + 1]);
     Q[li + 2].premultiply(K.q.setFromUnitVectors(K.b, K.a));
   }
@@ -1998,6 +2121,10 @@
     else { s.rifle.position.lerp(K.a, w); s.rifle.quaternion.slerp(K.q2, w); }
     const low = Math.min(1, F.down) * w;
     if (m.w <= 0 || low > 0) { s.shade.scale.set(1 + low * 0.12, 1, 1 + low * 0.25); s.shade.position.z = -0.06; }
+    if (F.gnd && F.gnd.u > 0) {
+      const L = ramp(F.gnd.u, 0.3, 0.95) * w;
+      s.shade.scale.set(1 + low * 0.12 + L * 0.25, 1, 1 + low * 0.25 + L * 0.75); s.shade.position.z = -0.06 + L * 0.2;
+    }
     F.tip.set(0, 0.07, F.len).applyQuaternion(K.q4).add(K.o);
   }
 
@@ -2021,6 +2148,425 @@
     p.x = lerp(m.x + q.mzx, toRootX(m, F.tip.x, F.tip.z), w);
     p.z = lerp(m.z + q.mzz, toRootZ(m, F.tip.x, F.tip.z), w);
     p.y = lerp(q.mzy, h.position.y + F.tip.y * h.scale.y, w);
+  }
+
+  // ---------- running low under fire ----------
+  // Near fighting a man on the move drops his hips over his planted feet and throws his
+  // chest forward. The feet stay where the clip put them.
+  function rushStep(m, dt, q, runs, dist) {
+    const on = proneOn();
+    if (!on && !(m.rush > 0)) return 0;
+    const near = q.alert > 0 && (q.threat === undefined || q.threat < 7 || q.heat > 0.3 || q.fight);
+    const want = on && runs && near ? (1 - ease((dist - 40) / 14)) * (0.85 + 0.15 * clamp((q.heat || 0) / 1.5 + (q.fight ? 0.6 : 0), 0, 1)) : 0;
+    let r = m.rush || 0;
+    if (want <= 0 && r <= 0) { m.rushIn = 0; return 0; }
+    // Each man ducks in his own time.
+    m.rushIn = (m.rushIn || 0) + dt;
+    if (want > r && r <= 0 && m.rushIn < 0.05 + ((m.ph * 7.7) % 1) * 0.3 + m.i * 0.12) return 0;
+    if (runs) { const fast = ease(((m.s.mps || 0) - 1.5) / 3); m.rushV = r <= 0 ? fast : m.rushV + (fast - m.rushV) * (1 - Math.exp(-dt * 6)); }
+    r = m.rush = toward(r, want, dt / (want > r ? 0.45 : runs ? 1.2 : 0.5));
+    return ease(r);
+  }
+
+  function rush(m, k) {
+    if (k <= 0.001) return;
+    k *= 1 - ease(m.w);
+    if (k <= 0.001) return;
+    const { P, Q } = K, B = m.bones, S = m.style;
+    if (!K.sole) { K.sole = [new T.Vector3(), new T.Vector3()]; K.soleQ = [new T.Quaternion(), new T.Quaternion()]; }
+    if (!K.uq) { K.uq = [0, 1, 2, 3, 4].map(() => new T.Quaternion()); K.uv = [0, 1, 2, 3, 4].map(() => new T.Vector3()); }
+    const [R1, R2, R3, R4] = K.uq, [piv, dir, t0, t1, gp] = K.uv;
+    keepPose(m);
+    P[0].copy(B[0].position); Q[0].copy(B[0].quaternion);
+    for (let i = 1; i < NB; i++) { place(i); Q[i].multiplyQuaternions(Q[PARENT[i]], B[i].quaternion); }
+    for (let f = 0; f < 2; f++) { K.sole[f].copy(P[LEG[f] + 2]); K.soleQ[f].copy(Q[LEG[f] + 2]); }
+    const own = 0.85 + ((m.ph * 3.3) % 1) * 0.3 + (m.i ? 0.08 : -0.04);
+    const a = k * own;
+    P[0].y -= lerp(0.15, 0.13, m.rushV) * a;
+    P[0].z -= 0.04 * a;
+    // How much of the clip's aim he keeps.
+    const aimed = m.gait ? 1 - ease(m.gait.w) : 1;
+    const lean = lerp(0.5, 0.55, m.rushV) * a * (1 - 0.25 * aimed);
+    const ri = ARM[1] + 2, li = ARM[0] + 2;
+    R4.multiplyQuaternions(Q[ri], m.s.rifle.quaternion);
+    dir.set(0, 0, 1).applyQuaternion(R4);
+    gp.copy(m.s.rifle.position).applyQuaternion(Q[ri]).add(P[ri]);
+    const al = t0.subVectors(P[li], gp).dot(dir);
+    const held = ease((0.3 - t0.addScaledVector(dir, -al).length()) / 0.12);
+    tip(R1, 0, lean * 0.55, 0); tip(R2, S.tilt * a, lean * 0.45, 0);
+    place(SPINE); Q[SPINE].premultiply(R1);
+    place(CHEST); Q[CHEST].premultiply(R1).premultiply(R2);
+    // Eyes stay up the line of advance, chin tucked.
+    tip(R3, 0, -lean * 0.8, 0);
+    place(NECK); Q[NECK].premultiply(R1).premultiply(R2).premultiply(K.q.identity().slerp(R3, 0.5));
+    place(HEAD); Q[HEAD].premultiply(R1).premultiply(R2).premultiply(R3);
+    for (let i = ARM[0]; i < LEG[0]; i++) { place(i); Q[i].premultiply(R1).premultiply(R2); }
+    // Bring the rifle back toward level, riding with the shoulders.
+    const keep = held * lerp(0.55, 1, aimed);
+    if (keep > 0.01) {
+      const back = K.uq[4].identity().slerp(K.q.copy(R1).multiply(R2).invert(), keep), now = piv.copy(P[ARM[1]]);
+      t0.subVectors(P[li], now).applyQuaternion(back).add(now);
+      t1.subVectors(P[ri], now).applyQuaternion(back).add(now);
+      rebend(ARM[1], t1, R3.copy(Q[ri]).premultiply(back));
+      rebend(ARM[0], t0, R3.copy(Q[li]).premultiply(back));
+    }
+    for (let f = 0; f < 2; f++) {
+      const i = LEG[f];
+      place(i); place(i + 1); place(i + 2);
+      stride(i, K.sole[f], K.soleQ[f]);
+    }
+    B[0].position.copy(P[0]);
+    for (let i = 1; i < NB; i++) B[i].quaternion.copy(Q[PARENT[i]]).invert().multiply(Q[i]);
+  }
+
+  // ---------- going to ground ----------
+  // Under fire some men lie down to shoot, and men caught by a burst or by heavy fire
+  // throw themselves flat and get up again. The way down runs over one knee, the free
+  // hand and then the chest, and the way up runs back along it. Only in the tank view,
+  // where the drawn hulls are known.
+
+  const proneOn = () => D.FPIdle.prone && !!D.FPIdle.hulls;
+  const PRONE_IN = 44, PRONE_OUT = 50; // metres from the eye
+
+  // Keys along the way down, after the stance he leaves. The right knee and the right
+  // toes keep their place from the kneel on; the hips travel forward over that knee.
+  const WAY = [
+    { u: 0.26, hip: [0.02, 0.5, -0.3], hipR: [-0.25, 0.3, 0], chestR: [-0.4, 0.6, 0],
+      f0: [0.17, ANKLE, 0.06], f1: [-0.1, 0.19, -0.72], r0: [0.1, 0, 0], r1: [-0.1, 1.15, 0], k0: [0.15, 0.7, 1], k1: [-0.2, -1, 0.4] },
+    { u: 0.5, hip: [0.04, 0.4, -0.16], hipR: [-0.2, 1.1, 0.1], chestR: [-0.28, 1.5, 0.12],
+      f0: [0.26, ANKLE + 0.03, -0.12], f1: [-0.08, 0.18, -0.76], r0: [0.25, 0.4, 0], r1: [-0.1, 1.3, 0], k0: [0.8, 0.3, 0.7], k1: [-0.3, -1, 0.2] },
+    { u: 0.72, hip: [0.06, 0.26, -0.08], hipR: [-0.25, 1.35, 0.1], chestR: [-0.3, 1.4, 0.05],
+      f0: [0.42, 0.14, -0.62], f1: [-0.04, 0.15, -0.8], r0: [0.3, 1.0, 0], r1: [-0.1, 1.5, 0], k0: [1, -0.1, 0.3], k1: [-0.5, -0.8, 0] },
+    { u: 0.9, hip: [0.08, 0.14, -0.02], hipR: [-0.3, 1.56, 0.06], chestR: [-0.3, 1.24, 0],
+      f0: [0.54, 0.11, -0.7], f1: [0.0, 0.11, -0.86], r0: [0.3, 1.6, 0], r1: [-0.1, 1.8, 0], k0: [1, -0.25, 0.1], k1: [-1, -0.3, 0] },
+  ];
+  const WAY_KEYS = [['hip', 'hip'], ['hipR', 'hipR'], ['chestR', 'chestR'], ['foot0', 'f0'], ['foot1', 'f1'], ['footR0', 'r0'], ['footR1', 'r1'], ['knee0', 'k0'], ['knee1', 'k1']];
+
+  function proneOf(m, F) {
+    if (F.gnd) return F.gnd;
+    const h = (k) => { const v = Math.sin(m.ph * 3.71 + k * 57.3) * 43758.5453; return v - Math.floor(v); };
+    return (F.gnd = {
+      u: 0, want: false, keep: false, wait: 0, dive: false, hug: 0, hugK: 0, lie: 0, cool: 0, look: 0, turn: false, held: 0, lag: false, shuffle: 0,
+      nerve: h(1), draw: h(2), splay: h(3), cant: (h(4) - 0.5) * 0.16, pace: 0.9 + h(5) * 0.25, side: h(6) < 0.5 ? -1 : 1,
+      gx: 0, gz: 0, gy: 0, fit: false, aim: 0, pin: false,
+    });
+  }
+
+  /** Hermite through the keys, so the body flows from one to the next. */
+  function wayAt(u, base, key, j) {
+    let i = 0;
+    while (i < 3 && u > WAY[i].u) i++;
+    const T_ = (n) => (n <= 0 ? 0 : WAY[Math.min(3, n - 1)].u);
+    const V_ = (n) => (n <= 0 ? base : WAY[Math.min(3, n - 1)][key][j]);
+    const ta = T_(i), tb = T_(i + 1), a = V_(i), b = V_(i + 1), dt = tb - ta;
+    const tan = (n) => (n <= 0 || n >= 4 ? 0 : (V_(n + 1) - V_(n - 1)) / (T_(n + 1) - T_(n - 1)));
+    const s = clamp((u - ta) / dt, 0, 1), s2 = s * s, s3 = s2 * s;
+    return (2 * s3 - 3 * s2 + 1) * a + (s3 - 2 * s2 + s) * dt * tan(i) + (-2 * s3 + 3 * s2) * b + (s3 - s2) * dt * tan(i + 1);
+  }
+
+  /** World position of asset point (ax, az) of man m. */
+  const spot = { x: 0, z: 0 };
+  function spotOf(m, q, ax, az) {
+    const x = toRootX(m, ax, az), z = toRootZ(m, ax, az);
+    spot.x = q.px + x * q.c + z * q.sn; spot.z = q.pz - x * q.sn + z * q.c;
+    return spot;
+  }
+
+  /** Whether there is clear, even ground for man m to lie on. `tight` asks less, for a man already down. */
+  function roomToLie(m, q, tight) {
+    const ter = q.ter;
+    const o = spotOf(m, q, 0.05, 0), X = o.x, Z = o.z;
+    const e = spotOf(m, q, -0.1, 0.75), hx = e.x - X, hz = e.z - Z;
+    const f = spotOf(m, q, 0.3, -0.95), fx = f.x - X, fz = f.z - Z;
+    const pad = tight ? 0.3 : 0.5;
+    for (const h of hulls) {
+      const more = Math.abs(h.v) > 0.5 ? 2.5 : 0;
+      for (let k = -1; k <= 1; k += 0.5) {
+        const px = X + (k < 0 ? -fx * k : hx * k), pz = Z + (k < 0 ? -fz * k : hz * k);
+        if (gap(h, px, pz) < pad + more) return false;
+      }
+    }
+    if (rocks && rockL.length) for (let k = -1; k <= 1; k += 0.5) {
+      const px = X + (k < 0 ? -fx * k : hx * k), pz = Z + (k < 0 ? -fz * k : hz * k);
+      if (D.FPDetour.room(rockL, px, pz, 1) < (tight ? 0.2 : 0.35)) return false;
+    }
+    // Other men, and the ground they lie on.
+    const clearOf = (ox, oz, r) => {
+      for (let k = -1; k <= 1; k += 0.5) {
+        const px = X + (k < 0 ? -fx * k : hx * k), pz = Z + (k < 0 ? -fz * k : hz * k);
+        if (Math.hypot(px - ox, pz - oz) < r) return false;
+      }
+      return true;
+    };
+    for (const o2 of folk) {
+      const om = o2.m;
+      if (om === m || Math.abs(o2.x - X) > 3 || Math.abs(o2.z - Z) > 3 || om.gone || !om.s.holder.visible || q.seen - o2.at > 1500) continue;
+      const G = om.fight && om.fight.gnd;
+      if (G && (G.u > 0 || G.want)) {
+        const oq = om.ss[0].squadIdle;
+        for (let k = -1; k <= 1; k += 0.5) {
+          const p = spotOf(om, oq, 0.1 - 0.2 * k, k * 0.85);
+          if (!clearOf(p.x, p.z, tight ? 0.5 : 0.7)) return false;
+        }
+      } else if (!clearOf(o2.x, o2.z, tight ? 0.4 : 0.65)) return false;
+    }
+    if (tight || !ter || !ter.heightAt) return true;
+    // Not across a ridge or a hollow, nor on a steep face.
+    const y0 = ter.heightAt(X, Z), y1 = ter.heightAt(X + hx, Z + hz), y2 = ter.heightAt(X + fx, Z + fz);
+    const len = Math.hypot(hx - fx, hz - fz), l = Math.hypot(hx, hz) || 1;
+    const sx = (-hz / l) * 0.4, sz = (hx / l) * 0.4;
+    const y3 = ter.heightAt(X + sx, Z + sz), y4 = ter.heightAt(X - sx, Z - sz);
+    return Math.abs(y1 - y2) / len < 0.3 && Math.abs(y3 - y4) / 0.8 < 0.3 && Math.abs(y0 - (y1 + y2) / 2) < 0.08;
+  }
+
+  /** Fit one plane to the ground under a man lying down. */
+  function fitGround(m, q, G) {
+    const ter = q.ter, k = 1 / m.s.holder.scale.y;
+    G.gx = G.gz = G.gy = 0; G.fit = true;
+    if (!ter || !ter.heightAt) return;
+    const at = (ax, az) => { const p = spotOf(m, q, ax, az); return ter.heightAt(p.x, p.z); };
+    const y0 = at(0, 0);
+    const gz = clamp(((at(0, 0.6) - at(0.2, -0.8)) / 1.4) * k * m.s.holder.scale.x, -0.35, 0.35);
+    const gx = clamp(((at(0.45, 0.1) - at(-0.35, 0.1)) / 0.8) * k * m.s.holder.scale.x, -0.35, 0.35);
+    // Rest on the high points rather than sink into them.
+    let lift = -0.03;
+    for (const [ax, az] of [[0.08, 0], [0, 0.3], [0.25, -0.45], [0.3, -0.8], [0.15, 0.55], [-0.3, 0.4]]) lift = Math.max(lift, (at(ax, az) - y0) * k - gx * ax - gz * az);
+    G.gx = gx; G.gz = gz; G.gy = Math.min(0.06, lift * 0.8);
+  }
+
+  /** Whether man m means to fight lying down. */
+  function wantsProne(m, F, q) {
+    if (!proneOn() || F.pin || q.dist > PRONE_IN) return false;
+    const G = proneOf(m, F);
+    if (G.cool > 0) return false;
+    const o = mateOf(m), og = o && o.fight.gnd;
+    let front = 0;
+    for (const s of m.ss) if (s !== m.s && s.holder.visible && s.idle) front = s.idle.z - m.z;
+    let p = 0.5 + (G.nerve - 0.5) * 0.2 + Math.min(0.12, (q.heat || 0) * 0.05);
+    if (m.s.heavy) p += 0.2;
+    if (front > 0.5) p += 0.1; else if (front < -0.5) p -= 0.1;
+    // Mostly one man of a squad lies down while his mate covers him.
+    if (og && (og.want || og.u > 0)) p *= 0.15; else if (o) p += 0.25;
+    return rnd() < p && roomToLie(m, q, false);
+  }
+
+  function goDown(m, F, wait, dive) {
+    const G = proneOf(m, F);
+    G.want = true; G.wait = wait; G.dive = dive; G.turn = false; G.shuffle = 0;
+    if (G.u <= 0) G.fit = false;
+  }
+
+  /** Caught in the open by a burst or a stream of fire: throw down, or hug the ground if already there. */
+  function takeCover(m, k, delay) {
+    if (!proneOn() || !m.s.holder.visible) return;
+    const q = m.ss[0].squadIdle;
+    if (!q || q.moving || q.dist > PRONE_IN || (m.dodge && m.dodge.on && m.dodge.go) || m.low > 0.05 || m.hold) return;
+    const F = fighter(m), G = proneOf(m, F);
+    if (F.pin && !G.pin) return;
+    if (G.u > 0.5 || G.want) { G.hug = Math.max(G.hug, rr(0.8, 1.6) * k); if (!G.keep) G.lie = Math.max(G.lie, rr(1.5, 3)); return; }
+    if (G.cool > 0 || G.u > 0) return;
+    for (const o of m.ss) { const og = o !== m.s && o.idle && o.idle.fight && o.idle.fight.gnd; if (og && og.want) k *= 0.5; }
+    if (rnd() > k * (0.55 + G.nerve * 0.6)) { G.cool = rr(2, 4); return; }
+    if (!roomToLie(m, q, false)) { G.cool = 2; return; }
+    goDown(m, F, delay + rr(0, 0.25) + (m.i ? rr(0.1, 0.35) : 0), true);
+    G.hug = rr(1.2, 2.4);
+    G.lie = rr(2.5, 5);
+    // Some stay down and fight from there.
+    G.keep = !!q.fight && rnd() < 0.3;
+  }
+
+  /** Whether the fire comes from a gun on a vehicle or a turret. */
+  function mounted(game, id) {
+    if (id === undefined || id === null) return false;
+    const U = game.units;
+    for (let i = 0; i < U.length; i++) if (U[i].id === id) { const c = D.config && D.config.units && D.config.units[U[i].type]; return !!c && c.kind !== 'infantry'; }
+    return true;
+  }
+
+  /** Read the fire falling about squad q. */
+  function underFire(ss, q, u, hurt, dt) {
+    q.heat = Math.max(0, (q.heat || 0) - dt * 0.35);
+    if (q.pseq === undefined) q.pseq = battle.seq;
+    if (hurt > 0) q.heat = Math.min(4, q.heat + 0.8);
+    if (q.pseq === battle.seq) return;
+    const L = battle.log, X = q.px, Z = q.pz;
+    for (let i = 0; i < L.length; i++) {
+      const e = L[i];
+      if (e.seq <= q.pseq) continue;
+      const ox = X - e.x, oz = Z - e.z;
+      if (Math.abs(ox) > 30 || Math.abs(oz) > 30) continue;
+      const d = Math.hypot(ox, oz);
+      if (e.dx || e.dz) {
+        if (e.owner === u.owner || e.src === u.id) continue;
+        // How near the line of fire passes.
+        const back = clamp(-(ox * e.dx + oz * e.dz), 0, e.len || 0);
+        const near = Math.hypot(ox + e.dx * back, oz + e.dz * back);
+        if (near > 6) continue;
+        const mg = e.gun;
+        q.heat = Math.min(4, q.heat + (mg ? 1.1 : 0.45) * (1 - near / 9));
+        if (q.heat > (mg ? 1.6 : 2.2) && near < 4) for (const s of ss) takeCover(s.idle, mg ? 0.4 : 0.12, 0.1);
+      } else if (e.blast) {
+        const R = 13 * e.blast;
+        if (d > R * 1.6) continue;
+        q.heat = Math.min(4, q.heat + 1.5);
+        if (d < R) for (const s of ss) takeCover(s.idle, clamp(1.2 - d / R, 0.25, 0.95), 0.05 + d / 60);
+      }
+    }
+    q.pseq = battle.seq;
+  }
+
+  function proneHeld(m, q, dt) {
+    const G = m.fight && m.fight.gnd;
+    if (!G) return false;
+    if (G.u <= 0) { G.held = 0; return false; }
+    if (!q.moving || G.u <= 0.3 || G.held >= 0.4) return false;
+    G.held += dt; G.lag = true;
+    return true;
+  }
+
+  /** Advance the way down or up. */
+  function proneStep(m, F, dt, q, runs, dist) {
+    const G = F.gnd;
+    if (!G) return;
+    G.cool -= dt;
+    if (G.lie > 0) G.lie -= dt;
+    const miss = Math.abs(wrap(m.tyaw - m.yaw));
+    let down = G.want && proneOn();
+    if (!runs && G.u > 0) G.shuffle = 0;
+    if (G.want && !G.pin) {
+      if (!G.keep && G.lie <= 0) G.want = down = false;
+      else if (G.keep && !q.fight) G.want = down = false;
+      else if (dist > PRONE_OUT) G.want = down = false;
+      else if (runs && G.u <= 0 && G.keep && (G.shuffle += dt) < 1.2) { down = false; G.wait = Math.max(G.wait, 0.4 + F.lag * 0.6); } // a step or two in the line
+      else if (runs) { G.want = down = false; G.cool = rr(1, 3); }
+      else if ((G.look -= dt) <= 0 && G.u > 0) { G.look = 0.5; if (!roomToLie(m, q, true)) { G.want = down = false; G.cool = 4; } }
+      if (!G.want) { G.keep = false; G.cool = Math.max(G.cool, rr(5, 10)); }
+    }
+    if (runs) down = false;
+    // A wide turn is made on one knee.
+    if (G.u > 0 && miss > 0.55) G.turn = true;
+    if (G.turn) { down = false; if (G.u <= 0 && miss < 0.15) { G.turn = false; G.wait = rr(0.3, 0.9); G.dive = false; } }
+    if (down && G.u <= 0) {
+      if ((G.wait -= dt) > 0 || F.w < 0.6 || (!G.dive && (miss > 0.2 || F.mix < 1))) down = false;
+      else if (!G.pin && !roomToLie(m, q, false)) { G.want = G.keep = down = false; G.cool = 3; }
+      else if (F.act && !G.dive && G.wait > -0.8) down = false;
+    }
+    if (down) {
+      if (G.u <= 0 || !G.fit) fitGround(m, q, G);
+      // From a kneel the first part of the way is already made.
+      const skip = G.u < 0.26 ? 1 + F.knee * 0.6 : 1;
+      G.u = Math.min(1, G.u + (dt * skip * G.pace) / (G.dive ? 1.1 : 1.5));
+      if (F.act && G.u < 0.9) F.cut = Math.min(F.cut, 0.999);
+    } else if (G.u > 0) {
+      if (F.act) F.cut = Math.min(F.cut, 0.999);
+      const t = runs ? 0.62 : G.turn || dist > PRONE_OUT ? 0.9 : 1.4;
+      G.u = Math.max(0, G.u - (dt * G.pace * (G.u < 0.26 ? 1 + F.knee : 1)) / t);
+      if (G.u <= 0) { G.dive = false; G.fit = false; }
+    }
+    if (G.u >= 0.8 && G.hug > 0) G.hug -= dt;
+    // Back on the sights before the next round leaves.
+    const due = !m.i && q.fight && q.due > 0 && q.due < 0.45;
+    if (due) G.hug = 0;
+    const hug = G.hug > 0 && G.u > 0.6 && !due ? 1 : 0;
+    G.hugK = toward(G.hugK, hug, dt / (hug ? 0.3 : 0.4));
+    if (G.hugK > 0 && F.act) F.cut = Math.min(F.cut, 0.999);
+    G.aim += (clamp(wrap(m.tyaw - m.yaw), -0.3, 0.3) * ramp(G.u, 0.7, 1) - G.aim) * (1 - Math.exp(-dt * 5));
+  }
+
+  /** Lay the way down over the stance in P. */
+  function proneBody(P, F, m) {
+    const G = F.gnd, u = G.u;
+    for (let n = 0; n < WAY_KEYS.length; n++) {
+      const c = C[WAY_KEYS[n][0]], key = WAY_KEYS[n][1];
+      for (let j = 0; j < 3; j++) P[c + j] = wayAt(u, P[c + j], key, j);
+    }
+    // Steps on the way to the kneel.
+    if (u < 0.26) {
+      const s = Math.sin((Math.PI * u) / 0.26);
+      add(P, 'foot1', 1, s * 0.06 * (1 - F.knee));
+    }
+    // The left foot comes off the ground as it is thrown back.
+    add(P, 'foot0', 1, 0.07 * Math.sin(Math.PI * ramp(u, 0.5, 0.74)));
+    const L = ramp(u, 0.6, 0.95), hug = ease(G.hugK);
+    // Each man lies his own way: one knee drawn up, or both legs spread.
+    const draw = G.draw * L;
+    add(P, 'foot1', 0, -0.14 * draw); add(P, 'foot1', 2, 0.2 * draw);
+    add(P, 'knee1', 0, -0.5 * draw); add(P, 'knee1', 1, 0.25 * draw);
+    add(P, 'foot0', 0, 0.08 * G.splay * L);
+    add(P, 'hipR', 0, G.cant * L); add(P, 'hipR', 2, -0.08 * draw);
+    add(P, 'chestR', 0, G.cant * 0.5 * L + G.aim * 0.5);
+    add(P, 'chestR', 1, F.lean * 0.4 * L + hug * 0.16 * L);
+    add(P, 'hip', 1, -0.01 * hug * L);
+    F.down = lerp(F.down, 1.25, ramp(u, 0, 0.5));
+    F.brace *= 1 - ramp(u, 0.2, 0.5);
+  }
+
+  /** Solve a limb so that its middle joint rests at height `floor`, swung toward `pole`. */
+  function prop(i, target, pole, floor, k, out) {
+    const L = K.limbs[i], S = K.P[i];
+    const d = K.pv[0].subVectors(target, S);
+    const len = clamp(d.length(), 0.08, (L.l1 + L.l2) * 0.998);
+    d.normalize();
+    const al = (L.l1 * L.l1 - L.l2 * L.l2 + len * len) / (2 * len), h = Math.sqrt(Math.max(0, L.l1 * L.l1 - al * al));
+    const side = K.pv[1].copy(pole).addScaledVector(d, -pole.dot(d)).normalize();
+    if (k > 0 && h > 0.01) {
+      // The upright within the plane the joint can swing in.
+      const up = K.pv[2].set(0, 1, 0).addScaledVector(d, -d.y), ul = up.length();
+      if (ul > 0.05) {
+        up.multiplyScalar(1 / ul);
+        const ac = K.pv[3].crossVectors(d, up);
+        // Swing to the outer side of the body, whichever way the limb points.
+        const sgn = ac.x * out + ac.z * 0.15 < 0 ? -1 : 1;
+        const c = clamp((floor - (S.y + d.y * al)) / (h * ul), -1, 1);
+        const want = K.pv[4].copy(up).multiplyScalar(c).addScaledVector(ac, sgn * Math.sqrt(1 - c * c));
+        side.lerp(want, k);
+        if (side.lengthSq() < 1e-4) side.copy(want);
+        side.normalize();
+      }
+    }
+    solve(i, target, side);
+  }
+
+  /** Body on the way down, solved over level ground. */
+  function proneSolve(P, F) {
+    const { Q, P: W } = K, G = F.gnd, u = G.u;
+    vecAt(W[HIPS], P, 'hip');
+    rotAt(Q[HIPS], P, 'hipR');
+    rotAt(Q[CHEST], P, 'chestR');
+    Q[SPINE].slerpQuaternions(Q[HIPS], Q[CHEST], 0.5);
+    rotAt(Q[HEAD], P, 'headR');
+    Q[NECK].slerpQuaternions(Q[CHEST], Q[HEAD], lerp(0.4, 0.6, ramp(u, 0.4, 0.9)));
+    for (let i = 1; i <= 4; i++) place(i);
+    const free = 1 - ramp(u, 0, 0.2);
+    if (free > 0) {
+      let sink = 0;
+      for (let f = 0; f < 2; f++) {
+        const i = LEG[f], L = K.limbs[i], t = vecAt(K.f, P, 'foot' + f);
+        place(i);
+        const dx = t.x - W[i].x, dz = t.z - W[i].z, r = (L.l1 + L.l2) * 0.985;
+        sink = Math.max(sink, W[i].y - (t.y + Math.sqrt(Math.max(0.01, r * r - dx * dx - dz * dz))));
+      }
+      if (sink > 0) for (let i = 0; i <= 4; i++) W[i].y -= Math.min(sink, 0.2) * free;
+    }
+    for (let f = 0; f < 2; f++) {
+      const i = LEG[f], t = vecAt(K.f, P, 'foot' + f);
+      place(i);
+      const lie = f ? ramp(u, 0.55, 0.9) : ramp(u, 0.55, 0.85);
+      prop(i, t, vecAt(K.g, P, 'knee' + f), 0.085, lie, f ? -1 : 1);
+      rotAt(Q[i + 2], P, 'footR' + f);
+      // Lying, the toes turn outward and the instep lies toward the ground.
+      if (lie > 0) Q[i + 2].slerp(K.q.copy(Q[i + 1]).multiply(rot(K.q2, 0, 0.95, 0)).multiply(K.q3.setFromAxisAngle(K.limbs[i].axis, f ? -0.7 : 0.7)), lie);
+    }
+  }
+
+  /** Tilt the solved body onto the ground it lies on. */
+  function proneTilt(G) {
+    const k = ramp(G.u, 0.15, 0.8);
+    if (k <= 0 || (!G.gx && !G.gz && !G.gy)) return;
+    const { Q, P: W } = K;
+    const tq = K.q.setFromUnitVectors(K.a.set(0, 1, 0), K.b.set(-G.gx * k, 1, -G.gz * k).normalize());
+    for (let i = 0; i < NB; i++) { W[i].applyQuaternion(tq); W[i].y += G.gy * k; Q[i].premultiply(tq); }
+    K.o.applyQuaternion(tq); K.o.y += G.gy * k; K.q4.premultiply(tq);
   }
 
   // ---------- keeping clear of hulls ----------
@@ -2570,6 +3116,7 @@
     }
     const F = world.fights;
     for (let i = 0; i < F.length; i += 2) see(F[i], F[i + 1], FIGHT_R);
+    q.threat = best;
     if (best < 1e9) {
       q.alert = 8;
       const X = D.FPFrame.toWorldX(bx) - root.position.x, Z = D.FPFrame.toWorldZ(by) - root.position.z;
@@ -2580,6 +3127,7 @@
 
   D.FPIdle = {
     three: null,
+    prone: true, // men go to ground and run low under fire, where hulls are known
     hulls: null, // crowd of drawn hulls (D.FPDrive.crowd) that men keep clear of
     init(three) { D.FPIdle.three = three; },
 
@@ -2620,7 +3168,8 @@
       if ((q.scan -= dt) <= 0) { q.scan = rr(0.4, 0.6); danger(q, u, game, root); }
       if (u.hp < q.hp - 0.01 || aiming) q.alert = 8;
       q.fight = engaged(q, u, game, aiming, dt);
-      feel(ss, q, u, game, root, u.hp < q.hp - 0.01 ? q.hp - u.hp : 0, dt);
+      q.hurtNow = u.hp < q.hp - 0.01 ? q.hp - u.hp : 0;
+      feel(ss, q, u, game, root, q.hurtNow, dt);
       q.hp = u.hp;
 
       const moving = (q.moving = speed > 0.2);
@@ -2654,6 +3203,8 @@
       }
       gatherHulls(root, game);
       gatherRocks(q, terrain, game);
+      q.ter = terrain; q.dist = dist;
+      if (proneOn()) { if (fresh) { q.pseq = undefined; q.heat = 0; } underFire(ss, q, u, q.hurtNow, dt); }
       q.aside = false;
       let away = false;
       for (const s of ss) {
@@ -2686,6 +3237,7 @@
         footing(m, dt, runs);
         if (m.w > 0) apply(m);
         strideLife(m, dt, runs, q, aiming, dist);
+        rush(m, rushStep(m, dt, q, runs, dist));
         leadTurn(m, dt, q);
         if (fights) fightApply(m);
         react(m, dt, q);
@@ -2765,7 +3317,15 @@
     drill(s, kind, act) {
       if (!s.idle) return;
       const F = fighter(s.idle);
-      if (kind) { F.pin = kind === 'any' ? null : kind; if (F.pin) { F.want = F.pin; F.wait = 0; } }
+      if (kind === 'prone' || kind === 'dive') {
+        const G = proneOf(s.idle, F);
+        F.pin = F.want = F.w > 0 ? F.to : 'stand'; F.wait = 0;
+        goDown(s.idle, F, 0, kind === 'dive'); G.pin = G.keep = true;
+        if (kind === 'dive') G.hug = 1.6;
+      } else if (kind) {
+        if (F.gnd && (F.gnd.pin || kind !== 'any')) F.gnd.pin = F.gnd.want = F.gnd.keep = false;
+        F.pin = kind === 'any' ? null : kind; if (F.pin) { F.want = F.pin; F.wait = 0; }
+      }
       if (act) { F.act = null; F.next = act; F.ndur = act === 'reload' ? 1.9 : act === 'bolt' ? 1.1 : 1.3; F.since = 1; F.stay = 99; }
     },
 

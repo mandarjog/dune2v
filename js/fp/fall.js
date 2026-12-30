@@ -147,9 +147,98 @@
    * Work out one fall. c: { three, off, from, fromP, speed, blow: {kind, power, dx, dz} in
    * asset space or null, room(x, z, passing) -> clearance in metres }. Returns a table of poses.
    */
+  /**
+   * A man killed lying down, or on his way there. The pose on screen already follows the
+   * slope, so it is first stood back on level ground; the player tilts it again.
+   */
+  function slump(c) {
+    const { V, Q, Y } = K, { off, from, fromP, g } = c, B = c.blow;
+    const fk = (Qs, P, W, WQ) => {
+      W[0].copy(P); WQ[0].copy(Qs[0]);
+      for (let b = 1; b < NB; b++) { W[b].copy(off[b]).applyQuaternion(WQ[UP[b]]).add(W[UP[b]]); WQ[b].multiplyQuaternions(WQ[UP[b]], Qs[b]); }
+    };
+    const W0 = off.map(V), WQ0 = off.map(Q);
+    fk(from, fromP, W0, WQ0);
+    const along = V().set(W0[4].x - W0[0].x, 0, W0[4].z - W0[0].z);
+    if (along.lengthSq() < 1e-4) along.set(0, 0, 1);
+    along.normalize();
+    const left = V().set(along.z, 0, -along.x);
+    const G = (a, l) => (g ? g(fromP.x + along.x * a + left.x * l, fromP.z + along.z * a + left.z * l) : 0);
+    const ga = clamp((G(0.6, 0) - G(-0.8, 0)) / 1.4, -0.35, 0.35), gl = clamp((G(0.1, 0.4) - G(0.1, -0.4)) / 0.8, -0.35, 0.35);
+    const nrm = V().set(-(along.x * ga + left.x * gl), 1, -(along.z * ga + left.z * gl)).normalize();
+    const level = Q().setFromUnitVectors(nrm, Y);
+    const ground0 = G(0, 0);
+    const blast = !!B && B.kind === 'blast', rocket = !!B && B.kind === 'rocket';
+    let dx = B ? B.dx : 0, dz = B ? B.dz : 0;
+    if (!dx && !dz) { dx = -along.x; dz = -along.z; }
+    let go = blast ? rnd(0.5, 0.9) : rocket ? 0.15 : 0.05;
+    if (c.room && go > 0.1) while (go > 0.1 && Math.min(c.room(fromP.x + dx * go, fromP.z + dz * go), c.room(fromP.x + dx * go + along.x * 0.6, fromP.z + dz * go + along.z * 0.6)) < 0.3) go *= 0.5;
+    const lift = blast ? rnd(0.12, 0.22) : 0;
+
+    const eul = new T.Euler();
+    const bend = (out, x, y, z) => out.setFromEuler(eul.set(x, y, z, 'YXZ'));
+    // Where he ends: chest flat, cheek to the ground, arms fallen loose.
+    const yaw = Math.atan2(along.x, along.z), side = coin();
+    const Q1 = off.map(Q);
+    Q1[0].setFromAxisAngle(Y, yaw + rnd(-0.1, 0.1)).multiply(Q().setFromAxisAngle(K.X, Math.PI / 2)).multiply(Q().setFromAxisAngle(Y, side * rnd(0, 0.25)));
+    bend(Q1[1], -0.02, 0, rnd(-0.1, 0.1)); bend(Q1[2], -0.04, rnd(-0.15, 0.15), rnd(-0.1, 0.1));
+    const look = side * rnd(0.9, 1.25);
+    bend(Q1[3], -0.05, look * 0.4, 0); bend(Q1[4], -0.1, look * 0.6, rnd(-0.15, 0.15));
+    const P1 = V().set(fromP.x + dx * go, 0.15, fromP.z + dz * go);
+    const W1 = off.map(V), WQ1 = off.map(Q);
+    fk(Q1, P1, W1, WQ1);
+    const dir = (a, o, sg) => V().addScaledVector(along, -Math.cos(a)).addScaledVector(left, Math.sin(a) * sg * o);
+    for (const [b, sg, arm] of [[5, 1, true], [8, -1, true], [11, 1, false], [14, -1, false]]) {
+      const l1 = off[b + 1].length(), l2 = off[b + 2].length(), r1 = off[b + 1].clone().normalize(), r2 = off[b + 2].clone().normalize();
+      const hinge = V().set(arm ? 1 : -1, 0, 0);
+      let a1, a2;
+      if (arm) { a1 = rnd(1.5, 2.4); a2 = a1 + rnd(0.3, 1.1); }
+      else if (sg === side && Math.random() < 0.6) { a1 = rnd(0.5, 0.8); a2 = a1 - rnd(0.8, 1.2); }
+      else { a1 = rnd(0.15, 0.35); a2 = a1 + rnd(-0.1, 0.15); }
+      const S = W1[b];
+      const E = dir(a1, 1, sg).multiplyScalar(l1).add(S); E.y = arm ? 0.07 : 0.09; E.sub(S).setLength(l1).add(S);
+      const H = dir(a2, 1, sg).multiplyScalar(l2).add(E); H.y = arm ? 0.06 : 0.13; H.sub(E).setLength(l2).add(E);
+      const u1 = E.clone().sub(S).normalize(), u2 = H.clone().sub(E).normalize();
+      // Hinge across the limb, on the side the joint bends.
+      const d = H.clone().sub(S).normalize(), e = u1.clone().addScaledVector(d, -u1.dot(d));
+      if (e.lengthSq() < 1e-4) e.copy(left).multiplyScalar(sg);
+      const n = V().crossVectors(d, e.normalize()).normalize();
+      frame(WQ1[b], r1, hinge, u1, n); frame(WQ1[b + 1], r2, hinge, u2, n);
+      Q1[b].copy(WQ1[UP[b]]).invert().multiply(WQ1[b]);
+      Q1[b + 1].copy(WQ1[b]).invert().multiply(WQ1[b + 1]);
+      if (arm) bend(Q1[b + 2], 0.2, 0, 0); else bend(Q1[b + 2], 0.9, 0, 0);
+    }
+    const fallT = blast ? 0.5 : rnd(0.32, 0.45), dur = fallT + 0.45;
+    const n = Math.ceil(dur * HZ) + 2, tq = new Float32Array(n * NB * 4), tp = new Float32Array(n * 3);
+    const q0 = from[0].clone().premultiply(level), y0 = Math.max(0.13, fromP.y - ground0);
+    const q = Q(), j = Q(), P = V();
+    // The first jolt, along the blow.
+    const jz = dx * along.x + dz * along.z, jx = dx * left.x + dz * left.z;
+    for (let i = 0; i < n; i++) {
+      const t = i / HZ, u = clamp(t / fallT, 0, 1), k = blast ? sm(u) : u * u * (1.6 - 0.6 * u);
+      const after = Math.max(0, t - fallT), kick = after > 0 ? Math.exp(-after * 10) * Math.sin(after * 24) : 0;
+      const hit = Math.sin(Math.PI * Math.min(1, t / 0.25));
+      const e = 1 - (1 - u) * (1 - u);
+      P.set(fromP.x + dx * go * e, y0 + (P1.y - y0) * k + lift * Math.sin(Math.PI * u) + 0.012 * Math.max(0, kick), fromP.z + dz * go * e);
+      for (let b = 0; b < NB; b++) {
+        if (i === 0) { from[b].toArray(tq, b * 4); continue; }
+        const kb = b === 0 ? sm(u * 1.2) : b > 10 ? sm((t - 0.08) / (fallT + 0.15)) : b > 4 ? sm((t - 0.04) / (fallT + 0.05)) : k;
+        q.slerpQuaternions(b ? from[b] : q0, Q1[b], kb);
+        if (b === 2) q.multiply(bend(j, jz * 0.12 * hit - kick * 0.04, jx * 0.1 * hit, 0));
+        if (b === 4) q.multiply(bend(j, jz * 0.3 * hit + kick * 0.1, 0, 0));
+        q.toArray(tq, (i * NB + b) * 4);
+      }
+      if (i === 0) P.copy(fromP); else P.y += ground0 * (1 - sm(t / 0.3));
+      P.toArray(tp, i * 3);
+    }
+    const v = blast ? 1.4 : 0.5;
+    return { q: tq, p: tp, n, dur, land: fallT, kind: blast ? 'blast' : 'slump', prone: true, go, dx, dz, vx: dx * v, vz: dz * v, vy: blast ? 1.2 : 0.2, F: { from: 0, rush: [0, 0, 1], to: (n - 1) / HZ, lift: 0, fwd: true } };
+  }
+
   function plan(c) {
     kit(c.three);
     const { V, Q, Y } = K;
+    if (c.belly > 0.4 || (c.belly > 0 && c.fromP.y < 0.4)) return slump(c);
     const { off, from, fromP, speed } = c, B = c.blow;
     const W0 = off.map(V), WQ0 = off.map(Q);
     const fk = (Qs, P, W, WQ) => {
@@ -161,7 +250,7 @@
     // Which way his body faces now.
     const lx = V().set(1, 0, 0).applyQuaternion(WQ0[0]), cx = V().set(1, 0, 0).applyQuaternion(WQ0[2]);
     const yaw0 = Math.atan2(-(lx.z + cx.z), lx.x + cx.x);
-    const h0 = fromP.y, low = h0 < 0.75, seated = h0 < 0.4;
+    const h0 = fromP.y, low = h0 < 0.75, seated = h0 < 0.4 && !c.belly;
 
     const blast = !!B && B.kind === 'blast', rocket = !!B && B.kind === 'rocket';
     const runs = speed > 2.5 && !seated;
