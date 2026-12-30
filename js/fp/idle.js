@@ -1567,6 +1567,18 @@
     return best;
   }
 
+  /**
+   * The view has dropped the models of a squad that still lives, as when the player leaves it.
+   * Nothing else would ever let go of its record, and on the next visit that stale record
+   * would be found ahead of the squad's new one.
+   */
+  function forget(q) {
+    if (!q.marked || q.u.hp <= 0) return;
+    q.marked = false;
+    marked.splice(marked.indexOf(q), 1);
+    for (const [id, e] of shells) if (e.q === q) shells.delete(id);
+  }
+
   // ---------- the world around ----------
 
   const world = { fights: [], by: null, left: 0 };
@@ -1708,7 +1720,8 @@
       }
       if (away && !q.marked) {
         for (let i = marked.length - 1; i >= 0; i--) { const o = marked[i]; if (o.game !== game || !o.on || (o.u.hp <= 0 && q.seen - o.seen > 2000) || (o.u.hp > 0 && !o.ss.some((e) => offBy(e.idle) > 0))) { o.marked = false; marked.splice(i, 1); } }
-        q.marked = true; q.u = u; q.ss = ss; q.game = game; marked.push(q); }
+        q.marked = true; q.u = u; q.ss = ss; q.game = game; marked.push(q);
+        if (!q.watched) { q.watched = true; root.addEventListener('removed', () => forget(q)); } }
       // Shots leave from where the first man stands.
       if (q.muzzle === undefined) {
         q.muzzle = root.getObjectByName('muzzle') || null;

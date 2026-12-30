@@ -796,6 +796,9 @@
     muzzle(root, -0.5, 1.4, -1.0);
     root.userData = { eye: [0, 1.7, 0], radius: 1.3, height: 1.9, len: 2.5, infantry: true };
     root.soldiers = soldiers;
+    // three.js gives each drawn skeleton a bone texture and keeps it until told otherwise.
+    // Should the squad be drawn again, three.js makes a new one.
+    root.addEventListener('removed', () => root.traverse((o) => { if (o.isSkinnedMesh && o.skeleton) o.skeleton.dispose(); }));
     return root;
   }
 

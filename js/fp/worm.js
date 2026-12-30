@@ -925,11 +925,12 @@
         cols: new Float64Array(15), flow: 0, swell: 0, heaped: 0, push: 0, air: null, freed: false,
       };
       // Leaving the view drops the group without disposing it.
-      group.addEventListener('removed', () => freeSand(v));
+      group.addEventListener('removed', () => D.FPWorm.dispose(v));
       return v;
     },
 
     dispose(v) {
+      if (v.freed) return; // once only, or the same material would be pooled twice
       v.tube.geometry.dispose();
       // Kept for the next worm, so the hide's program is not compiled again.
       if (shared.spare.length < 2) shared.spare.push(v.tube.material);

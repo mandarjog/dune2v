@@ -262,6 +262,19 @@ describe('soldier turning and combat reactions', () => {
       assert.ok(Math.hypot(end.x - fly.x, end.z - fly.z) < 0.01);
     });
 
+    it('forgets a living squad once the view drops its models', () => {
+      const t = stage([tank(50, 50.5, 0.7)]), scene = new THREE.Scene();
+      scene.add(t.root);
+      t.run(30, 0);
+      const shell = { id: 78, tx: 5, ty: 5 };
+      t.game.projectiles = [shell];
+      assert.ok(D.FPIdle.shellAt(shell, t.u));
+      scene.remove(t.root);
+      assert.equal(D.FPIdle.shellAt(shell, t.u), null);
+      assert.equal(D.FPIdle.shellAt({ id: 79, tx: 5, ty: 5 }, t.u), null);
+      assert.equal(D.FPIdle.shotAt(50, 50), null);
+    });
+
     it('leaves shots at men in their places alone', () => {
       const t = stage([tank(60, 58, 0)]);
       t.u.x = 9; t.u.y = 9;
