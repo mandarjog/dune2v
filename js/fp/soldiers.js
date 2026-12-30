@@ -173,7 +173,58 @@
    * Take over a man's bones and rifle for his fall. `set` maps clip names to
    * clips; `terrain` gives ground heights. Returns how long it lasts.
    */
-  function beginFall(s, set, terrain) {
+  /** Clearance about a falling man, in his own frame: mates, hulls and stones. */
+  function roomAbout(s, toWorld, inv, terrain) {
+    const others = [], near = [], w = new THREE.Vector3(), e = toWorld.elements;
+    for (const m of s.mates || []) {
+      if (m === s || !m.holder.visible) continue;
+      if (m.lain) others.push(m.lain.map((p) => p.clone().applyMatrix4(inv)));
+      else { const p = m.holder.getWorldPosition(new THREE.Vector3()).applyMatrix4(inv); others.push([p, p]); }
+    }
+    const crowd = D.FPIdle && D.FPIdle.hulls;
+    if (crowd && crowd.gather) for (const q of crowd.gather({ x: e[12], z: e[14], near: [] })) {
+      if (q.hl && Math.hypot(q.x - e[12], q.z - e[14]) < q.hl + 6) near.push(q);
+    }
+    const lead = (s.mates && s.mates[0]) || s;
+    const F = D.FPDetour && terrain ? D.FPDetour.read(terrain, 'ground', lead.field) : null;
+    const stones = F ? F.near(e[12], e[14], 5, []) : [];
+    if (!others.length && !near.length && !stones.length) return null;
+    return (x, z, passing) => {
+      let m = 9;
+      // On the way down he may pass close by a mate who is falling too.
+      for (const o of others) m = Math.min(m, segDist(x, z, o[0].x, o[0].z, o[1].x, o[1].z) + (passing ? 0.2 : -0.1));
+      if (!near.length && !stones.length) return m;
+      w.set(x, 0, z).applyMatrix4(toWorld);
+      for (const q of near) {
+        const c = Math.cos(q.heading), n = Math.sin(q.heading), dx = w.x - q.x, dz = w.z - q.z;
+        m = Math.min(m, Math.max(Math.abs(dx * c + dz * n) - q.hl, Math.abs(dz * c - dx * n) - q.hw));
+      }
+      if (stones.length) m = Math.min(m, D.FPDetour.room(stones, w.x, w.z, 2) + 0.1);
+      return m;
+    };
+  }
+
+  /** The killing blow as this man feels it, in his own frame. */
+  function blowOn(s, toWorld, inv) {
+    const B = D.FPFall.blow(s);
+    if (!B) return null;
+    let dx = B.dx, dz = B.dz;
+    if (B.kind === 'blast') {
+      // Thrown along the shell's flight and outward from where it burst.
+      const e = toWorld.elements, ox = e[12] - B.x, oz = e[14] - B.z, l = Math.hypot(ox, oz);
+      if (l > 0.3) {
+        const k = dx || dz ? Math.min(1.6, 0.45 + l * 0.25) : 1;
+        dx += (ox / l) * k; dz += (oz / l) * k;
+      }
+    }
+    const l = Math.hypot(dx, dz);
+    if (l < 1e-3) return { kind: B.kind, power: B.power, dx: 0, dz: 0 };
+    const v = new THREE.Vector3(dx / l, 0, dz / l).transformDirection(inv);
+    const m = Math.hypot(v.x, v.z) || 1;
+    return { kind: B.kind, power: B.power * (B.kind === 'blast' ? Math.max(0.6, 1 - Math.hypot(toWorld.elements[12] - B.x, toWorld.elements[14] - B.z) / 25) : 1), dx: v.x / m, dz: v.z / m };
+  }
+
+  function beginFall(s, set, terrain, live) {
     const V = () => new THREE.Vector3(), Qn = () => new THREE.Quaternion();
     const tmp = { v: V(), q: Qn() }, Y = new THREE.Vector3(0, 1, 0);
     const h = s.holder, model = s.model, gun = s.rifle;
@@ -204,26 +255,35 @@
       return (terrain.heightAt(wx, wz) - e[13]) / e[5];
     };
 
+    // Worked out from what killed him, where that is known.
+    let own = null;
+    if (live && D.FPFall && D.FPFall.on && fromP.y >= 0.4) {
+      const inv0 = toWorld.clone().invert();
+      own = D.FPFall.plan({ three: THREE, off, from, fromP, speed, blow: blowOn(s, toWorld, inv0), room: roomAbout(s, toWorld, inv0, terrain) });
+      s.fell = own.kind;
+    }
+
     // Choose a fall unlike the last one. Runners go down forwards.
     const names = Object.keys(set);
     const low = fromP.y < 0.72;
     const n = names.length * 2;
-    let pick = (lastFall + 1 + Math.floor(Math.random() * 3)) % n;
-    if (lastFall >= 0 && n > 2 && pick >> 1 === lastFall >> 1 && Math.random() < 0.7) pick = (pick + 2) % n;
+    let pick = own ? 0 : (lastFall + 1 + Math.floor(Math.random() * 3)) % n;
+    if (!own && lastFall >= 0 && n > 2 && pick >> 1 === lastFall >> 1 && Math.random() < 0.7) pick = (pick + 2) % n;
     // Runners pitch forwards; seated men slump back.
     const seated = fromP.y < 0.4;
-    if (speed > 2.5 || seated) for (let i = 0; i < n; i++, pick = (pick + 1) % n) {
+    if (own) for (let i = 0; i < names.length; i++) if (fallTable(set[names[i]], names[i], 0).F.fwd === own.prone) { pick = i * 2; break; }
+    if (!own && (speed > 2.5 || seated)) for (let i = 0; i < n; i++, pick = (pick + 1) % n) {
       if (pick !== lastFall && fallTable(set[names[pick >> 1]], names[pick >> 1], pick & 1).F.fwd === !seated) break;
     }
-    lastFall = pick;
-    const name = names[pick >> 1], tab = fallTable(set[name], name, pick & 1), F = tab.F;
+    if (!own) lastFall = pick;
+    const name = names[pick >> 1], tab = own || fallTable(set[name], name, pick & 1), F = tab.F;
     s.cur = name;
 
     // Join the fall no higher than the hips already are.
     const P = V(), Q = BONES.map(Qn), W = BONES.map(V), WQ = BONES.map(Qn);
     const runs = speed > 2.5;
-    let t0 = F.from + (runs && F.fwd ? Math.min(0.35, F.to / 4) : 0);
-    if (low) {
+    let t0 = own ? 0 : F.from + (runs && F.fwd ? Math.min(0.35, F.to / 4) : 0);
+    if (low && !own) {
       while (t0 < F.to - 0.5) { sample(tab, t0, null, P, tmp); if (P.y <= fromP.y + 0.02) break; t0 += 1 / HZ; }
       // Past the kick of the legs.
       if (seated) t0 = Math.min(F.to - 0.3, t0 + 0.25);
@@ -234,18 +294,18 @@
     const shiftX = fromP.x - P0.x, shiftZ = fromP.z - P0.z, dy = fromP.y - P0.y;
 
     // Timing.
-    const rate = runs ? rnd(1.6, 1.85) : low ? rnd(1.05, 1.25) : rnd(1.25, 1.55);
+    const rate = own ? 1 : runs ? rnd(1.6, 1.85) : low ? rnd(1.05, 1.25) : rnd(1.25, 1.55);
     const clock = [t0];
-    for (let t = t0; t < F.to;) {
+    for (let t = t0; !own && t < F.to;) {
       const r = F.rush, mid = 1 + (r[2] - 1) * sm((t - r[0] + 0.15) / 0.3) * sm((r[1] + 0.15 - t) / 0.3);
       const ease = 0.35 + 0.65 * sm(clock.length / 15);
       t = Math.min(F.to, t + (rate * mid * ease) / 60);
       clock.push(t);
     }
-    const blend = seated ? 0.75 : low ? 0.55 : rnd(0.32, 0.42);
-    const dur = Math.max(clock.length / 60, blend + 0.4);
-    let twist = runs ? rnd(-0.35, 0.35) : rnd(-0.8, 0.8);
-    let carry = speed > 0.5 ? Math.min(1.5, speed * rnd(0.16, 0.22)) : 0;
+    const blend = own ? 0.3 : seated ? 0.75 : low ? 0.55 : rnd(0.32, 0.42);
+    const dur = own ? own.dur : Math.max(clock.length / 60, blend + 0.4);
+    let twist = own ? 0 : runs ? rnd(-0.35, 0.35) : rnd(-0.8, 0.8);
+    let carry = !own && speed > 0.5 ? Math.min(1.5, speed * rnd(0.16, 0.22)) : 0;
     const carryT = Math.min(dur, 0.8);
     // Keep off a mate who is already down, or still standing.
     const others = [];
@@ -257,7 +317,7 @@
     }
     // Nor into a hull standing by.
     const crowd = D.FPIdle && D.FPIdle.hulls, near = [];
-    if (crowd && crowd.gather) for (const q of crowd.gather({ x: toWorld.elements[12], z: toWorld.elements[14], near: [] })) {
+    if (!own && crowd && crowd.gather) for (const q of crowd.gather({ x: toWorld.elements[12], z: toWorld.elements[14], near: [] })) {
       if (q.hl && Math.hypot(q.x - toWorld.elements[12], q.z - toWorld.elements[14]) < q.hl + 4) near.push(q);
     }
     const skin = (x, z) => {
@@ -270,7 +330,7 @@
       return m;
     };
     if (near.length) while (carry > 0 && skin(fromP.x, fromP.z + carry + 1.2) < 0.4) carry = Math.max(0, carry - 0.3);
-    if (others.length || near.length) {
+    if (!own && (others.length || near.length)) {
       sample(tab, F.to, Q, P, tmp);
       fk(off, Q, P, W, WQ);
       let room = -1;
@@ -318,7 +378,7 @@
     swing(2, Y, rnd(-0.15, 0.15));
 
     const tq = Qn(), one = Qn(), X1 = new THREE.Vector3(1, 0, 0), lean = runs ? 0.4 : 0, lq = Qn();
-    const poseAt = (t) => {
+    const poseAt = own ? (t) => sample(own, t, Q, P, tmp) : (t) => {
       const f = Math.min(clock.length - 1, t * 60), i = Math.floor(f), c = clock[i] + (clock[Math.min(clock.length - 1, i + 1)] - clock[i]) * (f - i);
       sample(tab, c, Q, P, tmp);
       const k = 1 - sm(t / blend), v = sm((t - 0.1) / (dur - 0.1));
@@ -387,9 +447,10 @@
       let best = null, score = -1e9;
       for (let i = 0; i < 7; i++) {
         const ang = away + (i - 3) * 0.45 + rnd(-0.15, 0.15), push = rnd(0.35, 1.0) * (s.heavy ? 0.7 : 1);
-        const vx = Math.sin(ang) * push, vz = Math.cos(ang) * push + drift, spin = rnd(-0.5, 0.5);
-        const va = new THREE.Vector3(vx - Math.cos(ang) * spin, rnd(-0.4, 0.1), vz + Math.sin(ang) * spin);
-        const vb = new THREE.Vector3(vx + Math.cos(ang) * spin, rnd(-0.7, 0.1), vz - Math.sin(ang) * spin);
+        const ox = own ? own.vx : 0, oz = own ? own.vz : 0, oy = own ? own.vy : 0;
+        const vx = Math.sin(ang) * push + ox, vz = Math.cos(ang) * push + drift + oz, spin = rnd(-0.5, 0.5) * (oy > 0 ? 3 : 1);
+        const va = new THREE.Vector3(vx - Math.cos(ang) * spin, rnd(-0.4, 0.1) + oy, vz + Math.sin(ang) * spin);
+        const vb = new THREE.Vector3(vx + Math.cos(ang) * spin, rnd(-0.7, 0.1) + oy * 1.4, vz - Math.sin(ang) * spin);
         // A rifle stood on its butt topples over.
         if (Math.abs(Bp.y - A.y) > 0.6) {
           // Pushed over at once, so that it does not balance on one end.
@@ -399,7 +460,7 @@
         const r = dropRod(A, Bp, va, vb, gc, 1.5), o = r.end * 6, p = r.path;
         let c = 9;
         for (let k = 0; k <= 4; k++) c = Math.min(c, clear(p[o] + ((p[o + 3] - p[o]) * k) / 4, p[o + 2] + ((p[o + 5] - p[o + 2]) * k) / 4));
-        const went = Math.hypot((p[o] + p[o + 3]) / 2 - mid.x, (p[o + 2] + p[o + 5]) / 2 - mid.z - drift * 0.4);
+        const went = Math.hypot((p[o] + p[o + 3]) / 2 - mid.x - ox * 0.5, (p[o + 2] + p[o + 5]) / 2 - mid.z - drift * 0.4 - oz * 0.5);
         const flat = Math.hypot(p[o + 3] - p[o], p[o + 5] - p[o + 2]) / A.distanceTo(Bp);
         const sc = Math.min(c, 0.4) * 4 - went * 0.8 - (flat < 0.8 ? 5 : 0) - r.end * 0.01;
         if (sc > score) { score = sc; best = r; }
@@ -1255,7 +1316,7 @@
   D.FPSoldiers = {
     gait: { GAIT, pace, footAt },
     /** The fall on its own, for rigs built elsewhere. */
-    fall: { begin: (s, three, set, terrain) => ((THREE = THREE || three), beginFall(s, set, terrain)), dropRod, plane },
+    fall: { begin: (s, three, set, terrain, live) => ((THREE = THREE || three), beginFall(s, set, terrain, live)), dropRod, plane },
 
     init(three) {
       THREE = three;
@@ -1353,7 +1414,30 @@
     /** Begin falling, letting the rifle drop to the ground. Returns how long the fall takes. */
     die(s) {
       if (!fallSet) { fallSet = {}; for (const k of DEATHS) fallSet[k] = clips[k]; }
-      return beginFall(s, fallSet, ground);
+      // A mate already thrown down with the first man has only the rest of his fall to go.
+      if (s.thrown) { const r = s.thrown; s.thrown = null; return Math.max(0.05, r.left()); }
+      const len = beginFall(s, fallSet, ground, true);
+      const B = s.fell && s.mates && D.FPFall.blow(s);
+      if (!B || !s.mixer) return len;
+      // One blast throws the whole squad at once, a running mate keeps his stride, and
+      // one burst of fire drops the rest close together.
+      const mates = [];
+      let most = len;
+      for (const m of s.mates) {
+        if (m === s || m.lain || !m.holder.visible || !m.mixer) continue;
+        const l = beginFall(m, fallSet, ground, true), wait = m.fell === 'dive' ? 0 : B.kind === 'blast' ? rnd(0.02, 0.06) : rnd(0.04, 0.12);
+        const r = (m.thrown = { t: -wait, step: m.mixer.update, left: () => l + 0.1 - r.t });
+        r.run = (dt) => { const was = r.t; r.t += dt; if (r.t > 0) r.step.call(m.mixer, r.t - Math.max(0, was)); };
+        m.mixer.update = function (dt) { if (!m.thrown) r.run(dt); return this; };
+        mates.push(r);
+        most = Math.max(most, l + wait);
+      }
+      if (mates.length) {
+        const step = s.mixer.update;
+        s.mixer.update = function (dt) { for (const r of mates) if (r.held()) r.run(dt); return step.call(this, dt); };
+        for (const m of s.mates) if (m.thrown) m.thrown.held = () => !!m.thrown;
+      }
+      return most;
     },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

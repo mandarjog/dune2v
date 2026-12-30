@@ -2586,6 +2586,7 @@
     /** Animate one squad. Stands in for D.FPSoldiers.update on each of its men. */
     update(ss, dt, speed, aiming, u, game, root, terrain, dist) {
       const lead = ss[0];
+      if (D.FPFall) D.FPFall.watch(ss, u, game);
       if (dist > FAR + (lead.squadIdle && lead.squadIdle.on ? 6 : 0)) {
         if (lead.squadIdle && lead.squadIdle.on) {
           lead.squadIdle.on = lead.squadIdle.aside = false;
