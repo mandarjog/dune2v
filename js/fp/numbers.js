@@ -458,10 +458,13 @@
   }
   /** Look for a tank's spots for about `ms` milliseconds. True once they are known. */
   function prepare(key, info, make, ms) {
-    const id = 't:' + key;
+    return seekAhead('t:' + key, tankSpec(info, make), ms);
+  }
+  /** The same for any spots() key. */
+  function seekAhead(id, make, ms) {
     if (cache.has(id)) return true;
     let job = finding.get(id);
-    if (!job) finding.set(id, (job = search(id, tankSpec(info, make))));
+    if (!job) finding.set(id, (job = search(id, make)));
     const end = performance.now() + ms;
     while (!job.next().done) if (performance.now() > end) return false;
     return true;
@@ -510,5 +513,5 @@
     };
   }
 
-  D.FPNumbers = { init, batch, spots, tank, prepare, building, armorGrade, FAR };
+  D.FPNumbers = { init, batch, spots, tank, prepare, seekAhead, building, armorGrade, FAR };
 })(typeof window !== 'undefined' ? window : globalThis);

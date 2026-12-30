@@ -2129,7 +2129,7 @@
     if (!cmd && D.FPFooting) D.FPFooting.sync(THREE, game, terrain, buildings);
     for (const [id, v] of buildings) {
       if (!live.has(id)) {
-        if (!cmd && !st.flight && D.FPRuins && st.time - st.enteredAt >= 0.1 && D.FPRuins.fall(THREE, game, v, terrain, fx, camera.position)) {
+        if (!cmd && !st.flight && D.FPRuins && st.time - st.enteredAt >= 0.1 && D.FPRuins.fall(THREE, game, v, terrain, fx, camera.position, true)) {
           buildings.delete(id);
           continue;
         }
@@ -3090,7 +3090,7 @@
       v.obj.rotation.set(0, F().yaw(u.facing), 0);
       camera.position.copy(v.obj.position);
       if (v.info.nation) cabin.load(v.info.nation).catch(() => {});
-      if (prelink.later) prelink.later(scene, { fx, game, ground: true, terrain, unit: v.obj, extra: els.targetRing, buildings, cabin });
+      if (prelink.later) prelink.later(scene, { fx, game, ground: true, terrain, unit: v.obj, extra: els.targetRing, buildings, units, cabin });
       toast('Driving ' + entityName(u));
       D.FPVoice.say('enter', true);
       return Promise.resolve(true);

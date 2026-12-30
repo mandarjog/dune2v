@@ -16,6 +16,8 @@
  *
  * Buildings out of sight, ruins, pennants, the cabin, soldiers seen close up from the air,
  * wrecks in the tactical inset and the large pictures of storms are covered the same way.
+ * In the ground view, the wrecks of nearby tanks, the ruins of damaged buildings and the
+ * fittings of buildings going up are also worked out ahead, a little each frame.
  */
 (function (global) {
   'use strict';
@@ -24,7 +26,7 @@
   const STOP = { stop: true };
   const BUDGET = 2; // ms of building per frame
   const SETTLE = 4; // frames to let a new view draw first
-  const AHEAD = 6; // most vehicle models built ahead, some 5 MB each
+  const AHEAD = 6; // most vehicle models built ahead on spec, some 5 MB each; those on order are needed anyway
   const LOOK = 45; // frames between looks for models to build ahead
   let builtAhead = 0;
 
@@ -44,15 +46,16 @@
    * a factory, the driver's version of a nearby vehicle of ours, or the plain version of
    * the one we drive. Returns [type, owner, piloted] or null.
    */
-  function nextModel(game, camera) {
+  function nextModel(game, camera, ordered) {
     const M = D.FPModels, W = D.FPWW1, F = D.FPFrame;
-    const want = (type, owner, p) => (W.has(type) && !M.hasUnit(type, owner, p) ? [type, owner, p] : null);
+    const want = (type, owner, p, sure) => (W.has(type) && !M.hasUnit(type, owner, p) ? [type, owner, p, !!sure] : null);
     let found = null, best = Infinity;
     for (const b of game.buildings || []) {
       if (b.hp <= 0) continue;
-      if (b.type === 'refinery' && b.buildProgress < 1 && (found = want('harvester', b.owner, false))) return found;
-      for (const q of b.buildQueue || []) if ((found = want(q.type, b.owner, false))) return found;
+      if (b.type === 'refinery' && b.buildProgress < 1 && (found = want('harvester', b.owner, false, true))) return found;
+      for (const q of b.buildQueue || []) if ((found = want(q.type, b.owner, false, true))) return found;
     }
+    if (ordered) return null;
     const cx = F.toMapX(camera.position.x), cy = F.toMapY(camera.position.z);
     for (const u of game.units) {
       if (!D.Pilot.canPilot(game, u)) continue;
@@ -67,6 +70,60 @@
   const LARGE = 1 << 19; // pixels from which a picture is decoded off the main thread
   const PATIENCE = 240; // frames to wait for pictures still loading
   const isFoot = (u) => D.config.units[u.type] && D.config.units[u.type].kind === 'infantry';
+  /** A soldier on the map, or one that a barracks standing or going up will turn out. */
+  function footOf(game) {
+    const u = game.units.find(isFoot);
+    if (u) return u;
+    for (const b of game.buildings || []) {
+      const def = D.config.buildings && D.config.buildings[b.type];
+      const type = b.hp > 0 && def && def.produces && def.produces.find((t) => isFoot({ type: t }));
+      if (type) return { type, owner: b.owner };
+    }
+    return null;
+  }
+
+  const CHORE = 1.5; // ms of other work ahead per frame
+  const CHORE_LOOK = 20; // frames between looks for such work
+  const HULK_REACH = 300, RUIN_REACH = 320, DRESS_REACH = 320; // as in view.js, ruins.js and dress.js
+  const RUINS = 6; // most damaged buildings made ready to fall
+
+  /**
+   * Work that can be done before it is needed in the ground view, most pressing first.
+   * Each chore is a function that works for about `ms` and says whether it is done.
+   */
+  function chores(THREE, S, cam, done) {
+    const out = [], game = S.game;
+    const H = D.FPHulk, R = D.FPRuins, Dr = D.FPDress, M = D.FPModels;
+    const add = (rank, fn) => out.push({ rank, fn });
+    if (H && H.prepare && S.units) {
+      for (const v of S.units.values()) {
+        const u = v.u, o = v.obj;
+        if (!u || v.driven || !o.visible || !o.userData.nation) continue;
+        const d = Math.hypot(o.position.x - cam.x, o.position.z - cam.z);
+        if (d > HULK_REACH || H.ready(o, u.id)) continue;
+        add(100 + (u.hpMax ? u.hp / u.hpMax : 1) * 400 + d, (ms) => !o.parent || H.prepare(THREE, o, u.id, ms));
+      }
+    }
+    if (S.buildings && (R || Dr)) {
+      const hurt = [];
+      for (const b of game.buildings || []) {
+        const v = S.buildings.get(b.id);
+        if (!v || !v.obj || b.type === 'concrete' || b.hp <= 0) continue;
+        const p = v.obj.position, d = Math.hypot(p.x - cam.x, p.z - cam.z);
+        if (b.buildProgress < 1) {
+          if (d < DRESS_REACH && Dr && Dr.prepare && !done.has(b)) add(b.buildProgress > 0.7 ? 50 : 500 + d, (ms) => (Dr.prepare(THREE, b, d, ms) ? (done.add(b), true) : false));
+          continue;
+        }
+        if (!v.obj.visible || v.site) continue;
+        // Wait for its fittings, which are part of what breaks.
+        if (R && R.prepare && b.hp < b.hpMax * 0.75 && d < RUIN_REACH && (v.dress !== undefined || !Dr)) hurt.push({ v, rank: (b.hp / b.hpMax) * 400 + d * 0.5 });
+        if (!v.marks && M && M.prepareNumbers && D.FPNumbers && d < D.FPNumbers.FAR + 150 && !done.has(v)) add(700 + d, (ms) => (M.prepareNumbers(b.type, b.owner, b.tileW, b.tileH, ms) ? (done.add(v), true) : false));
+      }
+      hurt.sort((a, b) => a.rank - b.rank);
+      for (const { v, rank } of hurt.slice(0, RUINS)) add(rank, (ms) => !v.obj.parent || R.prepare(THREE, v, cam, ms));
+    }
+    return out.sort((a, b) => a.rank - b.rank);
+  }
 
   /**
    * Decode a JPEG again off the main thread, the way up and in the colors WebGL would take
@@ -107,6 +164,7 @@
       const seen = new WeakSet();
       let job = null, jobScene = null, wait = 0, queue = [], later = [], pending = [], maps = [], trials = [], again = null;
       let watchFor = null, making = null, rest = 0;
+      let tending = null, todo = [], idle = 0, menDue = false; // work ahead in the ground view
       let side = null; // work for the tactical inset: { step, root, made }
       const copies = new Map(); // decoded copies of queued pictures
       const lone = new WeakSet(); // pictures whose users are known
@@ -370,6 +428,25 @@
         yield* skies();
       }
 
+      function* men(foot) {
+        if (!D.FPSoldiers || !D.FPSoldiers.rig) return;
+        if (!kept.soldier) kept.soldier = D.FPSoldiers.rig(foot.owner, foot.type).model;
+        yield kept.soldier;
+        if (!kept.far) {
+          const body = kept.soldier.getObjectByName && kept.soldier.getObjectByName('soldierBody');
+          const far = body && D.FPSoldierKit && D.FPSoldierKit.far && D.FPSoldierKit.far(body.material);
+          kept.far = new THREE.Group();
+          if (far) {
+            const twin = body.clone();
+            twin.material = far;
+            twin.castShadow = false;
+            kept.far.add(twin);
+          }
+          if (D.FPSoldiers.blob) kept.far.add(D.FPSoldiers.blob());
+        }
+        if (kept.far.children.length) yield kept.far;
+      }
+
       /** Everything a view may need later. Yields a root to warm, or nothing to wait a frame. */
       function* prepare(S) {
         const { fx, game } = S;
@@ -405,24 +482,9 @@
         if (S.weather) yield S.weather;
         if (S.extra) yield S.extra;
         if (S.ground) {
-          const foot = game.units.find((u) => D.config.units[u.type] && D.config.units[u.type].kind === 'infantry');
-          if (foot && D.FPSoldiers && D.FPSoldiers.rig) {
-            if (!kept.soldier) kept.soldier = D.FPSoldiers.rig(foot.owner, foot.type).model;
-            yield kept.soldier;
-            if (!kept.far) {
-              const body = kept.soldier.getObjectByName && kept.soldier.getObjectByName('soldierBody');
-              const far = body && D.FPSoldierKit && D.FPSoldierKit.far && D.FPSoldierKit.far(body.material);
-              kept.far = new THREE.Group();
-              if (far) {
-                const twin = body.clone();
-                twin.material = far;
-                twin.castShadow = false;
-                kept.far.add(twin);
-              }
-              if (D.FPSoldiers.blob) kept.far.add(D.FPSoldiers.blob());
-            }
-            if (kept.far.children.length) yield kept.far;
-          }
+          const foot = footOf(game);
+          if (foot) yield* men(foot);
+          else menDue = !!(D.FPSoldiers && D.FPSoldiers.rig);
           if (wormsOn() && D.FPWorm.prepare) {
             while (!D.FPWorm.prepare(THREE, BUDGET)) yield null;
             yield D.FPWorm.sample(THREE, S.terrain);
@@ -457,14 +519,46 @@
 
       function buildAhead(camera) {
         if (making) {
-          if (own(() => D.FPModels.prepareUnit(making[0], making[1], making[2], BUDGET))) (making = null), builtAhead++;
+          if (own(() => D.FPModels.prepareUnit(making[0], making[1], making[2], BUDGET))) {
+            if (!making[3]) builtAhead++;
+            making = null;
+          }
           return;
         }
-        if (builtAhead >= AHEAD) watchFor = null;
-        else if (rest-- <= 0) {
+        if (rest-- <= 0) {
           rest = LOOK;
-          making = nextModel(watchFor, camera);
+          making = nextModel(watchFor, camera, builtAhead >= AHEAD);
+          // A game begun without soldiers gets them ready once a barracks goes up.
+          const foot = menDue && !job && footOf(watchFor);
+          if (foot) (menDue = false), (job = men(foot));
         }
+      }
+
+      const tended = new WeakSet();
+      /** One slice of other work ahead, in frames the model building leaves free. */
+      function tend(camera) {
+        if (making || (D.FPRuins && D.FPRuins.busy && D.FPRuins.busy())) return;
+        if (!todo.length) {
+          if (idle-- > 0) return;
+          idle = CHORE_LOOK;
+          todo = chores(THREE, tending, camera.position, tended);
+          if (!todo.length) return;
+        }
+        const end = performance.now() + CHORE;
+        own(() => {
+          while (todo.length) {
+            const left = end - performance.now();
+            if (left <= 0) return;
+            if (!todo[0].fn(left)) return;
+            todo.shift();
+          }
+        });
+      }
+      function drop() {
+        if (!tending) return;
+        tending = null; todo = [];
+        if (D.FPHulk && D.FPHulk.forget) D.FPHulk.forget();
+        if (D.FPDress && D.FPDress.forget) D.FPDress.forget();
       }
 
       function advance(scene, camera) {
@@ -559,6 +653,9 @@
             watchFor = making = null;
           }
         }
+        if (tending && scene === jobScene && !scene.overrideMaterial && left <= 0) {
+          try { tend(camera); } catch (e) { drop(); }
+        }
         if (!half) return render.call(this, scene, camera);
         // Wet armor and walls reflect the storm deck through uniforms of their own.
         const wet = D.FPDrench && D.FPDrench.U && D.FPDrench.U.tDrDeck;
@@ -571,6 +668,7 @@
         left = WALKS;
         ahead = group || null;
         job = jobScene = watchFor = side = null;
+        drop(); menDue = false;
         if (half) fill(true);
         later = []; trials = []; again = null;
       };
@@ -586,6 +684,9 @@
         watchFor = S.ground && D.FPModels && D.FPModels.prepareUnit && D.Pilot ? S.game : null;
         making = null;
         rest = 0;
+        drop();
+        tending = S.ground && S.units ? S : null;
+        idle = CHORE_LOOK;
       };
       return begin;
     },

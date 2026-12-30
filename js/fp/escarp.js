@@ -121,6 +121,8 @@
         if (na > 1.9 || na < -1.9 || no > 1.9 || no < -1.9) continue;
         const r0 = m.mesa > 0 ? Math.pow(Math.pow(Math.abs(na), 2.6) + Math.pow(Math.abs(no), 2.6), 1 / 2.6) : Math.sqrt(na * na + no * no);
         if (r0 > 1.9) continue;
+        // Past the ends and flanks of a ridge, or the skirt of a mesa, it adds nothing.
+        if (m.mesa > 0 ? r0 > 1.81 : Math.abs(na) > 1.37 || Math.abs(no) > 1.88) continue;
         const per = (m.ra + m.ro) * 0.5;
         const ang = Math.atan2(no, na);
         const ca = Math.cos(ang), sa = Math.sin(ang);
@@ -158,7 +160,7 @@
       }
       // Stretches where the rim itself climbs into a higher, broken scarp.
       const s = x + z * 0.93;
-      const sc = smooth(0.6, 0.72, fbm(x / 150 + 70, z / 150, 2));
+      const sc = d < 110 ? smooth(0.6, 0.72, fbm(x / 150 + 70, z / 150, 2)) : 0;
       if (sc > 0 && d < 110) {
         const g = flutes(s, d, 30);
         const e = d + (g - 0.5) * 18;
@@ -362,6 +364,51 @@
    * Build the meshes for a field W by H meters. `ground(x, z)` is the height of the terrain
    * and the plain beyond it; `rim(x, z)` is how much cliff stands on the nearest stretch of rim.
    */
+  /** Normals, sky and sunlight for one row of vertices. */
+  function shader(X, Z, Y, up, used, TOP, TX, TZ, M, NB, RADII, SUN, rise, NRM, INFO) {
+    const nx = X.length, nz = Z.length, XA = TX.at, XW = TX.w, ZA = TZ.at, ZW = TZ.w, ns = SUN.length;
+    const top = (p, q) => {
+      const k = XA[p] + ZA[q], u = XW[p], v = ZW[q];
+      const a = TOP[k], b = TOP[k + 1], c = TOP[k + nx], e = TOP[k + nx + 1];
+      return a + (b - a) * u + (c - a) * v + (a - b - c + e) * u * v;
+    };
+    return (j) => {
+    for (let i = 0; i < nx; i++) {
+      const k = j * nx + i;
+      if (!used[k]) continue;
+      const i0 = Math.max(0, i - 1), i1 = Math.min(nx - 1, i + 1), j0 = Math.max(0, j - 1), j1 = Math.min(nz - 1, j + 1);
+      const gx = (Y[j * nx + i1] - Y[j * nx + i0]) / (X[i1] - X[i0]), gz = (Y[j1 * nx + i] - Y[j0 * nx + i]) / (Z[j1] - Z[j0]);
+      const l = Math.hypot(gx, 1, gz);
+      NRM[k * 3] = -gx / l; NRM[k * 3 + 1] = 1 / l; NRM[k * 3 + 2] = -gz / l;
+      const y = Y[k], p = i * M, o = j * M;
+      TX.fill(i); TZ.fill(j);
+      // Sky seen from here.
+      let occ = 0;
+      for (let n = 0; n < 32; n += 4) {
+        let s = 0;
+        for (let q = 0; q < 4; q++) s = Math.max(s, (top(p + n + q, o + n + q) - y) / RADII[q]);
+        occ += s / Math.sqrt(1 + s * s);
+      }
+      const open = 1 - occ / 8;
+      // Whether the low sun reaches here.
+      let lit = 1;
+      for (let n = 0; n < ns; n++) {
+        const r = SUN[n], c = (y + 0.8 + r * rise - top(p + 32 + n, o + 32 + n)) / r;
+        lit = Math.min(lit, c * 9 + 0.5);
+        if (lit <= 0) break;
+      }
+      // Openness to the sky, sunlight at sunset, height over the ground, spur (+) or gully (-).
+      INFO[k * 4] = Math.max(0.4, Math.min(1.12, 1.12 - (1 - open) * 1.5));
+      INFO[k * 4 + 1] = Math.max(0, Math.min(1, lit));
+      INFO[k * 4 + 2] = up[k];
+      let nb = 0;
+      for (let n = NB; n < M; n += 2) nb += top(p + n, o + n) + top(p + n + 1, o + n + 1);
+      INFO[k * 4 + 3] = Math.max(-1, Math.min(1, (y - nb / 16) / 5));
+    }
+
+    };
+  }
+
   function build(THREE, W, H, ground, rim) {
     if (Math.min(W, H) < 100) return { meshes: [], mat: null };
     const span = Math.max(W, H);
@@ -371,6 +418,16 @@
     const seed = Math.floor(W * 7 + H * 13);
     const F = field(layout(W, H, seed));
     const Y = new Float32Array(N), G = new Float32Array(N), up = new Float32Array(N);
+    // Ground at the nearest point of the map's edge, the same all the way out along a row or column.
+    const edgeX = new Float64Array(nx * 2).fill(NaN), edgeZ = new Float64Array(nz * 2).fill(NaN);
+    const edge = (i, j, x, z) => {
+      const cx = Math.max(0, Math.min(W, x)), cz = Math.max(0, Math.min(H, z));
+      const A = cx === x ? edgeX : edgeZ, e = cx === x ? i * 2 + (z > 0 ? 1 : 0) : j * 2 + (x > 0 ? 1 : 0);
+      if (cx !== x && cz !== z) return ground(cx, cz);
+      let g = A[e];
+      if (g !== g) g = A[e] = ground(cx, cz);
+      return g;
+    };
     for (let j = 0; j < nz; j++) {
       const z = Z[j], oz = Math.max(-z, z - H);
       for (let i = 0; i < nx; i++) {
@@ -392,7 +449,7 @@
         h *= 1 - smooth(REACH * 0.6, REACH * 0.97, d);
         up[k] = h;
         // Beyond the rim the masses keep their footing at the rim's level for a while.
-        const hold = d > 0 ? Math.max(0, ground(Math.max(0, Math.min(W, x)), Math.max(0, Math.min(H, z))) - g) * smooth(0, 12, h) * (1 - smooth(60, 220, d)) : 0;
+        const hold = d > 0 ? Math.max(0, edge(i, j, x, z) - g) * smooth(0, 12, h) * (1 - smooth(60, 220, d)) : 0;
         Y[k] = g + hold + h - 1.0 * (1 - smooth(0, 2.5, h)) - (d < -INSET + 0.5 ? 3 : 0);
       }
     }
@@ -413,12 +470,8 @@
       return (v) => { let i = T[Math.max(0, Math.min(n - 1, (v - a0) | 0))]; while (i < A.length - 2 && A[i + 1] <= v) i++; return i; };
     };
     const fx = finder(X), fz = finder(Z);
-    const top = (x, z) => {
-      const i = fx(x), j = fz(z), k = j * nx + i;
-      const u = Math.max(0, Math.min(1, (x - X[i]) / (X[i + 1] - X[i]))), v = Math.max(0, Math.min(1, (z - Z[j]) / (Z[j + 1] - Z[j])));
-      const a = Math.max(Y[k], G[k]), b = Math.max(Y[k + 1], G[k + 1]), c = Math.max(Y[k + nx], G[k + nx]), e = Math.max(Y[k + nx + 1], G[k + nx + 1]);
-      return a + (b - a) * u + (c - a) * v + (a - b - c + e) * u * v;
-    };
+    const TOP = new Float32Array(N);
+    for (let k = 0; k < N; k++) TOP[k] = Math.max(Y[k], G[k]);
     const m = D.FPMood && D.FPMood.get ? D.FPMood.get('sunset') : { elevation: 15, azimuth: 215 };
     const el = (m.elevation * Math.PI) / 180, az = (m.azimuth * Math.PI) / 180;
     const sx = Math.cos(az), sz = Math.sin(az), rise = Math.tan(el);
@@ -431,38 +484,31 @@
       const k = j * nx + i;
       if (live(k)) used[k] = used[k + 1] = used[k + nx] = used[k + nx + 1] = 1;
     }
+    // Every offset at which the surface is sampled around a vertex: sky, sun, then neighbours.
+    const OFF = [], SUN = [];
+    for (const [cx, cz] of DIRS) for (let q = 0; q < 4; q++) OFF.push([cx * RADII[q], cz * RADII[q]]);
+    for (let r = 4; r < 320; r *= 1.3) (SUN.push(r), OFF.push([sx * r, sz * r]));
+    const NB = OFF.length;
+    for (const [cx, cz] of DIRS) OFF.push([cx * 10, cz * 10], [cx * 22, cz * 22]);
+    const M = OFF.length;
+    // Where each sample falls along an axis depends on that axis alone, so it is found once per column and row.
+    const taps = (A, f, e, stride) => {
+      const at = new Int32Array(A.length * M), w = new Float64Array(A.length * M), known = new Uint8Array(A.length);
+      const fill = (i) => {
+        if (known[i]) return;
+        known[i] = 1;
+        for (let s = 0; s < M; s++) {
+          const p = A[i] + OFF[s][e], c = f(p);
+          at[i * M + s] = c * stride;
+          w[i * M + s] = Math.max(0, Math.min(1, (p - A[c]) / (A[c + 1] - A[c])));
+        }
+      };
+      return { at, w, fill };
+    };
+    const TX = taps(X, fx, 0, 1), TZ = taps(Z, fz, 1, nx);
     const NRM = new Float32Array(N * 3), INFO = new Float32Array(N * 4);
-    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
-      const k = j * nx + i;
-      if (!used[k]) continue;
-      const i0 = Math.max(0, i - 1), i1 = Math.min(nx - 1, i + 1), j0 = Math.max(0, j - 1), j1 = Math.min(nz - 1, j + 1);
-      const gx = (Y[j * nx + i1] - Y[j * nx + i0]) / (X[i1] - X[i0]), gz = (Y[j1 * nx + i] - Y[j0 * nx + i]) / (Z[j1] - Z[j0]);
-      const l = Math.hypot(gx, 1, gz);
-      NRM[k * 3] = -gx / l; NRM[k * 3 + 1] = 1 / l; NRM[k * 3 + 2] = -gz / l;
-      const x = X[i], z = Z[j], y = Y[k];
-      // Sky seen from here.
-      let occ = 0;
-      for (const [cx, cz] of DIRS) {
-        let s = 0;
-        for (let q = 0; q < 4; q++) { const r = RADII[q]; s = Math.max(s, (top(x + cx * r, z + cz * r) - y) / r); }
-        occ += s / Math.sqrt(1 + s * s);
-      }
-      const open = 1 - occ / 8;
-      // Whether the low sun reaches here.
-      let lit = 1;
-      for (let r = 4; r < 320; r *= 1.3) {
-        const c = (y + 0.8 + r * rise - top(x + sx * r, z + sz * r)) / r;
-        lit = Math.min(lit, c * 9 + 0.5);
-        if (lit <= 0) break;
-      }
-      // Openness to the sky, sunlight at sunset, height over the ground, spur (+) or gully (-).
-      INFO[k * 4] = Math.max(0.4, Math.min(1.12, 1.12 - (1 - open) * 1.5));
-      INFO[k * 4 + 1] = Math.max(0, Math.min(1, lit));
-      INFO[k * 4 + 2] = up[k];
-      let nb = 0;
-      for (const [cx, cz] of DIRS) nb += top(x + cx * 10, z + cz * 10) + top(x + cx * 22, z + cz * 22);
-      INFO[k * 4 + 3] = Math.max(-1, Math.min(1, (y - nb / 16) / 5));
-    }
+    const shade = shader(X, Z, Y, up, used, TOP, TX, TZ, M, NB, RADII, SUN, rise, NRM, INFO);
+    for (let j = 0; j < nz; j++) shade(j);
 
     const mat = material(THREE);
     const meshes = [];

@@ -838,37 +838,52 @@
 
   function build(L, variant, spots) {
     const t0 = performance.now();
+    const job = ahead && ahead.L === L && ahead.k === variant ? ahead.job : building(L, variant, spots);
+    if (ahead && job === ahead.job) ahead = null;
+    let s;
+    do s = job.next(); while (!s.done);
+    const ms = performance.now() - t0;
+    stats.ms += ms; stats.worst = Math.max(stats.worst, ms);
+    return s.value;
+  }
+  let ahead = null; // fittings being laid out ahead of need: { L, k, job }
+  function* building(L, variant, spots) {
     const C = paints(L), K = new Kit(L);
     let hsh = 7; for (const ch of L.type) hsh = (hsh * 31 + ch.charCodeAt(0)) % 9973;
     const R = rng(hsh * 13 + variant * 101 + 1), style = (hsh + variant) % 3;
     const marks = (spots || []).map((s) => { const e = s.m.elements; return { p: [e[12], e[13], e[14]], n: [e[8], 0, e[10]], hw: Math.max(s.w, 1.3) / 2 + 0.4, hh: s.h * 0.75 + 0.3 }; });
-    for (const B of L.blocks) dressBlock(K, L, C, B, R, style, marks);
+    for (const B of L.blocks) { dressBlock(K, L, C, B, R, style, marks); yield; }
     if (L.gate) dressGate(K, L, C, marks);
     if (L.crane) craneMast(K, C, L.crane);
-    for (const S of L.silos) dressSilo(K, L, C, S, R, marks);
+    yield;
+    for (const S of L.silos) { dressSilo(K, L, C, S, R, marks); yield; }
     for (const S of L.stacks) dressStack(K, L, C, S);
     for (const F of L.funnels) dressFunnel(K, L, C, F);
-    for (const H of L.huts) dressHut(K, L, C, H, R, marks);
+    yield;
+    for (const H of L.huts) { dressHut(K, L, C, H, R, marks); yield; }
     const W = D.FPWorks && D.FPWorks.has(L.type) ? D.FPWorks.dress(worksKit(), K, L, C, R, variant, marks) : null;
     const V = { swap: [], extra: [], jib: null, verts: K.n };
     let K2 = null, W2 = null;
     if (W) {
       V.works = true;
       V.gear = [];
+      yield;
       if (W.lod) {
         V.lod = W.lod;
         K2 = new Kit(L);
         W2 = D.FPWorks.dress(worksKit(), K2, L, C, rng(hsh * 13 + variant * 101 + 1), variant, marks, true);
       }
-      (W.gear || []).forEach((G, i) => {
+      for (const [i, G] of (W.gear || []).entries()) {
+        yield;
         const J = new Kit(L, G.lift);
         G.make(J);
         const g = merge(J, G.m, null);
         if (W2) { const J2 = new Kit(L, G.lift); W2.gear[i].make(J2); g.userData.far = merge(J2, G.m, null); }
         V.gear.push({ path: G.path, g, m: G.m });
         V.verts += J.n;
-      });
+      }
       if (W.jib) {
+        yield;
         const J = new Kit(L, W.jib.lift);
         W.jib.make(J);
         V.jib = [...J.out.keys()].map((m) => ({ m, g: merge(J, m, null) }));
@@ -877,15 +892,16 @@
     }
     if (K.n) {
       const have = new Set();
-      L.body.children.forEach((o, i) => {
+      for (const [i, o] of L.body.children.entries()) {
         have.add(o.material);
         const cut = W && W.cut ? W.cut(o) : null;
         // The first geometry names the model to js/fp/ruins.js, so each variant needs its own.
         const g = i === 0 || K.out.has(o.material) || o.geometry.userData.crude || cut ? merge(K, o.material, o.geometry, cut) : null;
         if (g && K2 && K2.out.has(o.material)) g.userData.far = merge(K2, o.material, o.geometry, cut);
         V.swap.push(g);
-      });
-      for (const m of K.out.keys()) if (!have.has(m)) V.extra.push({ m, g: merge(K, m, null) });
+        if (g) yield;
+      }
+      for (const m of K.out.keys()) if (!have.has(m)) { V.extra.push({ m, g: merge(K, m, null) }); yield; }
       if (L.crane) {
         const J = new Kit(L, L.crane.y);
         craneJib(J, C);
@@ -893,8 +909,7 @@
         V.verts += J.n;
       }
     }
-    const ms = performance.now() - t0;
-    stats.built++; stats.ms += ms; stats.worst = Math.max(stats.worst, ms); stats.verts += V.verts;
+    stats.built++; stats.verts += V.verts;
     return V;
   }
 
@@ -941,6 +956,34 @@
 
   const api = {
     stats, off: false,
+    /**
+     * Lay out ahead the fittings building `b` will wear once it stands, about `ms`
+     * milliseconds at a time. True once there is nothing left to do for it.
+     */
+    prepare(three, b, dist, ms) {
+      if (dist > REACH || api.off || b.type === 'concrete' || !D.FPModels.prepareNumbers) return true;
+      THREE = three;
+      const L = D.FPModels.layout && D.FPModels.layout(D.FPModels.building(b.type, b.owner, b.tileW, b.tileH));
+      if (!L) return true;
+      let list = made.get(L);
+      if (!list) made.set(L, (list = []));
+      const k = (b.id * 7 + 1) % VARIANTS;
+      if (list[k]) return true;
+      const t0 = performance.now();
+      try {
+        if (!ahead || ahead.L !== L || ahead.k !== k) {
+          if (!D.FPModels.prepareNumbers(b.type, b.owner, b.tileW, b.tileH, ms)) return false;
+          ahead = { L, k, job: building(L, k, D.FPModels.numbers(b.type, b.owner, b.tileW, b.tileH)) };
+          if (performance.now() - t0 > ms) return false;
+        }
+        for (;;) {
+          const s = ahead.job.next();
+          if (s.done) { list[k] = s.value; ahead = null; return true; }
+          if (performance.now() - t0 > ms) return false;
+        }
+      } catch (e) { ahead = null; return true; } // sync() tries again and reports it
+    },
+    forget() { ahead = null; },
     /** Dress a finished building seen from the ground. Call after its scars are bound. */
     sync(three, b, v, dist, game) {
       const S = v.dress;

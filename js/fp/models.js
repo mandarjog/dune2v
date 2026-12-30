@@ -2020,10 +2020,10 @@
       return (o && layouts.get(o.geometry)) || null;
     },
 
-    /** Where a building wears its number: low on every wall. */
-    numbers(type, owner, tileW, tileH) {
+    /** Where a building wears its number: low on every wall. Given `ms`, only looks for that long and says whether they are known. */
+    numbers(type, owner, tileW, tileH, ms) {
       const w = tileW * D.FPFrame.TILE, d = tileH * D.FPFrame.TILE;
-      return D.FPNumbers.spots('b:' + type + tileW + 'x' + tileH, () => {
+      const key = 'b:' + type + tileW + 'x' + tileH, make = () => {
         const root = D.FPModels.building(type, owner, tileW, tileH);
         root.updateMatrixWorld(true);
         const parts = [];
@@ -2041,7 +2041,12 @@
         // 0.3 is where the ground meets the model (view.js buildingView), 0.8 the top of its slab.
         // The windtrap's low walls end under the funnels on its roof.
         return D.FPNumbers.building(w, d, 0.3, 0.8, parts, type === 'windtrap' ? 3.8 : 0);
-      });
+      };
+      return ms === undefined ? D.FPNumbers.spots(key, make) : D.FPNumbers.seekAhead(key, make, ms);
+    },
+    /** Look for a building's number spots ahead of need. True once they are known. */
+    prepareNumbers(type, owner, tileW, tileH, ms) {
+      return D.FPModels.numbers(type, owner, tileW, tileH, ms);
     },
 
     /** Advance a building's machinery. */

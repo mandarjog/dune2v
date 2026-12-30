@@ -59,17 +59,27 @@
     }
     /** Flat triangle; `out`, when given, is the way it should face. */
     tri(A, B, C, out) {
-      let n = cross(sub(B, A), sub(C, A));
-      const l = Math.hypot(n[0], n[1], n[2]);
+      const ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2], vx = C[0] - A[0], vy = C[1] - A[1], vz = C[2] - A[2];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const l = Math.hypot(nx, ny, nz);
       if (l < 1e-9) return;
-      n = [n[0] / l, n[1] / l, n[2] / l];
-      if (out && dot(n, out) < 0) { const t = B; B = C; C = t; n = [-n[0], -n[1], -n[2]]; }
+      nx /= l; ny /= l; nz /= l;
+      if (out && nx * out[0] + ny * out[1] + nz * out[2] < 0) { const t = B; B = C; C = t; nx = -nx; ny = -ny; nz = -nz; }
       this.room(3);
-      const m = this.m, sc = m.kind === 0 ? 1 / 3.2 : 0.5;
-      const ax = Math.abs(n[0]), ay = Math.abs(n[1]), az = Math.abs(n[2]);
-      for (const p of [A, B, C]) {
-        const u = ax >= ay && ax >= az ? p[2] : ay >= az ? p[2] : p[0], v = ax >= ay && ax >= az ? p[1] : ay >= az ? p[0] : p[1];
-        this.vert(p, n, u * sc + m.uo, v * sc + m.vo);
+      const d = this.d, m = this.m, sc = m.kind === 0 ? 1 / 3.2 : 0.5;
+      const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
+      const side = ax >= ay && ax >= az, top = !side && ay >= az;
+      const c0 = m.c[0], c1 = m.c[1], c2 = m.c[2], kind = m.kind, wear = m.wear, lift = m.lift, tag = m.tag, occ = m.occ, uo = m.uo, vo = m.vo;
+      for (let i = 0; i < 3; i++) {
+        const p = i === 0 ? A : i === 1 ? B : C, o = this.n++ * STRIDE;
+        const u = side || top ? p[2] : p[0], v = top ? p[0] : p[1];
+        d[o] = p[0]; d[o + 1] = p[1]; d[o + 2] = p[2];
+        d[o + 3] = nx; d[o + 4] = ny; d[o + 5] = nz;
+        d[o + 6] = u * sc + uo; d[o + 7] = v * sc + vo;
+        d[o + 8] = c0; d[o + 9] = c1; d[o + 10] = c2;
+        d[o + 11] = kind; d[o + 12] = wear; d[o + 13] = p[1] + lift; d[o + 14] = tag;
+        d[o + 15] = d[o + 16] = d[o + 17] = d[o + 18] = 9;
+        d[o + 19] = occ;
       }
     }
     quad(A, B, C, E, out) { this.tri(A, B, C, out); this.tri(A, C, E, out); }
@@ -105,29 +115,49 @@
       let off = 0;
       for (const [name, k] of ATTR) {
         const s = src.attributes[name].array;
-        for (let i = a, o = this.n * STRIDE + off; i < b; i++, o += STRIDE) for (let c = 0; c < k; c++) this.d[o + c] = s[i * k + c];
+        const d = this.d;
+        for (let i = a, o = this.n * STRIDE + off; i < b; i++, o += STRIDE) for (let c = 0; c < k; c++) d[o + c] = s[i * k + c];
         off += k;
       }
       this.n += b - a;
     }
-    /** Geometry of this soup, after the kept ranges [a, b, a, b, ...] of `src` when given. */
-    geo(THREE, src, keep) {
-      const g = new THREE.BufferGeometry();
-      let off = 0, pre = 0;
-      if (keep) for (let r = 0; r < keep.length; r += 2) pre += keep[r + 1] - keep[r];
-      for (const [name, k] of ATTR) {
-        const a = new Float32Array((pre + this.n) * k);
-        if (keep) {
-          const from = src.attributes[name].array;
-          for (let r = 0, o = 0; r < keep.length; r += 2) { a.set(from.subarray(keep[r] * k, keep[r + 1] * k), o); o += (keep[r + 1] - keep[r]) * k; }
-        }
-        for (let i = 0; i < this.n; i++) for (let c = 0; c < k; c++) a[(pre + i) * k + c] = this.d[i * STRIDE + off + c];
-        g.setAttribute(name, new THREE.BufferAttribute(a, k));
-        off += k;
-      }
-      g.computeBoundingSphere();
-      return g;
+    /** Write this soup's share of one attribute into `a` from vertex `at` on. */
+    put(a, at, off, k) {
+      const d = this.d, n = this.n;
+      let o = at * k, s = off;
+      if (k === 3) for (let i = 0; i < n; i++, o += 3, s += STRIDE) { a[o] = d[s]; a[o + 1] = d[s + 1]; a[o + 2] = d[s + 2]; }
+      else if (k === 4) for (let i = 0; i < n; i++, o += 4, s += STRIDE) { a[o] = d[s]; a[o + 1] = d[s + 1]; a[o + 2] = d[s + 2]; a[o + 3] = d[s + 3]; }
+      else if (k === 2) for (let i = 0; i < n; i++, o += 2, s += STRIDE) { a[o] = d[s]; a[o + 1] = d[s + 1]; }
+      else for (let i = 0; i < n; i++, s += STRIDE) a[o++] = d[s];
     }
+    trim() { this.d = this.d.slice(0, this.n * STRIDE); return this; }
+  }
+
+  /**
+   * Geometry of a damaged hull: the kept ranges of its source, what was added to them,
+   * and `L`, what lies around this one wreck. The damaged hull itself is held only as
+   * those ranges and additions, a fraction of its full size.
+   */
+  function assemble(THREE, B, L) {
+    const g = new THREE.BufferGeometry(), { src, keep, S, bent } = B;
+    let off = 0;
+    for (const [name, k] of ATTR) {
+      const a = new Float32Array((B.count + L.n) * k), from = src.attributes[name].array;
+      for (let r = 0, o = 0; r < keep.length; r += 2) {
+        const i0 = keep[r] * k, i1 = keep[r + 1] * k;
+        if (i1 - i0 > 192) { a.set(from.subarray(i0, i1), o); o += i1 - i0; } else for (let i = i0; i < i1; i++) a[o++] = from[i];
+      }
+      S.put(a, B.kept, off, k);
+      L.put(a, B.count, off, k);
+      if (bent && (name === 'position' || name === 'normal')) {
+        const q = name === 'position' ? 1 : 4;
+        for (let i = 0; i < bent.length; i += 7) { const o = bent[i] * 3; a[o] = bent[i + q]; a[o + 1] = bent[i + q + 1]; a[o + 2] = bent[i + q + 2]; }
+      }
+      g.setAttribute(name, new THREE.BufferAttribute(a, k));
+      off += k;
+    }
+    g.computeBoundingSphere();
+    return g;
   }
 
   const IRON = { kind: 3, c: [0.072, 0.061, 0.051], wear: 0.5, occ: 0.95 };
@@ -171,13 +201,14 @@
 
   const CELL = 0.08;
   /** Outermost surface of a hull seen from each flank, on a grid over (z, y). */
-  function flanks(geo) {
+  function* flanks(geo) {
     const P = geo.attributes.position.array, N = geo.attributes.normal.array, S = geo.attributes.surf.array;
     geo.computeBoundingBox();
     const b = geo.boundingBox, z0 = b.min.z - CELL, nz = Math.ceil((b.max.z - z0) / CELL) + 2, ny = Math.ceil(b.max.y / CELL) + 2;
     const side = () => ({ d: new Float32Array(nz * ny).fill(-9), t: new Int32Array(nz * ny).fill(-1), flat: new Float32Array(nz * ny), kind: new Uint8Array(nz * ny) });
     const F = { z0, nz, ny, s: [side(), side()], box: b };
     for (let i = 0; i < P.length / 3; i += 3) {
+      if (i % 12000 === 11997) yield;
       const o = i * 3;
       const az = P[o + 2], ay = P[o + 1], ax = P[o];
       const bz = P[o + 5] - az, by = P[o + 4] - ay, bx = P[o + 3] - ax, cz = P[o + 8] - az, cy = P[o + 7] - ay, cx = P[o + 6] - ax;
@@ -200,7 +231,7 @@
   }
 
   /** The best stretch of flat plate on flank `sg` to blow open. */
-  function site(F, sg, U, mounts, want, R0) {
+  function* site(F, sg, U, mounts, want, R0) {
     const f = F.s[sg > 0 ? 1 : 0], floor = U.height * 0.12 + 0.25;
     for (let R = R0; R > 0.22; R *= 0.8) {
       const rz = Math.ceil((R * 1.4) / CELL), ry = Math.ceil((R * 1.0) / CELL);
@@ -208,6 +239,7 @@
       for (let j = ry; j < F.ny - ry; j += 2) {
         const y = (j + 0.5) * CELL;
         if (y - R < floor) continue;
+        yield;
         for (let i = rz; i < F.nz - rz; i += 3) {
           const c = j * F.nz + i, d = f.d[c];
           if (d < 0.2 || f.flat[c] < 0.85 || f.kind[c] > 1.5) continue;
@@ -343,7 +375,8 @@
   }
 
   const seen = new WeakMap();
-  function damage(THREE, geo, U, mounts, variant) {
+  /** Worked through a little at a time when there is leisure, or all at once. */
+  function* damage(geo, U, mounts, variant) {
     const rnd = rng(variant * 7 + Math.round(U.len * 100) + geo.attributes.position.count);
     const P = geo.attributes.position.array, S0 = geo.attributes.surf.array, C0 = geo.attributes.color.array;
     const count = P.length / 3;
@@ -393,13 +426,15 @@
     }
 
     // Blow open each flank.
-    const F = seen.get(geo) || flanks(geo);
+    yield;
+    const F = seen.get(geo) || (yield* flanks(geo));
     seen.set(geo, F);
+    yield;
     const R0 = Math.max(0.3, Math.min(0.52, U.height * 0.17));
     const holes = [];
     for (const s of [sg, -sg]) {
       const want = (s === sg ? 0.12 : -0.14) * U.len * end;
-      const H = site(F, s, U, mounts, want, s === sg ? R0 : R0 * 0.9);
+      const H = yield* site(F, s, U, mounts, want, s === sg ? R0 : R0 * 0.9);
       if (!H) continue;
       // A convex, uneven outline, so that it can be cut out of the plate.
       const n = 12, ph = rnd() * TAU, tilt = rnd.r(-0.3, 0.3), long = rnd.r(1.25, 1.45);
@@ -425,6 +460,7 @@
     let run0 = 0;
     const extra = [];
     for (let t = 0; t < count; t += 3) {
+      if (t % 12000 === 11997) yield;
       let cut = drop[t / 3] === 1;
       const o = t * 3;
       if (!cut && !(P[o + 2] < zlo && P[o + 5] < zlo && P[o + 8] < zlo) && !(P[o + 2] > zhi && P[o + 5] > zhi && P[o + 8] > zhi)) for (const H of holes) {
@@ -458,23 +494,30 @@
 
     let col = [0.1, 0.09, 0.05];
     for (let i = 0; i < count; i++) if (S0[i * 4] === 0) { col = [C0[i * 3], C0[i * 3 + 1], C0[i * 3 + 2]]; break; }
-    for (const H of holes) breach(S, H, [C0[H.t * 3], C0[H.t * 3 + 1], C0[H.t * 3 + 2]], rnd);
-    const out = S.geo(THREE, geo, keep);
+    yield;
+    for (const H of holes) { breach(S, H, [C0[H.t * 3], C0[H.t * 3 + 1], C0[H.t * 3 + 2]], rnd); yield; }
+    S.trim();
+    let kept = 0;
+    for (let r = 0; r < keep.length; r += 2) kept += keep[r + 1] - keep[r];
     // Bend the flag staff over.
+    let bent = null;
     if (U.staff) {
+      bent = [];
       const [sx, sy, sz] = U.staff, base = sy - 0.5, a = rnd() * TAU, lean = rnd.r(0.8, 1.2);
       const ax = [Math.cos(a), 0, Math.sin(a)], c = Math.cos(lean), s = Math.sin(lean);
       const rot = (v) => { const k = cross(ax, v), dd = dot(ax, v) * (1 - c); return [0, 1, 2].map((i) => v[i] * c + k[i] * s + ax[i] * dd); };
-      const Q = out.attributes.position.array, N = out.attributes.normal.array, K = out.attributes.surf.array;
-      for (let i = 0; i < Q.length / 3; i++) {
-        const o = i * 3;
-        if (K[i * 4] !== 2 || Math.abs(Q[o] - sx) > 0.02 || Math.abs(Q[o + 2] - sz) > 0.02 || Q[o + 1] < base + 0.3 || Q[o + 1] > base + 0.65) continue;
-        const p = rot([Q[o] - sx, (Q[o + 1] - base) * 0.8, Q[o + 2] - sz]);
-        Q[o] = sx + p[0]; Q[o + 1] = base + p[1]; Q[o + 2] = sz + p[2];
-        N.set(rot([N[o], N[o + 1], N[o + 2]]), o);
+      const N = geo.attributes.normal.array, d = S.d;
+      const bend = (i, x, y, z, nx, ny, nz) => {
+        if (Math.abs(x - sx) > 0.02 || Math.abs(z - sz) > 0.02 || y < base + 0.3 || y > base + 0.65) return;
+        const p = rot([x - sx, (y - base) * 0.8, z - sz]);
+        bent.push(i, sx + p[0], base + p[1], sz + p[2], ...rot([nx, ny, nz]));
+      };
+      for (let r = 0, o = 0; r < keep.length; r += 2) for (let i = keep[r]; i < keep[r + 1]; i++, o++) {
+        if (S0[i * 4] === 2) bend(o, P[i * 3], P[i * 3 + 1], P[i * 3 + 2], N[i * 3], N[i * 3 + 1], N[i * 3 + 2]);
       }
+      for (let i = 0, q = 0; i < S.n; i++, q += STRIDE) if (d[q + 11] === 2) bend(kept + i, d[q], d[q + 1], d[q + 2], d[q + 3], d[q + 4], d[q + 5]);
     }
-    return { geo: out, thrown, holes, col, box: F.box, sg };
+    return { src: geo, keep, kept, S, count: kept + S.n, bent, thrown, holes, col, box: F.box, sg };
   }
 
   // ---------- what lies on the ground ----------
@@ -586,6 +629,48 @@
 
   const cache = new WeakMap();
   const live = [];
+  let job = null; // damage being worked out ahead: { src, v, work }
+
+  function variants(src) {
+    let V = cache.get(src);
+    if (!V) cache.set(src, (V = []));
+    return V;
+  }
+  const variantOf = (rnd) => (rnd() < 0.5 ? 0 : 1);
+
+  function hullOf(obj) {
+    const lod = obj.children[0];
+    if (!lod || !lod.isLOD || obj.broken) return null;
+    const src = lod.levels[0].object.geometry;
+    return src.attributes.rim && src.attributes.surf ? src : null;
+  }
+
+  /** Whether make() has the damage for this vehicle and seed to hand. */
+  function ready(obj, seed) {
+    const src = hullOf(obj);
+    if (!src || !Number.isFinite(seed)) return true;
+    const V = cache.get(src);
+    return !!(V && V[variantOf(rng(seed))]);
+  }
+
+  /**
+   * Work out ahead the damage make() will give this vehicle, about `ms` milliseconds at
+   * a time. True once it is ready. One is under way at a time.
+   */
+  function prepare(THREE, obj, seed, ms) {
+    const src = hullOf(obj);
+    if (!src || !Number.isFinite(seed)) return true;
+    const V = variants(src), v = variantOf(rng(seed));
+    if (V[v]) return true;
+    if (!job || job.src !== src || job.v !== v) job = { src, v, work: damage(src, obj.userData, D.FPWW1.mounts(obj), v) };
+    const end = performance.now() + ms;
+    for (;;) {
+      const s = job.work.next();
+      if (s.done) { V[v] = s.value; job = null; return true; }
+      if (performance.now() > end) return false;
+    }
+  }
+  const forget = () => { job = null; };
 
   function sweep() {
     for (let i = live.length - 1; i >= 0; i--) if (!live[i].obj.parent) { live[i].geo.dispose(); live.splice(i, 1); }
@@ -600,10 +685,15 @@
     if (!src.attributes.rim || !src.attributes.surf) return null;
     const rnd = rng(Number.isFinite(seed) ? seed : Math.floor(Math.random() * 1e6) + 1);
     const mounts = D.FPWW1.mounts(obj), U = obj.userData;
-    let V = cache.get(src);
-    if (!V) cache.set(src, (V = []));
-    const v = rnd() < 0.5 ? 0 : 1;
-    const B = V[v] || (V[v] = damage(THREE, src, U, mounts, v));
+    const V = variants(src), v = variantOf(rnd);
+    if (!V[v]) {
+      let work = damage(src, U, mounts, v);
+      if (job && job.src === src && job.v === v) (work = job.work), (job = null);
+      let s;
+      do s = work.next(); while (!s.done);
+      V[v] = s.value;
+    }
+    const B = V[v];
 
     // A turret lifted off its ring and dropped back askew.
     for (const m of mounts) {
@@ -624,8 +714,8 @@
       return p.applyMatrix4(inv).y;
     };
     // One mesh with the hull, so the wreck costs no extra draw calls.
-    const from = B.geo.attributes.position.count;
-    const L = litter(B, U, g, rnd), geo = L.geo(THREE, B.geo, [0, from]);
+    const from = B.count;
+    const L = litter(B, U, g, rnd), geo = assemble(THREE, B, L);
     hull.geometry = geo;
     live.push({ obj, geo });
     if (obj.addEventListener) obj.addEventListener('removed', () => geo.dispose());
@@ -634,5 +724,5 @@
     return obj.broken;
   }
 
-  D.FPHulk = { make, sweep };
+  D.FPHulk = { make, sweep, ready, prepare, forget };
 })(typeof window !== 'undefined' ? window : globalThis);

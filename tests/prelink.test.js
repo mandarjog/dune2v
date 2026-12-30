@@ -69,7 +69,7 @@ const mesh = (m) => new THREE.Mesh(new THREE.BoxGeometry(), m || new THREE.MeshS
 const warmed = (r, m) => r.log.find((e) => e.m === m);
 
 beforeEach(() => {
-  for (const k of ['CmdUnits', 'AirMen', 'AirRoofs', 'FPRuins', 'FPThunder', 'FPHaboob', 'FPSoldiers', 'FPSoldierKit', 'FPModels', 'Worms', 'FPDrench']) delete D[k];
+  for (const k of ['CmdUnits', 'AirMen', 'AirRoofs', 'FPRuins', 'FPThunder', 'FPHaboob', 'FPSoldiers', 'FPSoldierKit', 'FPModels', 'Worms', 'FPDrench', 'FPHulk', 'FPDress']) delete D[k];
 });
 
 describe('preparing what turns up during play', () => {
@@ -188,5 +188,62 @@ describe('preparing what turns up during play', () => {
     for (let i = 0; i < 60; i++) r2.render(scene, cam);
     assert.equal(r2.log.length, 1);
     assert.equal(early, 0);
+  });
+
+  it('builds every vehicle on order ahead, even past the limit for guesses', () => {
+    const W = D.FPWW1, P = D.Pilot, have = new Set();
+    D.FPWW1 = { has: () => true };
+    D.Pilot = { canPilot: () => true };
+    D.FPModels = { hasUnit: (t, o, p) => have.has(t + p) || (t[0] === 'g' && !p), prepareUnit: (t, o, p) => (have.add(t + p), true) };
+    try {
+      const { fx, scene, begin, run } = world();
+      const game = { units: Array.from({ length: 9 }, (_, i) => ({ type: 'g' + i, owner: 'player', x: i, y: 0 })), buildings: [] };
+      begin.later(scene, { fx, game, ground: true });
+      run(500);
+      assert.equal(have.size, 6);
+      game.buildings.push({ type: 'heavyFactory', owner: 'enemy', hp: 10, buildProgress: 1, buildQueue: [{ type: 'combatTank' }, { type: 'mcv' }] });
+      run(200);
+      assert.ok(have.has('combatTankfalse') && have.has('mcvfalse'));
+      assert.equal(have.size, 8);
+    } finally { D.FPWW1 = W; D.Pilot = P; }
+  });
+
+  it('gets soldiers ready once a barracks goes up in a game begun without them', () => {
+    const { r, fx, scene, begin, run } = world();
+    const man = mesh();
+    D.FPWW1 = D.FPWW1 || { has: () => false };
+    D.FPModels = { hasUnit: () => true, prepareUnit: () => true };
+    D.FPSoldiers = { rig: () => ({ model: man }) };
+    const game = { units: [], buildings: [] };
+    begin.later(scene, { fx, game, ground: true });
+    run(60);
+    assert.equal(warmed(r, man.material), undefined);
+    game.buildings.push({ type: 'barracks', owner: 'player', hp: 10, buildProgress: 0.1, buildQueue: [] });
+    run(80);
+    assert.equal(warmed(r, man.material).early, true);
+  });
+
+  it('works ahead on wrecks, ruins and fittings in the ground view only', () => {
+    const asked = [];
+    let forgot = 0;
+    D.FPHulk = { ready: (o, id) => asked.includes('hulk' + id), prepare: (T, o, id) => (asked.push('hulk' + id), true), forget: () => forgot++ };
+    D.FPRuins = { prepare: (T, v) => (asked.includes('ruin' + v.id) || asked.push('ruin' + v.id), true) };
+    D.FPDress = { prepare: (T, b) => (asked.push('dress' + b.id), true), forget: () => forgot++ };
+    const { fx, scene, begin, run } = world();
+    const units = new Map(), buildings = new Map(), game = { units: [], buildings: [] };
+    const tank = (id, x, hp, driven) => { const obj = new THREE.Group(); obj.userData.nation = 'usa'; obj.position.x = x; scene.add(obj); units.set(id, { u: { id, hp, hpMax: 100 }, obj, driven }); };
+    const house = (id, hp, buildProgress) => { const obj = new THREE.Group(); obj.position.x = 40; scene.add(obj); buildings.set(id, { id, obj, dress: null }); game.buildings.push({ id, type: 'refinery', hp, hpMax: 100, buildProgress }); };
+    tank(1, 20, 100); tank(2, 100, 20); tank(3, 900, 20); tank(4, 0, 20, true);
+    house(5, 100, 1); house(6, 30, 1); house(7, 50, 0.5);
+    begin.later(scene, { fx, game, air: true, buildings, units });
+    run(80);
+    assert.deepEqual(asked, []);
+    begin();
+    begin.later(scene, { fx, game, ground: true, buildings, units });
+    run(120);
+    assert.deepEqual([...asked].sort(), ['dress7', 'hulk1', 'hulk2', 'ruin6']);
+    assert.ok(asked.indexOf('hulk2') < asked.indexOf('hulk1'), 'the most damaged first');
+    begin();
+    assert.equal(forgot, 2);
   });
 });

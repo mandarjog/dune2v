@@ -36,6 +36,11 @@
     const key = body.children[0] && body.children[0].geometry;
     if (!key) return null;
     if (plans.has(key)) return plans.get(key);
+    const P = plan(body);
+    plans.set(key, P);
+    return P;
+  }
+  function plan(body) {
     let hx = 0, hz = 0, top = 0, stone = null, sheet = null, slab = null;
     for (const o of body.children) {
       const g = o.geometry, u = o.material.userData;
@@ -48,7 +53,7 @@
       } else if (u.kind === 1) sheet = o;
       hx = Math.max(hx, bb.max.x, -bb.min.x); hz = Math.max(hz, bb.max.z, -bb.min.z);
     }
-    if (!slab && !stone) return plans.set(key, null).get(key);
+    if (!slab && !stone) return null;
     const T = D.FPFrame ? D.FPFrame.TILE : 10;
     hx = Math.max(T / 2, Math.round((hx * 2) / T) * T / 2); hz = Math.max(T / 2, Math.round((hz * 2) / T) * T / 2);
     // Height of the masses over the footprint.
@@ -108,7 +113,6 @@
       stone: src.material, tone: stoneArea ? sc.map((v) => v / stoneArea) : [c0[0] * 1.3, c0[1] * 1.3, c0[2] * 1.3],
       sheet: sheet && sheetArea > 8 ? sheet.material : null, tones: tones.slice(0, 3), share: sheetArea / (sheetArea + stoneArea + 1e-6),
     };
-    plans.set(key, P);
     return P;
   }
 
@@ -511,8 +515,15 @@
    * its masses, to lie in the heap. Worked out once per model.
    */
   function salvage(P, body) {
-    if (P.salvage) return P.salvage;
-    const out = (P.salvage = []);
+    return P.salvage || (P.salvage = finish(salvaging(P, body)));
+  }
+  function finish(job) {
+    let s;
+    do s = job.next(); while (!s.done);
+    return s.value;
+  }
+  function* salvaging(P, body) {
+    const out = [];
     const R = rng(Math.round(P.hx * 17 + P.top * 29));
     const ms = P.masses.filter((m) => m.boxed && m.kind === 0 && Math.min(m.x1 - m.x0, m.z1 - m.z0) > 3 && m.h > 3.2).slice(0, 3);
     if (!ms.length) return out;
@@ -544,6 +555,7 @@
         const V = (v) => { const q = loc(p[v * 3], p[v * 3 + 1], p[v * 3 + 2]); const a = n[v * 3], b = n[v * 3 + 2]; return [q[0], q[1], q[2], a * tx + b * tz, n[v * 3 + 1], a * nx + b * nz, uv[v * 2], uv[v * 2 + 1], c[v * 3], c[v * 3 + 1], c[v * 3 + 2]]; };
         const reach = half + 2.5;
         for (let v = 0; v + 2 < N; v += 3) {
+          if (v % 6000 === 5997) yield;
           const j = v * 3;
           if ((p[j] < cx - reach && p[j + 3] < cx - reach && p[j + 6] < cx - reach) || (p[j] > cx + reach && p[j + 3] > cx + reach && p[j + 6] > cx + reach)) continue;
           if ((p[j + 2] < cz - reach && p[j + 5] < cz - reach && p[j + 8] < cz - reach) || (p[j + 2] > cz + reach && p[j + 5] > cz + reach && p[j + 8] > cz + reach)) continue;
@@ -566,6 +578,7 @@
         if (buf.length) piece.parts.push({ stone: o.material === P.stone, a: new Float32Array(buf) });
       }
       if (piece.parts.reduce((s, q) => s + q.a.length / 33, 0) > 6) out.push(piece);
+      yield;
     }
     return out;
   }
@@ -609,10 +622,10 @@
   /** Worked through a little at a time while nothing is falling. */
   function* gritWork() {
     const S = 256, R = rng(77), H = new Float32Array(S * S), C = new Float32Array(S * S);
-    for (let i = 0; i < S * S; i++) (H[i] = R() * 0.08), (C[i] = 0.55 + R() * 0.2);
+    for (let i = 0; i < S * S; i++) { (H[i] = R() * 0.08), (C[i] = 0.55 + R() * 0.2); if (i % 16384 === 16383) yield; }
     // Fragments stamped largest first, each a tilted, faceted chip.
     for (let n = 0; n < 2000; n++) {
-      if (n % 100 === 99) yield;
+      if (n % 100 === 99 || (n < 80 && n % 20 === 19)) yield;
       const t = n / 2000, r = (t < 0.04 ? 9 + R() * 9 : t < 0.25 ? 4 + R() * 5 : 1.5 + R() * 3);
       const cx = R() * S, cy = R() * S, a = R() * 3.14, ca = Math.cos(a), sa = Math.sin(a), asp = 0.55 + R() * 0.45;
       const lift = 0.25 + (r / 18) * 0.6 + R() * 0.25, tx = (R() - 0.5) * 0.5, ty = (R() - 0.5) * 0.5, tone = 0.6 + R() * 0.75, sk = (R() - 0.5) * 0.8;
@@ -658,8 +671,11 @@
     return (grit = new THREE.MeshStandardMaterial({ map: tex(col, true), normalMap: tex(nor, false), normalScale: new THREE.Vector2(1.2, 1.2), vertexColors: true, roughness: 0.95, metalness: 0 }));
   }
 
-  /** Lay out the heap left on the ground at (cx, cy, cz). */
-  function heap(P, cx, cy, cz, ground, seed, bind, size, taken, kept) {
+  /**
+   * Lay out the heap left on the ground at (cx, cy, cz). The first thing yielded is what
+   * the fall itself needs to know; the rest can follow while the heap is still hidden.
+   */
+  function* heap(P, cx, cy, cz, ground, seed, bind, size, taken, kept) {
     const R = rng(seed);
     const { hx, hz } = P, area = hx * hz * 4, k = clamp(Math.sqrt(area) / 20, 0.55, 1.3);
     // The ground under the heap, sampled once.
@@ -698,6 +714,14 @@
       }
       if (best) fires.push(best);
     }
+    const W = damage(0.62);
+    fires.forEach((f, i) => {
+      W.scar[i * 2].set(f[0], f[1], f[2], 1.3 * k);
+      W.scar[i * 2 + 1].set(0, 1, 0, 2 + i * 2 + 0.5 + 0.01);
+    });
+    W.s.y = fires.length;
+    const grp = new THREE.Group(), H = { grp, W, fires, tall };
+    yield H;
     const burnt = (x, z) => {
       let b = 0;
       for (const f of fires) b = Math.max(b, 1 - smooth(0.3, 3.2 * k, Math.hypot(x - f[0], z - f[2])));
@@ -714,6 +738,7 @@
     const lum = (P.tone[0] + P.tone[1] + P.tone[2]) / 3;
     const tone = (s, g) => P.tone.map((c) => (c + (lum - c) * g) * s);
     const sc0 = K.sc;
+    yield;
 
     // The bed of crushed concrete: close, knobbly, dark in its hollows.
     const ext = 1.6, V = [], W1 = G + 1;
@@ -742,6 +767,7 @@
     bg.setIndex(bi); bg.computeBoundingSphere();
     const bedMesh = new THREE.Mesh(bg, gritMaterial());
     bedMesh.receiveShadow = true; bedMesh.userData.flat = true;
+    yield;
 
     const spot = (spread) => {
       for (let t = 0; t < 6; t++) {
@@ -772,6 +798,7 @@
         if (R() < 0.8) remnant(K, R, x, z + sz * 0.24, x, z + sz * lb, at, high * 0.85, 0.5, col, raw);
         stumps.push([x, z, sx, sz]);
         left--;
+        yield;
       }
     }
     // Round emplacements leave a broken ring of their wall.
@@ -787,6 +814,7 @@
     }
     // Fallen floors and wall panels, some broken across and folded, some propped up.
     for (let i = 0; i < slabs; i++) {
+      if (i % 3 === 2) yield;
       let [x, z] = spot(-2);
       const len = (1.2 + R() * 1.3) * Math.max(0.7, k), wid = len * (0.6 + R() * 0.3), th = 0.26 + R() * 0.16;
       const b = burnt(x, z), col = tone((1.1 + R() * 0.35) * b, 0.3), raw = tone(1.5 * b, 0.6);
@@ -816,7 +844,9 @@
     }
     // Loose blocks, thickest on the heap and thinning out around it.
     K.sc = sc0 * 1.6;
+    yield;
     for (let i = 0; i < chunks; i++) {
+      if (i % 30 === 29) yield;
       const out = i % 6 === 0;
       const [x, z] = spot(out ? SPILL - 0.5 : -0.5);
       const s = (out ? 0.12 + R() * R() * 0.25 : 0.22 + R() * R() * 0.6) * (0.6 + k * 0.4), b = burnt(x, z);
@@ -826,10 +856,12 @@
     }
     K.begin(-0.5, 0.5, 0.3, 2.0);
     for (let i = 0; i < lumps; i++) {
+      if (i % 80 === 0) yield;
       const [x, z] = spot(i % 8 === 0 ? 1.8 : -0.3);
       lump(K, R, x, at(x, z) - 0.08, z, 0.1 + R() * R() * 0.24, tone((0.8 + R() * 0.8) * burnt(x, z), 0.4));
     }
     K.sc = sc0;
+    yield;
     // Bent joists.
     const steel = [0.11, 0.075, 0.055];
     for (let i = 0, n = Math.round(clamp(area / 60, 2, 8) * size * (1 + metal * 0.6)); i < n; i++) {
@@ -844,6 +876,7 @@
     }
 
     const nS = P.sheet ? Math.round(clamp((area / 24) * (0.4 + P.share * 1.4), 3, 26) * size) : 0;
+    yield;
     const S = P.sheet ? new Kit(P.sheet, nS * 216 + extra) : null;
     // Pieces of the building itself, tipped back into the heap.
     (kept || []).forEach((q, i) => {
@@ -855,20 +888,16 @@
       lay(q, K, S, M, 1.05 * burnt(x, z), tone(1.2, 0.5));
     });
 
-    const W = damage(0.62);
-    fires.forEach((f, i) => {
-      W.scar[i * 2].set(f[0], f[1], f[2], 1.3 * k);
-      W.scar[i * 2 + 1].set(0, 1, 0, 2 + i * 2 + 0.5 + 0.01);
-    });
-    W.s.y = fires.length;
-    const grp = new THREE.Group();
+    yield;
     grp.add(K.mesh(W, bind));
+    yield;
 
     if (P.sheet) {
       const n = nS;
       const total = P.tones.reduce((a, t) => a + t.a, 0);
       const round = P.masses.some((m) => m.kind === 1 && !m.boxed);
       for (let i = 0; i < n; i++) {
+        if (i % 6 === 5) yield;
         let pick = R() * total, t = P.tones[0];
         for (const q of P.tones) if ((pick -= q.a) <= 0) { t = q; break; }
         const [x, z] = spot(i % 5 === 0 ? 1 : -1.5), len = (0.8 + R() * R() * 1.6) * Math.max(0.7, k), wid = len * (0.45 + R() * 0.3);
@@ -882,7 +911,7 @@
       if (m) grp.add(m);
     }
     grp.add(bedMesh);
-    return { grp, W, fires, tall };
+    return H;
   }
 
   // ---------- breaking the model apart ----------
@@ -898,6 +927,11 @@
   function shatter(P, body) {
     const key = body.children[0].geometry;
     if (breaks.has(key)) return breaks.get(key);
+    const F = finish(shattering(P, body));
+    breaks.set(key, F);
+    return F;
+  }
+  function* shattering(P, body) {
     const R = rng(Math.round(P.hx * 31 + P.hz * 7 + P.top * 13));
     const src = body.children.map((o) => {
       const g = o.geometry, A = g.attributes, u = o.material.userData;
@@ -937,7 +971,8 @@
         for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], b[a]); hi[a] = Math.max(hi[a], b[a + 3]); }
       }
     }
-    if (hi[1] < lo[1]) { breaks.set(key, null); return null; }
+    if (hi[1] < lo[1]) return null;
+    yield;
     solids.sort((a, b) => b.v - a.v);
     const main = solids.slice(0, 8);
     // Break through the bulk of the building, not the span of its masts.
@@ -1012,7 +1047,7 @@
 
     const sphere = new THREE.Sphere(new THREE.Vector3(0, P.top / 2, 0), Math.hypot(P.hx, P.hz, P.top) + 6);
     /** Tear one mesh's triangles apart. */
-    function tear(S) {
+    function* tear(S) {
       const names = Object.keys(S.A).filter((q) => q !== 'position'); names.unshift('position');
       const arrs = names.map((q) => S.A[q].array), ws = names.map((q) => S.A[q].itemSize), na = ws.length, W = ws.reduce((a, b) => a + b, 0);
       const p = S.p, n = S.n, own = new Uint8Array(n / 3).fill(255), cnt = new Int32Array(BASE + 1);
@@ -1081,17 +1116,19 @@
         emit(L.id, poly);
       };
       const whole = small ? 1.4 : 2.6;
-      for (const part of S.parts) {
+      /** Tear part `part` from vertex `from` on. Returns where to go on from, or -1 when done. */
+      const rip = (part, from, due) => {
         const b = part.b;
-        if (part.base) { copy(BASE, part.s, part.e); continue; }
+        if (part.base) { copy(BASE, part.s, part.e); return -1; }
         const ext = Math.max(b[3] - b[0], b[4] - b[1], b[5] - b[2]);
         heavy = !!part.solid;
         if (ext < whole || (!S.tag && !S.inner)) {
           // A fitting goes with the wall it is fixed to.
           const q = anchor((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2);
-          copy(cellOf(q[0], q[1], q[2]), part.s, part.e); continue;
+          copy(cellOf(q[0], q[1], q[2]), part.s, part.e); return -1;
         }
-        for (let v = part.s; v < part.e; v += 3) {
+        for (let v = from; v < part.e; v += 3) {
+          if (v > due) return v;
           // Most triangles lie clear of every break.
           let L = tree;
           const j = v * 3;
@@ -1101,9 +1138,15 @@
           }
           if (!L.cut) copy(L.id, v, v + 3); else route(L, [vert(v), vert(v + 1), vert(v + 2)]);
         }
+        return -1;
+      };
+      let due = 3000;
+      for (const part of S.parts) {
+        if (part.s > due) { due = part.s + 3000; yield; }
+        for (let v = rip(part, part.s, due); v >= 0; v = rip(part, v, due)) { due = v + 3000; yield; }
       }
-      return Array.from(cnt, (c0, c) => {
-        const E = c < BASE ? extra[c] : [], total = c0 + E.length;
+      const cell = (c) => {
+        const c0 = cnt[c], E = c < BASE ? extra[c] : [], total = c0 + E.length;
         if (!total) return null;
         const g = new THREE.BufferGeometry();
         let off = 0;
@@ -1124,10 +1167,21 @@
         }
         g.boundingSphere = sphere;
         return g;
-      });
+      };
+      const made = [];
+      for (let c = 0; c < cnt.length; c++) {
+        if (cnt[c] + (c < BASE ? extra[c].length : 0) > 1500) yield;
+        made.push(cell(c));
+      }
+      return made;
     }
 
-    const list = src.map((S) => (S.skip || (S.base && S.parts.every((q) => q.base)) ? null : tear(S)));
+    const list = [];
+    for (const S of src) {
+      if (S.skip || (S.base && S.parts.every((q) => q.base))) { list.push(null); continue; }
+      list.push(yield* tear(S));
+      yield;
+    }
 
     // What shows inside a torn mass: storeys of dark rooms between broken floor edges.
     const K = new Kit(P.stone, 16000);
@@ -1172,8 +1226,9 @@
     }
     let inner = null;
     if (K.n) {
+      yield;
       const m = K.mesh(null, null), g = m.geometry;
-      inner = tear({ A: g.attributes, p: g.attributes.position.array, n: K.n, inner: true, parts: [{ s: 0, e: K.n, b: [-99, 0, -99, 99, 99, 99] }] });
+      inner = yield* tear({ A: g.attributes, p: g.attributes.position.array, n: K.n, inner: true, parts: [{ s: 0, e: K.n, b: [-99, 0, -99, 99, 99, 99] }] });
     }
     // Drawn along with the concrete of each chunk where it can be.
     const host = src.findIndex((S, i) => S.o.material === P.stone && list[i]);
@@ -1188,9 +1243,71 @@
       }
       return null;
     });
-    const F = { list, inner, cells, cellOf, BASE, box };
-    breaks.set(key, F);
-    return F;
+    return { list, inner, cells, cellOf, BASE, box };
+  }
+
+  // ---------- getting ready before a building falls ----------
+
+  const AHEAD = 8; // most models made ready ahead and not yet used
+  const ahead = new Map(); // key geometry -> { sig, P, fresh, kept, F, job, done }
+  /** Everything about a body that its plan, salvage and breaks depend on. */
+  const sigOf = (body) => body.children.flatMap((o) => [o.geometry, o.material, o.visible, o.geometry.drawRange ? o.geometry.drawRange.count : Infinity]);
+  const sameSig = (a, b) => a.length === b.length && a.every((q, i) => q === b[i]);
+  /** The body as it is now, so that later changes to it cannot reach work under way. */
+  const still = (body) => ({ children: body.children.map((o) => ({ geometry: o.geometry, material: o.material, visible: o.visible })) });
+
+  function* readying(A, body, split) {
+    if (A.fresh && !A.kept) A.P = plan(body);
+    if (!A.P) return;
+    yield;
+    A.kept = A.P.salvage || A.kept || (yield* salvaging(A.P, body));
+    yield;
+    if (split) { A.F = yield* shattering(A.P, body); A.split = true; }
+  }
+
+  /**
+   * Work out ahead how building view `v` will break, about `ms` milliseconds at a time.
+   * True once there is nothing left to do for it.
+   */
+  function prepare(three, v, cam, ms) {
+    THREE = three;
+    const obj = v.obj, pos = obj.position;
+    if (v.site || !v.info || v.info.height < 1 || obj.scale.y < 1) return true;
+    const d = Math.hypot(pos.x - cam.x, pos.z - cam.z);
+    if (d > REACH) return true;
+    const body = obj.children.find((c) => c.name === 'body'), key = body && body.children[0] && body.children[0].geometry;
+    if (!key) return true;
+    const split = d < 220 && !breaks.has(key);
+    let A = ahead.get(key);
+    if (A && A.done && (A.split || !split || !A.P)) return true;
+    if (!A || A.done) {
+      if (!A) {
+        const P = plans.get(key);
+        if (plans.has(key) && (!P || (P.salvage && !split))) return true;
+        if (ahead.size >= AHEAD) ahead.delete(ahead.keys().next().value);
+        A = { sig: sigOf(body), P: P || null, fresh: !plans.has(key), kept: null, F: null, split: false };
+        ahead.set(key, A);
+      }
+      A.done = false;
+      A.job = readying(A, still(body), split);
+    }
+    const end = performance.now() + ms;
+    while (!A.job.next().done) if (performance.now() > end) return false;
+    A.done = true; A.job = null;
+    return true;
+  }
+
+  /** Take over what was made ready for this body, if it still holds. */
+  function claim(body, split) {
+    const key = body.children[0] && body.children[0].geometry, A = key && ahead.get(key);
+    if (!A) return;
+    ahead.delete(key);
+    if (!sameSig(A.sig, sigOf(body)) || A.fresh === plans.has(key) || (!A.fresh && plans.get(key) !== A.P)) return;
+    if (!A.done) finish(A.job);
+    if (A.fresh) plans.set(key, A.P);
+    if (!A.P) return;
+    if (!A.P.salvage) A.P.salvage = A.kept;
+    if (split && A.split && !breaks.has(key)) breaks.set(key, A.F);
   }
 
   /** Chunks thrown clear as the building breaks, moved together in one mesh. */
@@ -1237,6 +1354,7 @@
   }
 
   function drop(r) {
+    r.laying = null;
     endFall(r);
     r.grp.removeFromParent();
     for (const m of r.grp.children) m.geometry.dispose();
@@ -1251,10 +1369,14 @@
     root = null; game = null;
     for (const F of breaks.values()) if (F) for (const geos of F.list.concat([F.inner])) for (const g of geos || []) if (g) g.dispose();
     breaks.clear();
+    ahead.clear();
   }
 
-  /** Take over the view of a building that has just been destroyed. False leaves it to the caller. */
-  function fall(three, g, v, terrain, effects, cam) {
+  /**
+   * Take over the view of a building that has just been destroyed. False leaves it to the
+   * caller. With `spread`, the heap is laid out over the frames before it comes into view.
+   */
+  function fall(three, g, v, terrain, effects, cam, spread) {
     THREE = three;
     const obj = v.obj, pos = obj.position, scene = obj.parent;
     if (!scene || !obj.visible || !v.info || v.info.height < 1) return false;
@@ -1265,6 +1387,7 @@
     if (ruins.filter((r) => r.age < 0.5).length >= 3) return false;
     const body = obj.children.find((c) => c.name === 'body');
     if (v.site) D.FPSite.lend(v, true);
+    else if (body && ahead.size && obj.scale.y >= 1) claim(body, Math.hypot(pos.x - cam.x, pos.z - cam.z) < 220);
     const P = body && planOf(body);
     if (v.site) D.FPSite.lend(v, false);
     if (!P) return false;
@@ -1282,8 +1405,10 @@
     const built = v.site ? v.site.built : clamp(obj.scale.y, 0.1, 1);
     const ground = (x, z) => terrain.heightAt(x, z);
     const near = g.buildings.filter((b) => Math.abs((b.tileX + b.tileW / 2) * T - pos.x) < 40 && Math.abs((b.tileY + b.tileH / 2) * T - pos.z) < 40);
-    const H = heap(P, pos.x, pos.y, pos.z, ground, v.id * 7 + 3, worn && worn.onBeforeRender, 0.35 + built * 0.65,
+    const laying = heap(P, pos.x, pos.y, pos.z, ground, v.id * 7 + 3, worn && worn.onBeforeRender, 0.35 + built * 0.65,
       (x, z) => near.some((b) => b.type !== 'concrete' && x > b.tileX * T - 0.5 && x < (b.tileX + b.tileW) * T + 0.5 && z > b.tileY * T - 0.5 && z < (b.tileY + b.tileH) * T + 0.5), built >= 1 && !v.site ? salvage(P, body) : null);
+    const H = spread ? laying.next().value : finish(laying);
+    if (spread) H.grp.visible = false;
     if (worn) worn.worn.s.x = Math.max(worn.worn.s.x, 0.9);
     const R = rng(v.id + 11);
     const r = {
@@ -1291,6 +1416,7 @@
       age: 0, left: LIFE, out: 0, sink: 0, emit: 0, puff: 0, dur: 1.6 + Math.min(P.top, 14) * 0.04,
       depth: H.tall + 4.5, parts: [], loose: [], shadow: true, ground, checked: -1, under: new Set(near.map((b) => b.id)),
     };
+    if (spread) (r.laying = laying), (r.fresh = true);
     H.grp.position.set(pos.x, pos.y - r.depth, pos.z);
     root.add(H.grp);
 
@@ -1519,9 +1645,19 @@
     if (!going) endFall(r);
   }
 
+  /** Carry on laying out a heap until `end`, or to the finish. */
+  function layOn(r, end) {
+    try {
+      while (!r.laying.next().done) if (performance.now() > end) return;
+    } catch (e) { console.warn('ruin heap skipped', e); }
+    r.laying = null;
+    if (!r.shadow) r.grp.traverse((o) => { if (o.isMesh && !o.material.isMeshBasicMaterial && !o.userData.flat) o.castShadow = false; });
+  }
+
   function update(dt) {
     if (!gritPx) gritStep(false);
     if (!ruins.length) return;
+    let end = 0;
     const list = game.buildings;
     const stamp = list.length * 100003 + (list.length ? list[list.length - 1].id : 0);
     const T = D.FPFrame ? D.FPFrame.TILE : 10;
@@ -1540,6 +1676,15 @@
       if ((r.left -= dt) < 4) retire(r, 4);
       if (r.out) r.sink += dt / r.out;
       if (r.sink >= 1) { drop(r); ruins.splice(i, 1); continue; }
+      if (r.laying) {
+        // The heap shows from a quarter second on; it is whole before then.
+        if (r.age + dt >= 0.2) layOn(r, Infinity);
+        else if (r.fresh) r.fresh = false;
+        else {
+          if (!end) end = performance.now() + 2;
+          if (performance.now() < end) layOn(r, end);
+        }
+      }
       if (r.obj) {
         if (r.out) endFall(r); else crumble(r);
       }
@@ -1569,6 +1714,11 @@
 
   D.FPRuins = {
     KEEP, update, clear,
+    /** True while a heap is still being laid out. */
+    busy: () => ruins.some((r) => r.laying),
+    prepare(...a) {
+      try { return prepare(...a); } catch (e) { ahead.clear(); return true; }
+    },
     /** The material of the bed under a ruin, once its grit is drawn. */
     bed(three) { if (!gritPx) return null; THREE = three; return gritMaterial(); },
     fall(...a) {
