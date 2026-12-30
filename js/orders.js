@@ -433,6 +433,93 @@
     return !game.units.some((u) => u.pilot && u.hp > 0);
   }
 
+  /**
+   * Single player: finishPathAtSlot joins the end of the shared route straight
+   * to each place, which can run through a building, wall or cliff. Lead such
+   * legs around it, leaving the route where the whole trip is shortest.
+   */
+  function roundCorners(game, units) {
+    const map = game.map;
+    if (!D.Path.canStep || !D.Map) return;
+    let on = null, taken = null;
+    const ways = new Map();
+    for (const u of units) {
+      const path = u.path, o = u.order;
+      if (!o || !path || !path.length || leaving.has(u)) continue;
+      let slot = path[path.length - 1];
+      const n = path.length - 1;
+      if (slot.x !== o.x || slot.y !== o.y) continue;
+      const at = (i) => (i < 0 ? u : path[i]);
+      const sees = (a, b) => clearLine(map, a.x, a.y, b.x, b.y);
+      const gap = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+      const end = at(n - 1);
+      if (sees(end, slot)) continue;
+      if (!D.Map.isWalkable(map, Math.floor(end.x), Math.floor(end.y))) continue;
+      if (on === null) on = ownOrders(game);
+      if (!on) return;
+      const w = map.width, key = (p) => Math.floor(p.y) * w + Math.floor(p.x);
+      const r = Math.min(24, Math.ceil(Math.max(Math.abs(end.x - slot.x), Math.abs(end.y - slot.y))) + 10);
+      const around = (p) => {
+        let f = ways.get(key(p));
+        if (!f) ways.set(key(p), (f = nearGoal(map, Math.floor(p.x), Math.floor(p.y), r)));
+        return f;
+      };
+      let toSlot = around(slot);
+      if (!toSlot(end)) {
+        // A place inside a sealed gap: take the nearest free tile that can be reached instead.
+        if (groundAt(map, Math.floor(slot.x), Math.floor(slot.y)).size > 40) continue;
+        if (!taken) taken = new Set(units.filter((v) => v.order).map((v) => key(v.order)));
+        const reach = around(end);
+        let pick = null, d = Infinity;
+        for (let y = -5; y <= 5; y++) {
+          for (let x = -5; x <= 5; x++) {
+            const c = { x: Math.floor(slot.x) + x + 0.5, y: Math.floor(slot.y) + y + 0.5 };
+            const e = gap(c, slot);
+            if (e < d && !taken.has(key(c)) && reach(c)) { d = e; pick = c; }
+          }
+        }
+        if (!pick) continue;
+        taken.add(key(pick));
+        slot = pick;
+        o.x = pick.x;
+        o.y = pick.y;
+        toSlot = around(slot);
+      }
+      let best = null, least = Infinity, walked = 0;
+      const from = Math.max(-1, n - 12);
+      for (let i = from; i < n; i++) {
+        const p = at(i);
+        if (i > from) walked += gap(at(i - 1), p);
+        if (walked + gap(p, slot) >= least) break;
+        let tail;
+        if (sees(p, slot)) tail = [slot];
+        else {
+          const steps = toSlot(p);
+          if (!steps) continue;
+          tail = steps.slice(i < 0 && steps.length > 1 && !sees(p, steps[1]) ? 0 : 1, -1);
+          tail.push(slot);
+        }
+        let len = walked, q = p;
+        for (const s of tail) { len += gap(q, s); q = s; }
+        if (len < least) { least = len; best = { i, tail }; }
+      }
+      if (!best) continue;
+      // Pull the way around taut, keeping a waypoint about every tile.
+      const way = path.slice(0, best.i + 1), tail = best.tail;
+      let a = at(best.i);
+      for (let j = 0; j < tail.length; j++) {
+        let k = j;
+        while (k + 1 < tail.length && sees(a, tail[k + 1])) k++;
+        const b = tail[k], m = Math.max(1, Math.ceil(gap(a, b)));
+        for (let s = 1; s < m; s++) way.push({ x: a.x + ((b.x - a.x) * s) / m, y: a.y + ((b.y - a.y) * s) / m });
+        way.push({ x: b.x, y: b.y });
+        a = b;
+        j = k;
+      }
+      u.path = way;
+    }
+  }
+
   /** The way to a firing post, around the target when the straight line would cross it. */
   function wayToPost(map, u, route, post, tc, keep, toGoal) {
     const dx = post.x - u.x, dy = post.y - u.y, l2 = dx * dx + dy * dy;
@@ -1903,6 +1990,7 @@
           cascadePathUnits(game.map, empties, order.x, order.y);
         }
         untangleGroup(game, pointMovers, order);
+        roundCorners(game, pointMovers);
       }
 
       if (order.type === 'attack' && order.targetId != null) spreadAttack(game, unitIds, order);
