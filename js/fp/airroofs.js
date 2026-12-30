@@ -840,8 +840,14 @@
     }
   }
 
+  const works = (L) => !!D.AirWorks && D.AirWorks.has(L.type);
   function build(L, obj, variant) {
     const t0 = performance.now();
+    if (works(L)) {
+      const V = D.AirWorks.build({ THREE, merge, blank, heights, bake }, L, variant), ms = performance.now() - t0;
+      stats.built++; stats.ms += ms; stats.worst = Math.max(stats.worst, ms); stats.tris += V.tris;
+      return V;
+    }
     const C = paints(L), K = new Kit(L), M = L.mats;
     let hsh = 11; for (const ch of L.type) hsh = (hsh * 31 + ch.charCodeAt(0)) % 9973;
     const R = rng(hsh * 7 + variant * 131 + 3);
@@ -1035,18 +1041,20 @@
     // Whoever borrows the model for another view gets the shared one.
     S.hook = () => wear(S, obj.parent === S.home && !api.off);
     obj.addEventListener('added', S.hook);
+    if (V && V.works) S.works = true;
     v.airRoof = S;
     live.add(v);
     wear(S, !api.off);
     return S;
   }
 
-  const variantOf = (b) => (b.id * 5 + 1) % VARIANTS;
+  const variantOf = (b) => (D.AirWorks && D.AirWorks.has(b.type) ? (b.id * 7 + 1) % D.AirWorks.VARIANTS : (b.id * 5 + 1) % VARIANTS);
   const listOf = (L) => { let list = made.get(L); if (!list) made.set(L, (list = [])); return list; };
   const make = (L, obj, k) => { try { return build(L, obj, k); } catch (e) { console.warn('roofs skipped', e); return null; } };
 
   const api = {
     stats, off: false, ungate,
+    skin(three, src) { THREE = three; return skin(src); },
     /** Dress a building seen in flight. Call after its scars are bound. */
     sync(three, b, v, game) {
       if (v.airRoof !== undefined) return;

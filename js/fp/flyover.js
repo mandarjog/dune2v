@@ -1003,6 +1003,7 @@
       veilStep(0, true);
       owner.light(D.Weather.forGame(game));
       cullIn = 0;
+      if (D.AirWorks) D.AirWorks.enter(THREE, S.scene, game);
       if (D.AirWreck) D.AirWreck.enter(THREE, { game, scene: S.scene, camera: S.camera, ground: W.ground.heightAt, fx: S.fx, sun: S.sun, hemi: S.hemi, dir });
       if (D.AirField) D.AirField.enter(THREE, { game, scene: S.scene, camera: S.camera, terrain: W.ground, fx: S.fx, sun: S.sun, dir, units: S.units, remains: D.FP.command.handles().remains });
       return owner;
@@ -1024,6 +1025,7 @@
     end(dt) {
       D.CmdUnits.end(dt);
       if (D.AirRoofs) D.AirRoofs.tend(THREE, game, S.buildings);
+      if (D.AirWorks) D.AirWorks.update(S.buildings, S.camera);
       if (D.AirWreck) D.AirWreck.update(dt);
       if (D.AirField) D.AirField.update(dt);
       if ((cullIn -= dt) <= 0) (cullIn = 0.25), cull();
@@ -1068,6 +1070,7 @@
       if (D.AirWreck) D.AirWreck.leave();
       if (D.AirField) D.AirField.leave();
       if (D.AirRoofs) D.AirRoofs.leave();
+      if (D.AirWorks) D.AirWorks.leave();
       D.CmdUnits.setAir(null);
       D.CmdUnits.group().visible = false;
       S.fx.setAir(false);
