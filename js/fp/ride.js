@@ -311,15 +311,249 @@
     return s;
   }
 
-  /** Seat a unit view's hull. `sag` is extra roll from a thrown track. */
-  function seatHull(v, dt, x, z, heightAt, sag) {
-    const s = carry(v.seat || (v.seat = seat(v.info)), dt, x, z, v.hull, heightAt);
-    v.tilt = s.pitch;
-    v.roll = s.roll;
-    v.obj.position.y = s.y;
-    v.obj.rotation.x = s.pitch;
-    v.obj.rotation.z = s.roll + sag;
+  // ---------- the weight those vehicles carry ----------
+
+  const DAMP = 0.5; // one soft rebound, then still
+  const RING = Math.sqrt(1 - DAMP * DAMP);
+  // Share of an impulse (v0 / w) that shows as the peak of the swing.
+  const SWING = Math.exp((-DAMP * Math.acos(DAMP)) / RING);
+
+  /** Exact step of an underdamped spring [x, v] pulled toward `rest`. */
+  function swing(a, rest, w, dt) {
+    const e = a[0] - rest, k = DAMP * w, wd = w * RING;
+    const decay = Math.exp(-k * dt), c = Math.cos(wd * dt), sn = Math.sin(wd * dt) / wd;
+    a[0] = rest + decay * (e * c + (a[1] + k * e) * sn);
+    a[1] = decay * (a[1] * c - (k * a[1] + w * w * e) * sn);
   }
 
-  D.FPRide = { create, step, SURFACE, seat, carry, seatHull };
+  const weaponOf = (v) => {
+    const def = v.u && D.config && D.config.units[v.u.type];
+    return (def && def.weapon) || null;
+  };
+
+  /**
+   * Sprung weight riding on a carriage. The whole model tips, tracks and all, so
+   * travel is held to what the run of the tracks can take up in soft ground.
+   */
+  function heft(s, v) {
+    const len = (v.info && v.info.len) || 7, w = weaponOf(v);
+    const type = v.u && v.u.type;
+    return {
+      w: TAU * 1.25 * clamp(Math.sqrt(7 / len), 0.85, 1.25),
+      nod: Math.min(0.09, 0.22 / s.reach),
+      lean: Math.min(0.05, 0.065 / s.wide),
+      kick: w && w.kind === 'shell' ? (type === 'siegeTank' ? 1.15 : 1) : 0,
+      drive: null, speed: 0, shift: 0, side: 0, awake: false,
+      p: [0, 0], r: [0, 0],
+      pitch: 0, roll: 0, y: 0,
+    };
+  }
+
+  function calm(h, drive) {
+    h.drive = drive; h.speed = drive.speed || 0; h.shift = h.side = 0;
+    h.p[0] = h.p[1] = h.r[0] = h.r[1] = 0;
+    h.pitch = h.roll = h.y = 0; h.awake = false;
+  }
+
+  /** Advance the weight of a driven hull by dt. */
+  function weigh(h, v, dt, jumped) {
+    const d = v.drive;
+    if (h.drive !== d || jumped) return calm(h, d);
+    if (!(dt > 0)) return;
+    dt = Math.min(dt, 0.25);
+    const top = Math.max(4, (v.driveOpts && v.driveOpts.top) || 10);
+    const speed = d.speed || 0, dv = speed - h.speed;
+    h.speed = speed;
+    // Speed gained or lost lately: a hard stop and a long pull both tell, small corrections do not.
+    h.shift = h.shift * Math.exp(-dt / 0.32) + clamp(dv, -top, top);
+    const across = clamp(((d.yaw || 0) * speed) / (top * 1.1), -1.5, 1.5);
+    h.side += (across - h.side) * ease(6, dt);
+    const fired = h.kick > 0 && v.kick === 1;
+    if (!h.awake && !fired && Math.abs(h.shift) < 0.06 * top && Math.abs(h.side) < 0.08) return;
+    h.awake = true;
+    const q = h.shift / top, mag = Math.max(0, Math.abs(q) - 0.06);
+    const load = Math.sign(q) * Math.tanh(mag / 0.3);
+    const side = Math.sign(h.side) * Math.tanh(Math.max(0, Math.abs(h.side) - 0.08) / 0.8);
+    if (fired) {
+      // The end the gun points over lifts as the shot goes.
+      const rel = D.FPFrame.angleDiff(v.hull, v.aim), j = (h.kick * h.w) / SWING;
+      h.p[1] += Math.cos(rel) * 0.85 * h.nod * j;
+      h.r[1] += Math.sin(rel) * 0.8 * h.lean * j;
+    }
+    swing(h.p, 0.8 * h.nod * load, h.w, dt);
+    swing(h.r, 0.7 * h.lean * side, h.w * 1.15, dt);
+    if (Math.abs(load) < 0.01 && Math.abs(side) < 0.01 && Math.abs(h.p[0]) + Math.abs(h.r[0]) + 0.1 * (Math.abs(h.p[1]) + Math.abs(h.r[1])) < 4e-4) {
+      h.p[0] = h.p[1] = h.r[0] = h.r[1] = 0;
+      h.awake = false;
+    }
+    h.pitch = h.nod * Math.tanh(h.p[0] / h.nod);
+    h.roll = h.lean * Math.tanh(h.r[0] / h.lean);
+  }
+
+  /** Seat a unit view's hull. `sag` is extra roll from a thrown track. */
+  function seatHull(v, dt, x, z, heightAt, sag) {
+    const s = v.seat || (v.seat = seat(v.info));
+    const dx = x - s.x, dz = z - s.z, jumped = s.fresh || dx * dx + dz * dz > TELEPORT * TELEPORT;
+    carry(s, dt, x, z, v.hull, heightAt);
+    v.tilt = s.pitch;
+    v.roll = s.roll;
+    let y = s.y, pitch = s.pitch, roll = s.roll + sag;
+    if (v.drive) {
+      const h = s.heft || (s.heft = heft(s, v));
+      const was = h.awake || h.y !== 0 || h.pitch !== 0 || h.roll !== 0;
+      weigh(h, v, dt, jumped);
+      if (was || h.awake) {
+        // Tip about the middle of the tracks, pressing the loaded end in more than the other lifts.
+        h.y = -h.pitch * s.mid - 0.45 * (Math.abs(h.pitch) * s.reach + Math.abs(h.roll) * s.wide);
+        y += h.y; pitch += h.pitch; roll += h.roll;
+        const c = v.parts && v.parts.contact;
+        if (c) {
+          // The shadow stays on the ground.
+          c.position.y = 0.12 - h.y;
+          c.rotation.x = -h.pitch;
+          c.rotation.z = -h.roll;
+        }
+      }
+    }
+    v.obj.position.y = y;
+    v.obj.rotation.x = pitch;
+    v.obj.rotation.z = roll;
+  }
+
+  // ---------- their guns ----------
+
+  const LEAD = 1.6; // tiles beyond range at which a gun is laid on an enemy
+  const HOLD = 2.5; // seconds a gun stays laid after losing its target
+
+  const centerOf = (e) => (e.tileW != null ? D.Entities.buildingCenter(e) : e);
+  const alive = (e) => !!e && !(e.hp != null && e.hp <= 0);
+
+  function bearing(v, e, viewOf) {
+    const F = D.FPFrame, ev = e.id != null && viewOf ? viewOf(e.id) : null;
+    if (ev && ev.obj.visible) return Math.atan2(ev.obj.position.z - v.drive.z, ev.obj.position.x - v.drive.x);
+    const c = centerOf(e);
+    return Math.atan2(F.toWorldZ(c.y) - v.drive.z, F.toWorldX(c.x) - v.drive.x);
+  }
+
+  const gapTo = (u, e) => { const c = centerOf(e); return Math.hypot(c.x - u.x, c.y - u.y); };
+
+  /** What the gun will fire at next, or failing that an enemy it is closing on. */
+  function seek(game, u, w, g) {
+    const C = D.Combat, o = u.order;
+    if (o && o.type === 'attack-ground') return o.x != null ? (g.spot && g.spot.x === o.x && g.spot.y === o.y ? g.spot : (g.spot = { x: o.x, y: o.y })) : null;
+    if (o && (o.type === 'harvest' || o.type === 'deploy')) return null;
+    const e = C.resolveTarget(game, u);
+    if (e) return gapTo(u, e) <= w.range + LEAD ? e : null;
+    if ((g.scan -= 1) > 0) return alive(g.next) && gapTo(u, g.next) <= w.range + LEAD ? g.next : null;
+    g.scan = 3;
+    let best = null, near = w.range + LEAD;
+    const units = game.units;
+    for (let i = 0; i < units.length; i++) {
+      const q = units[i], dx = q.x - u.x, dy = q.y - u.y;
+      if (dx > near || dx < -near || dy > near || dy < -near || q.owner === u.owner || q.hp <= 0) continue;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      if (d < near && C.canSee(game, u.owner, q.x, q.y)) (best = q), (near = d);
+    }
+    return (g.next = best);
+  }
+
+  /**
+   * Where a watched vehicle's gun points next. It is laid before the enemy comes
+   * into range, stays laid through a lull, and swings round with some weight.
+   * `aim` is the bearing of the target in range, or null.
+   */
+  function track(game, v, aim, dt, viewOf) {
+    const F = D.FPFrame, u = v.u, w = weaponOf(v);
+    if (!w || !game || !D.Combat) return F.turnToward(v.aim, aim != null ? aim : v.hull, 4 * dt);
+    let g = v.track;
+    if (!g || g.drive !== v.drive) g = v.track = { drive: v.drive, on: null, next: null, spot: null, wait: 0, scan: 0, lost: 0, held: false, rate: 0, last: null, lastOn: null, cool: u.weapon ? u.weapon.cooldownLeft : 0, hurry: 0, fixed: null, asked: null };
+    if (!(dt > 0)) return v.aim;
+    dt = Math.min(dt, 0.25);
+    const cool = u.weapon ? u.weapon.cooldownLeft || 0 : 0;
+    const fired = cool > g.cool + 0.3;
+    g.cool = cool;
+    const ready = cool < 0.8 && (cool > 0 || !u.weapon || !D.Combat.weaponReady || D.Combat.weaponReady(u));
+    const asked = u.order && u.order.type === 'attack' ? u.order.targetId : null;
+    g.wait -= dt;
+    if (fired || g.wait <= 0 || asked !== g.asked || (g.on && !alive(g.on))) {
+      g.asked = asked;
+      g.wait = (ready ? (g.on ? 0.1 : 0.25) : 0.4) + ((u.id || 0) % 7) * 0.01;
+      let e = seek(game, u, w, g);
+      // Between shots the gun stays on the enemy it has, unless that one is out of reach.
+      if (!fired && !ready && e && alive(g.on) && g.on !== e && g.on.id != null && gapTo(u, g.on) <= w.range) e = g.on;
+      if (e) (g.on = e), (g.lost = 0), (g.held = true), (g.fixed = null);
+      else if (g.on && (!alive(g.on) || gapTo(u, g.on) > w.range + LEAD + 1)) g.on = null;
+      if (fired) {
+        g.hurry = 0.5; g.lost = 0; g.held = true;
+        // A target that fell to this very shot: lay where the shot went.
+        const c = e && centerOf(e);
+        if (!c || gapTo(u, e) > w.range + 0.5 || Math.abs(F.angleDiff(u.facing, Math.atan2(c.y - u.y, c.x - u.x))) > 0.2) (g.on = null), (g.fixed = u.facing), (g.wait = 0.5);
+      }
+    }
+    if (g.on && !alive(g.on)) g.on = null;
+    let want = null;
+    if (g.on) {
+      want = bearing(v, g.on, viewOf);
+      if (gapTo(u, g.on) > w.range + LEAD) g.lost += dt; else g.lost = 0;
+    } else if (g.held) {
+      g.lost += dt;
+      want = g.fixed != null ? g.fixed : v.aim;
+    }
+    if (g.lost > HOLD) (g.on = null), (g.held = false), (g.fixed = null), (want = null);
+    g.hurry = Math.max(0, g.hurry - dt);
+
+    const laid = want != null;
+    if (!laid) want = v.hull;
+    // Follow a moving target without trailing it.
+    let follow = 0;
+    const on = g.on || (laid ? g : null);
+    if (on !== g && g.last != null && g.lastOn === on) follow = clamp(F.angleDiff(g.last, want) / dt, -3, 3);
+    g.last = want; g.lastOn = on;
+
+    const soon = laid && (g.hurry > 0 || (ready && g.on && gapTo(u, g.on) <= w.range + 0.6));
+    const most = g.hurry > 0 ? 9 : soon ? 6 : laid ? 3.2 : 1.6;
+    const push = g.hurry > 0 ? 90 : soon ? 40 : laid ? 16 : 5;
+    const diff = F.angleDiff(v.aim, want) - follow * dt, off = Math.abs(diff);
+    const goal = Math.sign(diff) * Math.min(most, Math.sqrt(1.6 * push * off), off * (soon ? 18 : 9));
+    g.rate += clamp(goal - g.rate, -push * dt * 1.5, push * dt * 1.5);
+    let turn = g.rate * dt;
+    if (Math.abs(turn) >= off && turn * diff > 0) (turn = diff), (g.rate = 0);
+    let out = v.aim + follow * dt + turn;
+    if (out > Math.PI * 2 || out < -Math.PI * 2) out -= Math.round(out / TAU) * TAU;
+    return out;
+  }
+
+  /**
+   * After D.FPWW1.aim has posed the mounts: swing each limited mount round inside
+   * its own arc instead of jumping, and run the barrel that fired back in recoil.
+   */
+  function layGuns(v, dt, m) {
+    const mounts = v.parts.mounts;
+    if (!mounts || !mounts.length) return;
+    let L = v.guns;
+    if (!L || L.drive !== v.drive) {
+      const w = weaponOf(v), shell = !!w && w.kind === 'shell';
+      L = v.guns = { drive: v.drive, yaw: mounts.map((q) => q.t.rotation.y), kick: v.kick, t: 9, on: null, shell,
+        stroke: mounts.map((q) => (shell ? Math.min(0.4, Math.abs(q.muzzle.position.z) * 0.24) : 0)) };
+    }
+    const step = dt > 0 ? Math.min(dt, 0.25) : 0;
+    if (v.kick > L.kick + 1e-6) {
+      L.t = 0;
+      L.on = m;
+    } else L.t += step;
+    L.kick = v.kick;
+    // Out in a twentieth of a second, home again over half a second.
+    const t = L.t, back = t < 0.05 ? t / 0.05 + 0.4 : t < 0.7 ? 0.5 + 0.5 * Math.cos((Math.PI * (t - 0.05)) / 0.65) : 0;
+    for (let i = 0; i < mounts.length; i++) {
+      const q = mounts[i];
+      if (q.arc) {
+        const to = q.t.rotation.y, d = to - L.yaw[i], most = (q === m ? 8 : 3.5) * step;
+        L.yaw[i] = Math.abs(d) <= most ? to : L.yaw[i] + Math.sign(d) * most;
+        q.t.rotation.y = L.yaw[i];
+      }
+      if (L.shell) q.gun.position.z = q.z + (q === L.on ? Math.min(1, back) * L.stroke[i] : 0);
+    }
+  }
+
+  D.FPRide = { create, step, SURFACE, seat, carry, seatHull, track, layGuns };
 })(typeof window !== 'undefined' ? window : globalThis);

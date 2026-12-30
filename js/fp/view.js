@@ -1605,7 +1605,7 @@
       v.sz = F().toWorldZ(u.y);
       if (D.FPDrive.halt(s, dt, x, z)) {
         const aim = aimOf(u, v, dt);
-        if (v.parts.turret) v.aim = F().turnToward(v.aim, aim != null ? aim : v.hull, 4 * dt);
+        if (v.parts.turret) v.aim = me && !cmd && D.FPRide.track ? D.FPRide.track(game, v, aim, dt, sourceView) : F().turnToward(v.aim, aim != null ? aim : v.hull, 4 * dt);
         return s;
       }
     }
@@ -1627,7 +1627,7 @@
     v.sx = F().toWorldX(u.x);
     v.sz = F().toWorldZ(u.y);
     v.hull = s.heading;
-    v.aim = v.parts.turret ? F().turnToward(v.aim, aim != null ? aim : v.hull, 4 * dt * pace) : v.hull;
+    v.aim = v.parts.turret ? (me && !cmd && D.FPRide.track ? D.FPRide.track(game, v, aim, dt, sourceView) : F().turnToward(v.aim, aim != null ? aim : v.hull, 4 * dt * pace)) : v.hull;
     return s;
   }
 
@@ -1979,6 +1979,7 @@
         v.kick = Math.max(0, v.kick - dt * 2.5);
         const m = D.FPWW1.aim(v.parts.mounts, F().angleDiff(F().yaw(v.hull), F().yaw(v.aim)), v.kick, isMe ? Math.max(-0.12, Math.min(0.3, st.pitch)) : null);
         if (m) v.parts.muzzle = m.muzzle;
+        if (drive && me && !cmd && D.FPRide.layGuns) D.FPRide.layGuns(v, dt, m);
         v.onTarget = !v.parts.fixed || !!m;
         v.parts.contact.visible = dist < 160;
       } else if (v.parts.turret) v.parts.turret.rotation.y = F().yaw(v.aim) - F().yaw(v.hull);
