@@ -1111,6 +1111,104 @@
     return true;
   }
 
+  const POCKET = 150; // fewer connected tiles than this may be a gap sealed in by buildings
+
+  /** Tiles connected to (x, y), up to POCKET + 1 of them. */
+  function groundAt(map, x, y) {
+    const w = map.width, seen = new Set([y * w + x]), q = [y * w + x];
+    for (let h = 0; h < q.length && q.length <= POCKET; h++) {
+      const a = q[h] % w, b = (q[h] - a) / w;
+      for (let d = 0; d < 4; d++) {
+        const nx = a + (d === 0 ? 1 : d === 1 ? -1 : 0), ny = b + (d === 2 ? 1 : d === 3 ? -1 : 0), i = ny * w + nx;
+        if (seen.has(i) || !D.Map.isWalkable(map, nx, ny)) continue;
+        seen.add(i);
+        q.push(i);
+      }
+    }
+    return seen;
+  }
+
+  /**
+   * Single player: tells whether a tile among `spots` ({tx, ty}) leads out into
+   * the open. Units put down in a gap sealed between buildings can never leave.
+   * Null outside single player.
+   */
+  function openGround(game, spots) {
+    if (!game.map || !D.Map || !ownOrders(game)) return null;
+    const map = game.map, w = map.width, known = new Map();
+    const size = (x, y) => {
+      let n = known.get(y * w + x);
+      if (n == null) {
+        const g = groundAt(map, x, y);
+        n = g.size;
+        for (const i of g) known.set(i, n);
+      }
+      return n;
+    };
+    let most = 0;
+    return (x, y) => {
+      const n = size(x, y);
+      if (n > POCKET) return true;
+      if (!most) for (const s of spots) if ((most = Math.max(most, size(s.tx, s.ty))) > POCKET) break;
+      return n >= most;
+    };
+  }
+
+  const leaving = new WeakMap(); // unit -> its way out of a sealed gap
+
+  /**
+   * Single player: a unit that new buildings have walled into a small gap walks
+   * out by the shortest crossing instead of crawling against the walls forever.
+   */
+  function leavePocket(game, u, order) {
+    const map = game.map, w = map.width;
+    const x = Math.floor(u.x), y = Math.floor(u.y);
+    if (!D.Map.isWalkable(map, x, y) || !D.Path.resolveGoal || !ownOrders(game)) return false;
+    const here = groundAt(map, x, y);
+    if (here.size > 40) return false;
+    const goal = D.Path.resolveGoal(map, order.x, order.y);
+    if (!goal || here.has(goal.gy * w + goal.gx)) return false;
+    const there = groundAt(map, goal.gx, goal.gy);
+    if (there.size <= POCKET) return false;
+    // Breadth first over any ground, the sides facing the goal first.
+    const sx = goal.gx < x ? -1 : 1, sy = goal.gy < y ? -1 : 1;
+    const dirs = [[sx, 0], [0, sy], [-sx, 0], [0, -sy]];
+    const start = y * w + x, from = new Map([[start, -1]]), q = [start];
+    for (let h = 0; h < q.length; h++) {
+      const a = q[h] % w, b = (q[h] - a) / w;
+      for (const [dx, dy] of dirs) {
+        const nx = a + dx, ny = b + dy, i = ny * w + nx;
+        if (Math.abs(nx - x) + Math.abs(ny - y) > 8 || from.has(i) || nx < 0 || ny < 0 || nx >= w || ny >= map.height) continue;
+        from.set(i, q[h]);
+        if (!D.Map.isWalkable(map, nx, ny) || here.has(i)) { q.push(i); continue; }
+        const way = D.Path.find(map, nx + 0.5, ny + 0.5, order.x, order.y);
+        if (!way || !way.length) continue;
+        const out = [];
+        for (let k = i; k !== start; k = from.get(k)) out.unshift({ x: (k % w) + 0.5, y: Math.floor(k / w) + 0.5 });
+        leaving.set(u, { order, out, way });
+        u.path = out.concat(way);
+        u._lastRepathTick = game.tick;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Walk on out of a sealed gap. False once outside or given another order. */
+  function walkOut(game, u, dt) {
+    const l = leaving.get(u);
+    if (l.order !== u.order || !l.out.length) {
+      leaving.delete(u);
+      return false;
+    }
+    u.path = l.out;
+    D.Orders.followPath(game, u, dt);
+    u.path = l.out.concat(l.way);
+    u._noProgressSec = 0;
+    clearStuck(u);
+    return true;
+  }
+
   /**
    * Aggressive repath when empty-path / stuck: personal slot → group click → alts.
    * @returns {boolean} true if a non-empty path was assigned
@@ -1153,6 +1251,7 @@
         }
         return true;
       }
+      if (c === candidates[0] && leavePocket(game, u, order)) return true;
     }
     u.path = [];
     u._lastRepathTick = game.tick;
@@ -1555,6 +1654,7 @@
 
   D.Orders = {
     stuckMessage,
+    openGround,
     isIdleWorker,
     isIdleArmy,
 
@@ -2080,6 +2180,8 @@
             if (!u.order || u.order.type === 'attack-move') autoAcquire(game, u);
             continue;
           }
+
+          if (posts && leaving.has(u) && walkOut(game, u, dt)) continue;
 
           // Empty path: recover immediately (don't wait — feels frozen in MP)
           const noProg = u._noProgressSec || 0;

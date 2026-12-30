@@ -473,12 +473,13 @@
         return false;
       }
 
+      const open = D.Orders && D.Orders.openGround ? D.Orders.openGround(game, candidates) : null;
       for (const c of candidates) {
-        if (!occupied(c.x, c.y)) return { x: c.x, y: c.y };
+        if (!occupied(c.x, c.y) && (!open || open(c.tx, c.ty))) return { x: c.x, y: c.y };
       }
       // Soft stack offset if every tile is full
       if (candidates.length) {
-        const c = candidates[0];
+        const c = (open && candidates.find((s) => open(s.tx, s.ty))) || candidates[0];
         const n = game.units.filter(
           (u) => u.hp > 0 && Math.hypot(u.x - c.x, u.y - c.y) < 0.8
         ).length;
@@ -519,6 +520,22 @@
     },
 
     findEscapeTile(game, cx, cy) {
+      if (D.Orders && D.Orders.openGround) {
+        const spots = [];
+        for (let r = 1; r <= 3; r++) {
+          for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+              const tx = Math.floor(cx) + dx, ty = Math.floor(cy) + dy;
+              if (D.Map.isWalkable(game.map, tx, ty)) spots.push({ tx, ty });
+            }
+          }
+        }
+        const open = spots.length && D.Orders.openGround(game, spots);
+        if (open) {
+          const s = spots.find((p) => open(p.tx, p.ty));
+          return { x: s.tx + 0.5, y: s.ty + 0.5 };
+        }
+      }
       for (let r = 1; r <= 3; r++) {
         for (let dy = -r; dy <= r; dy++) {
           for (let dx = -r; dx <= r; dx++) {
