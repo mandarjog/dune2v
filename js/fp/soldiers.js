@@ -1380,6 +1380,7 @@
       s.mixer.update(dt);
     },
 
+    blob: () => contactBlob(),
     /** Show or hide the shade under every man's feet. */
     shade(on) {
       if (shared.blob) shared.blob.mat.visible = on;

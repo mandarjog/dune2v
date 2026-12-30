@@ -740,6 +740,8 @@
   const geos = {};
   D.FPSoldierKit = {
     ready,
+    /** The distant twin of a body material. */
+    far: (m) => (twins.has(m) ? twins.get(m)[1] : null),
     init(three, g, bones) {
       THREE = three;
       if (ready()) bake(g, bones);

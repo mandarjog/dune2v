@@ -365,6 +365,8 @@
       reachT = budget(askedT, TANKS, TANK_REACH);
       askedT.length = 0; usedT = 0; builtT = false;
     },
+    /** The mesh of soldiers seen up close, made ahead so its shaders can be compiled early. */
+    standIn(owner) { return eye ? setFor(owner, false).mesh : null; },
     leave() { eye = null; asked.length = askedT.length = 0; reach = REACH; reachT = TANK_REACH; },
     stats: () => ({ reach, tris: body ? body.idx.length / 3 : 0, drawn: Object.values(sets).reduce((n, s) => n + s.mesh.count, 0) }),
 

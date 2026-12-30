@@ -3090,7 +3090,7 @@
       v.obj.rotation.set(0, F().yaw(u.facing), 0);
       camera.position.copy(v.obj.position);
       if (v.info.nation) cabin.load(v.info.nation).catch(() => {});
-      if (prelink.later) prelink.later(scene, { fx, game, ground: true, terrain, unit: v.obj, extra: els.targetRing });
+      if (prelink.later) prelink.later(scene, { fx, game, ground: true, terrain, unit: v.obj, extra: els.targetRing, buildings, cabin });
       toast('Driving ' + entityName(u));
       D.FPVoice.say('enter', true);
       return Promise.resolve(true);
@@ -3131,6 +3131,7 @@
       craft.wings = craft.children.filter((c) => c.name === 'wing');
       scene.add(craft);
       openView('ornithopter');
+      if (sky && prelink.later) prelink.later(scene, { fx, game, air: true, buildings });
       els.hud.classList.add('flying');
       els.exit.textContent = 'Land';
       scene.fog.density = fogDensity();

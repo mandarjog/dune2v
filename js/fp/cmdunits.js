@@ -1122,6 +1122,15 @@
 
     begin() {},
     tend,
+    /** Meshes of the wrecks seen from above, made ahead so their shaders can be compiled early. */
+    wreckSample() {
+      let K = null;
+      for (const k of kinds.values()) if (k.parts.length && (!K || k.broken)) K = k;
+      if (!group || !K) return null;
+      const n = batches.length, B = brokenKind(K), L = litterKit();
+      for (let i = n; i < batches.length; i++) batches[i].mesh.visible = false;
+      return [B.parts[0].mesh, L.plate.mesh, L.scorch.mesh];
+    },
     /** Follow a wreck kept by another view. */
     follow(v, r) {
       const C = v.obj.crowd;

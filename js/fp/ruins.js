@@ -1569,6 +1569,8 @@
 
   D.FPRuins = {
     KEEP, update, clear,
+    /** The material of the bed under a ruin, once its grit is drawn. */
+    bed(three) { if (!gritPx) return null; THREE = three; return gritMaterial(); },
     fall(...a) {
       try { return fall(...a); } catch (e) { console.warn('ruin skipped', e); return false; }
     },

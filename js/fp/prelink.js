@@ -13,6 +13,9 @@
  * sandworms) are prepared a little each frame and their shaders are started the same
  * way, so the driver has them ready before they are first seen. Then the vehicle models
  * the game is likely to need next are built, a little each frame.
+ *
+ * Buildings out of sight, ruins, pennants, the cabin, soldiers seen close up from the air,
+ * wrecks in the tactical inset and the large pictures of storms are covered the same way.
  */
 (function (global) {
   'use strict';
@@ -61,7 +64,34 @@
     return found;
   }
 
+  const LARGE = 1 << 19; // pixels from which a picture is decoded off the main thread
+  const PATIENCE = 240; // frames to wait for pictures still loading
+  const isFoot = (u) => D.config.units[u.type] && D.config.units[u.type].kind === 'infantry';
+
+  /**
+   * Decode a JPEG again off the main thread, the way up and in the colors WebGL would take
+   * it from the image element. Sending that copy up costs a fraction of the element's.
+   */
+  function bitmapOf(THREE, t) {
+    const img = t.image, w = img && img.naturalWidth, h = img && img.naturalHeight;
+    if (!w || !h || w * h < LARGE || typeof createImageBitmap !== 'function' || typeof fetch !== 'function' || !/\.jpe?g$/i.test(img.src || '')) return null;
+    if (t.format !== THREE.RGBAFormat || t.type !== THREE.UnsignedByteType || t.premultiplyAlpha || t.mipmaps.length || t.source.dataReady === undefined) return null;
+    if (t.colorSpace !== THREE.NoColorSpace && t.colorSpace !== THREE.SRGBColorSpace) return null;
+    return fetch(img.src).then((r) => (r.ok ? r.blob() : Promise.reject(r.status)))
+      .then((b) => createImageBitmap(b, { imageOrientation: t.flipY ? 'flipY' : 'none', premultiplyAlpha: 'none', colorSpaceConversion: 'none' }))
+      .then((bm) => (bm.width === w && bm.height === h ? bm : (bm.close(), null)), () => null);
+  }
+
+  /** Rows [from, count] of the bands in which a picture of w by h pixels goes up. */
+  function bands(w, h, most = LARGE) {
+    const rows = Math.max(1, Math.floor(most / w)), out = [];
+    for (let y = 0; y < h; y += rows) out.push([y, Math.min(rows, h - y)]);
+    return out;
+  }
+
   D.FPPrelink = {
+    bitmapOf, bands,
+
     /** True while a frame is only being walked; one-shot render hooks should ignore it. */
     walking: false,
 
@@ -72,10 +102,15 @@
     install(THREE, renderer) {
       if (!renderer.extensions.has('KHR_parallel_shader_compile')) return () => {};
       const render = renderer.render, draw = renderer.renderBufferDirect;
+      let linked = null; // programs linked by the warm-up under way
       let walking = false, left = 0, ahead = null, hooked = null;
       const seen = new WeakSet();
       let job = null, jobScene = null, wait = 0, queue = [], later = [], pending = [], maps = [], trials = [], again = null;
       let watchFor = null, making = null, rest = 0;
+      let side = null; // work for the tactical inset: { step, root, made }
+      const copies = new Map(); // decoded copies of queued pictures
+      const lone = new WeakSet(); // pictures whose users are known
+      let half = null; // such a picture part way up
       // In three r170, asking a program for its uniforms is the first step of a draw
       // that waits for the link, and no GL state has been touched before it.
       function hook(p) {
@@ -92,6 +127,7 @@
         all.forEach(hook);
         all.push = function (p) {
           hook(p);
+          if (linked) linked.push(p);
           return Array.prototype.push.call(this, p);
         };
       }
@@ -123,7 +159,9 @@
         if (ahead && ahead.parent === scene && !scene.overrideMaterial) {
           const g = ahead;
           ahead = null;
-          renderer.compile(g, camera, scene);
+          const made = (linked = []);
+          try { renderer.compile(g, camera, scene); } finally { linked = null; }
+          pending.push(...made);
         }
       }
 
@@ -139,19 +177,23 @@
             o.frustumCulled = false;
           });
         }
-        const before = renderer.info.programs.length, held = ahead;
+        const held = ahead;
         ahead = null;
         scene.children = only;
-        const made = [];
+        // three.js reorders its list when a program is freed, so note each new one as it comes.
+        const made = (linked = []);
         try {
-          if (real) real();
+          if (real) {
+            if (half) fill(true);
+            real();
+          }
           else walk(scene, camera);
         } finally {
+          linked = null;
           scene.children = all;
           ahead = held;
           for (let i = 0; i < undo.length; i += 3) (undo[i].visible = undo[i + 1]), (undo[i].frustumCulled = undo[i + 2]);
         }
-        for (let i = before; i < renderer.info.programs.length; i++) made.push(renderer.info.programs[i]);
         pending.push(...made);
         return made;
       }
@@ -167,7 +209,7 @@
         // Skinned shadows have a pipeline of their own. Only draw them where the frame
         // that follows redraws every shadow map in full.
         const redo = [];
-        if (root === kept.soldier && auto) for (const o of scene.children) if (o.isLight && o.visible && o.castShadow) redo.push(o.shadow);
+        if ((root === kept.soldier || root.userData.shade) && auto) for (const o of scene.children) if (o.isLight && o.visible && o.castShadow) redo.push(o.shadow);
         const shade = redo.length > 0 && redo.every((h) => h.autoUpdate || h.needsUpdate);
         if (!shade) sm.autoUpdate = sm.needsUpdate = false;
         rt.scissor.set(0, 0, 0, 0);
@@ -185,6 +227,69 @@
         }
       }
 
+      const fresh = (t) => t && t.isTexture && !t.isRenderTargetTexture && t.version && t.image && !seen.has(t) && !renderer.properties.get(t).__webglTexture;
+
+      function enqueue(t) {
+        seen.add(t);
+        const copy = bitmapOf(THREE, t);
+        // Pictures are decoded off the main thread before they go up.
+        if (copy) copy.then((bm) => { if (bm) copies.set(t, bm); maps.push(t); });
+        else if (t.image.decode) t.image.decode().catch(() => {}).then(() => maps.push(t));
+        else maps.push(t);
+      }
+      const fetchAhead = (t) => { if (fresh(t)) (lone.add(t), enqueue(t)); };
+
+      function bind(t) {
+        const gl = renderer.getContext(), st = renderer.state, tex = renderer.properties.get(t).__webglTexture;
+        if (!tex) return null;
+        st.activeTexture(gl.TEXTURE0);
+        st.bindTexture(gl.TEXTURE_2D, tex, gl.TEXTURE0);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, t.unpackAlignment);
+        return gl;
+      }
+
+      /** Send the next band of the picture under way, or all that is left of it. */
+      function fill(all) {
+        const H = half, gl = bind(H.t);
+        if (gl) {
+          do {
+            const [y, n] = H.list[H.i++];
+            gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, H.bm.width, n, gl.RGBA, gl.UNSIGNED_BYTE, H.bm);
+          } while (all && H.i < H.list.length);
+          gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+          if (H.i >= H.list.length && H.t.generateMipmaps) gl.generateMipmap(gl.TEXTURE_2D);
+          renderer.state.unbindTexture();
+          if (H.i < H.list.length) return;
+        }
+        H.bm.close();
+        half = null;
+      }
+
+      /** Should anything draw with a picture part way up, finish it first. */
+      function guardDraw(camera, scene, geometry, material, object, group) {
+        if (half && material.uniforms) {
+          const U = material.uniforms;
+          for (const k in U) if (U[k] && U[k].value === half.t) { fill(true); break; }
+        }
+        return draw.call(renderer, camera, scene, geometry, material, object, group);
+      }
+
+      function upload(t) {
+        const bm = copies.get(t);
+        if (!bm) return renderer.initTexture(t);
+        copies.delete(t);
+        if (renderer.properties.get(t).__webglTexture) return bm.close(); // drawn meanwhile
+        if (Math.max(bm.width, bm.height) > renderer.capabilities.maxTextureSize) return (bm.close(), renderer.initTexture(t));
+        // three.js sets the storage aside and we fill it from the copy.
+        t.source.dataReady = false;
+        try { renderer.initTexture(t); } finally { t.source.dataReady = true; }
+        half = { t, bm, list: bands(bm.width, bm.height), i: 0 };
+        fill(!lone.has(t));
+      }
+
       /** Note the textures of `root` that are not on the GPU yet. */
       function gather(root) {
         root.traverse((o) => {
@@ -195,10 +300,7 @@
           for (const k in U) if (U[k]) all.push(U[k].value);
           for (const t of all) {
             if (!t || !t.isTexture || t.isRenderTargetTexture || !t.version || !t.image || seen.has(t) || renderer.properties.get(t).__webglTexture) continue;
-            seen.add(t);
-            // Pictures are decoded off the main thread before they go up.
-            if (t.image.decode) t.image.decode().catch(() => {}).then(() => maps.push(t));
-            else maps.push(t);
+            enqueue(t);
           }
         });
       }
@@ -210,16 +312,79 @@
         return m;
       }
 
+      /** A stand-in for one instance of an instanced mesh. */
+      function one(o) {
+        const m = new THREE.InstancedMesh(o.geometry, o.material, 1);
+        if (o.instanceColor) m.setColorAt(0, new THREE.Color(1, 1, 1));
+        if (o.customDepthMaterial) m.customDepthMaterial = o.customDepthMaterial;
+        m.castShadow = o.castShadow;
+        m.receiveShadow = o.receiveShadow;
+        return m;
+      }
+
+      /** One stand-in for each material the buildings on the map wear. */
+      function* built(S) {
+        if (!S.buildings) return;
+        const done = new Set(), types = new Set();
+        for (const b of S.game.buildings || []) {
+          const v = S.buildings.get(b.id), key = b.type + ':' + b.owner;
+          if (!v || !v.obj || v.site || types.has(key)) continue;
+          types.add(key);
+          const list = [];
+          v.obj.traverse((o) => {
+            const m = o.material;
+            if (!o.isMesh || o.isInstancedMesh || !m || !m.isMaterial || done.has(m)) return;
+            done.add(m);
+            const s = stand(o, S.air && D.AirRoofs && D.AirRoofs.skin && !v.airRoof ? D.AirRoofs.skin(THREE, m) : m);
+            s.castShadow = false;
+            if (m.isMeshBasicMaterial) m.needsUpdate = true;
+            list.push(s);
+          });
+          for (const s of list) yield s;
+        }
+      }
+
+      /** The photographs of storms, sent up before the weather turns. */
+      function* skies() {
+        const T = D.FPThunder, H = D.FPHaboob;
+        let deck = !(T && T.deck), dust = !(H && H.textures);
+        for (let i = 0; i < PATIENCE && !(deck && dust); i++) {
+          const a = !deck && T.deck(), b = !dust && H.textures(THREE);
+          if (a) (deck = true), fetchAhead(a);
+          if (b) (dust = true), fetchAhead(b.body), fetchAhead(b.flow);
+          if (!(deck && dust)) yield null;
+        }
+      }
+
+      function* aloft(S) {
+        const foot = S.game.units.find(isFoot);
+        if (foot && D.AirMen && D.AirMen.standIn) {
+          const m = D.AirMen.standIn(foot.owner);
+          if (m && !m.visible) {
+            const s = one(m);
+            s.userData.shade = true;
+            yield s;
+          }
+        }
+        yield* built(S);
+        yield* skies();
+      }
+
       /** Everything a view may need later. Yields a root to warm, or nothing to wait a frame. */
       function* prepare(S) {
         const { fx, game } = S;
+        if (S.air) return yield* aloft(S);
         const first = new THREE.Group();
         for (const o of fx.group.children) if (o.isMesh && !o.visible) first.add(stand(o));
         // Matches the scorch marks of effects.js, whose materials go when the view closes.
         if (!kept.scorch) {
           kept.scorch = new THREE.Mesh(new THREE.PlaneGeometry(1, 1, 6, 6), new THREE.MeshBasicMaterial({ map: new THREE.Texture(), transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
         }
+        // Unlit materials keep the program of the view they were first drawn in unless told.
+        kept.scorch.material.needsUpdate = true;
         first.add(kept.scorch);
+        const flags = S.ground && jobScene.children.find((o) => o.name === 'pennants');
+        if (flags && flags.isInstancedMesh && !flags.visible) first.add(kept.flag || (kept.flag = one(flags)));
         const v = S.unit;
         if (v && v.userData.nation && !v.running && D.FPWW1.run) {
           const lod = v.children[0], hull = lod && lod.levels && lod.levels[0] && lod.levels[0].object;
@@ -244,11 +409,45 @@
           if (foot && D.FPSoldiers && D.FPSoldiers.rig) {
             if (!kept.soldier) kept.soldier = D.FPSoldiers.rig(foot.owner, foot.type).model;
             yield kept.soldier;
+            if (!kept.far) {
+              const body = kept.soldier.getObjectByName && kept.soldier.getObjectByName('soldierBody');
+              const far = body && D.FPSoldierKit && D.FPSoldierKit.far && D.FPSoldierKit.far(body.material);
+              kept.far = new THREE.Group();
+              if (far) {
+                const twin = body.clone();
+                twin.material = far;
+                twin.castShadow = false;
+                kept.far.add(twin);
+              }
+              if (D.FPSoldiers.blob) kept.far.add(D.FPSoldiers.blob());
+            }
+            if (kept.far.children.length) yield kept.far;
           }
           if (wormsOn() && D.FPWorm.prepare) {
             while (!D.FPWorm.prepare(THREE, BUDGET)) yield null;
             yield D.FPWorm.sample(THREE, S.terrain);
           }
+          yield* built(S);
+          if (S.cabin && v && v.userData.nation) {
+            const nation = v.userData.nation;
+            yield stand(S.cabin.mesh);
+            S.cabin.load(nation).then((t) => own(() => fetchAhead(t)), () => {});
+          }
+          if (S.buildings && D.FPRuins && D.FPRuins.bed) {
+            let bed = null;
+            for (let i = 0; i < PATIENCE && !(bed = D.FPRuins.bed(THREE)); i++) yield null;
+            if (bed) {
+              if (!kept.bed) {
+                const g = new THREE.BufferGeometry();
+                for (const [k, n] of [['position', 3], ['normal', 3], ['uv', 2], ['color', 3]]) g.setAttribute(k, new THREE.Float32BufferAttribute(new Float32Array(n * 3), n));
+                g.setIndex([0, 1, 2]);
+                kept.bed = new THREE.Mesh(g, bed);
+                kept.bed.receiveShadow = true;
+              }
+              yield kept.bed;
+            }
+          }
+          if (S.buildings) yield* skies();
         } else if (wormsOn() && D.CmdWorms && D.CmdWorms.prepare) {
           let o;
           while (!(o = D.CmdWorms.prepare(S.over, BUDGET))) yield null;
@@ -288,8 +487,10 @@
           const p = pending.shift();
           if (p.program) p.getUniforms();
         }
-        if (maps.length) return void renderer.initTexture(maps.shift());
-        if (trials.length && trials[0].made.every((p) => !p.program || p.isReady())) {
+        if (half) return void fill(false);
+        if (maps.length) return void upload(maps.shift());
+        // Uniforms are looked up one program a frame, above, before the draw that needs them all.
+        if (trials.length && trials[0].made.every((p) => !p.program || (p.isReady() && !pending.includes(p)))) {
           const t = trials.shift();
           rehearse(scene, camera, t.root);
           if (t.root.userData.done) t.root.userData.done();
@@ -310,16 +511,45 @@
         }
       }
 
+      /** The inset draws wrecks with shaders of its own. Get those ready under its lights. */
+      function aside(scene, camera) {
+        if (side.wait > 0) return void side.wait--;
+        if (!side.root) {
+          const list = own(() => D.CmdUnits.wreckSample());
+          if (!list) return void (side = null);
+          const root = (side.root = new THREE.Group());
+          for (const o of list) {
+            if (o.material.isMeshBasicMaterial) o.material.needsUpdate = true;
+            root.add(one(o));
+          }
+          side.made = warm(scene, camera, [root]);
+          gather(root);
+          if (!side.made.length) side = null;
+        } else if (side.made.every((p) => !p.program || (p.isReady() && !pending.includes(p)))) {
+          const root = side.root;
+          side = null;
+          rehearse(scene, camera, root);
+        }
+      }
+
       renderer.render = function (scene, camera) {
         if (left > 0 && scene.isScene && scene.fog) {
           left--;
           walk(scene, camera);
-        } else if (scene === jobScene && (job || pending.length || later.length || maps.length || trials.length || again)) {
+        } else if (scene === jobScene && (job || pending.length || later.length || maps.length || trials.length || again || half)) {
           try {
             advance(scene, camera);
           } catch (e) {
             job = null; // only an early start; the real thing still draws as before
             queue = []; later = []; pending = []; maps = []; trials = []; again = null;
+            if (half) { half.t.needsUpdate = true; half.bm.close(); half = null; }
+          }
+        }
+        else if (side && scene !== jobScene && scene.isScene && D.CmdUnits.group() && D.CmdUnits.group().parent === scene) {
+          try {
+            aside(scene, camera);
+          } catch (e) {
+            side = null;
           }
         }
         else if (watchFor && scene === jobScene && !scene.overrideMaterial) {
@@ -329,12 +559,19 @@
             watchFor = making = null;
           }
         }
-        return render.call(this, scene, camera);
+        if (!half) return render.call(this, scene, camera);
+        // Wet armor and walls reflect the storm deck through uniforms of their own.
+        const wet = D.FPDrench && D.FPDrench.U && D.FPDrench.U.tDrDeck;
+        if (wet && wet.value === half.t) { fill(true); return render.call(this, scene, camera); }
+        const was = renderer.renderBufferDirect;
+        renderer.renderBufferDirect = guardDraw;
+        try { return render.call(this, scene, camera); } finally { renderer.renderBufferDirect = was; }
       };
       const begin = (group) => {
         left = WALKS;
         ahead = group || null;
-        job = jobScene = watchFor = null;
+        job = jobScene = watchFor = side = null;
+        if (half) fill(true);
         later = []; trials = []; again = null;
       };
       /**
@@ -344,7 +581,8 @@
       begin.later = (scene, S) => {
         jobScene = scene;
         job = prepare(S);
-        wait = SETTLE;
+        side = (S.ground || S.air) && S.buildings && D.CmdUnits && D.CmdUnits.wreckSample ? { wait: 12, root: null, made: null } : null;
+        wait = S.air ? SETTLE * 6 : SETTLE; // a flight is busy dressing roofs at first
         watchFor = S.ground && D.FPModels && D.FPModels.prepareUnit && D.Pilot ? S.game : null;
         making = null;
         rest = 0;
