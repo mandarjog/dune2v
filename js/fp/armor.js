@@ -1140,7 +1140,7 @@
       let pi = 0;
       const R = this.list.some((e) => e.run) ? new Float32Array(n * 4) : null;
       const E = this.mat && this.mat.userData.vary ? new Float32Array(n * 4).fill(9) : null;
-      for (const { g, mat, wear, run, tint, flat } of this.list) {
+      for (const { g, mat, wear, run, tint, flat, shade } of this.list) {
         pi++;
         if (E && flat && (mat.kind < 2 || (mat.kind === 3 && mat.wear === 0))) rims(g.attributes.position.array, g.attributes.normal.array, E, o, mat.kind === 3, mat.framed);
         const r1 = Math.abs(Math.sin(pi * 12.9898 + this.lift) * 43758.5453) % 1;
@@ -1171,9 +1171,10 @@
             const j = o + i;
             UV[j * 2] = u * sc + r1;
             UV[j * 2 + 1] = v * sc + r2;
-            C[j * 3] = mat.c.r * tone;
-            C[j * 3 + 1] = mat.c.g * tone;
-            C[j * 3 + 2] = mat.c.b * tone;
+            const tn = shade ? tone * shade[i] : tone; // `shade`: per-vertex shading, as in the folds of cloth
+            C[j * 3] = mat.c.r * tn;
+            C[j * 3 + 1] = mat.c.g * tn;
+            C[j * 3 + 2] = mat.c.b * tn;
             S[j * 4] = mat.kind;
             S[j * 4 + 1] = E && run && run[3] === 2 && mat.kind < 2 ? -1 : wear ? wear[i] : mat.wear;
             S[j * 4 + 2] = y + this.lift;

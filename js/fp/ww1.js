@@ -60,6 +60,9 @@
       wood2: p('wood', '#4e3a28'),
       cloth: p('cloth', '#665c45'),
       rope: p('cloth', '#8a7a5a'),
+      // Grimy frame members inside open tracks, and the worn sill of a mud chute.
+      girder: p('paint', L.base, { wear: 0.35 }),
+      sill: p('paint', '#5a4a38', { wear: 0.1 }),
       hole: p('void', '#050505'),
       white: p('mark', '#aaa28e'),
       black: p('mark', '#161514'),
@@ -73,6 +76,434 @@
     return N;
   }
 
+  // ---------- fittings seen up close ----------
+  // These replace plainer parts on the near model only. The plain parts keep their
+  // slots, emptied, and the new ones are added last, so every other part keeps its weathering.
+
+  function refine(k, plain, fine) {
+    if (k.low) return plain();
+    const n = k.list.length;
+    plain();
+    for (let i = n; i < k.list.length; i++) k.list[i].g = blank();
+    (k.later = k.later || []).push(fine);
+  }
+  function blank() {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute([], 3));
+    return g;
+  }
+  function soup(pos, nor) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    return g;
+  }
+
+  /**
+   * Smooth sheet through the grid at(i, j), i in 0..ni and j in 0..nj. With `ring` the
+   * sheet closes around j. `inside(i, j)` is a point behind the sheet, which it faces away from.
+   */
+  function sheet(k, mat, ni, nj, at, inside, ring, shade) {
+    const P = [];
+    for (let i = 0; i <= ni; i++) {
+      P.push([]);
+      for (let j = 0; j <= nj; j++) P[i].push(new THREE.Vector3(...at(i, ring ? j % nj : j)));
+    }
+    const I = (i) => Math.max(0, Math.min(ni, i));
+    const J = (j) => (ring ? (j + nj) % nj : Math.max(0, Math.min(nj, j)));
+    const Nn = [], u = new THREE.Vector3(), v = new THREE.Vector3(), c = new THREE.Vector3();
+    let facing = 0;
+    for (let i = 0; i <= ni; i++) {
+      Nn.push([]);
+      for (let j = 0; j <= nj; j++) {
+        u.subVectors(P[i][J(j + 1)], P[i][J(j - 1)]);
+        v.subVectors(P[I(i + 1)][j], P[I(i - 1)][j]);
+        const n = new THREE.Vector3().crossVectors(u, v);
+        c.set(...inside(i, ring ? j % nj : j));
+        const away = c.subVectors(P[i][j], c);
+        if (n.lengthSq() < 1e-14) n.copy(away);
+        n.normalize();
+        facing += n.dot(away);
+        Nn[i].push(n);
+      }
+    }
+    const flip = facing < 0;
+    const pos = [], nor = [], sh = [];
+    const put = (i, j) => {
+      const p = P[i][j], n = Nn[i][j], f = flip ? -1 : 1;
+      pos.push(p.x, p.y, p.z);
+      nor.push(n.x * f, n.y * f, n.z * f);
+      if (shade) sh.push(shade(i, ring ? j % nj : j));
+    };
+    for (let i = 0; i < ni; i++) for (let j = 0; j < nj; j++) {
+      if (flip) put(i, j), put(i + 1, j + 1), put(i, j + 1), put(i, j), put(i + 1, j), put(i + 1, j + 1);
+      else put(i, j), put(i, j + 1), put(i + 1, j + 1), put(i, j), put(i + 1, j + 1), put(i + 1, j);
+    }
+    k.add(mat, soup(pos, nor));
+    if (shade) k.list[k.list.length - 1].shade = sh;
+    return k;
+  }
+
+  /** Faceted solid from quads, each turned to face away from `mid` (or toward `dir`). */
+  function facets() {
+    const pos = [], nor = [];
+    const quad = (A, B, C, E, dir) => {
+      const a = new THREE.Vector3(...A), n = new THREE.Vector3().subVectors(new THREE.Vector3(...C), a).cross(new THREE.Vector3(...E).sub(new THREE.Vector3(...B)));
+      if (n.lengthSq() < 1e-14) return;
+      n.normalize();
+      if (n.x * dir[0] + n.y * dir[1] + n.z * dir[2] < 0) ([B, E] = [E, B]), n.negate();
+      for (const q of [A, B, C, A, C, E]) pos.push(...q), nor.push(n.x, n.y, n.z);
+    };
+    return { quad, done: (k, mat) => pos.length && k.add(mat, soup(pos, nor)) };
+  }
+
+  /** Polyline with its corners rounded off to about radius R. */
+  function bent(pts, R, steps) {
+    const V = pts.map((p) => new THREE.Vector3(...p));
+    const out = [V[0]];
+    for (let i = 1; i < V.length - 1; i++) {
+      const a = V[i - 1].clone().sub(V[i]), b = V[i + 1].clone().sub(V[i]);
+      const r = Math.min(R, a.length() * 0.48, b.length() * 0.48);
+      const A = V[i].clone().addScaledVector(a.normalize(), r), B = V[i].clone().addScaledVector(b.normalize(), r);
+      const n = steps || 5;
+      for (let s = 0; s <= n; s++) {
+        const t = s / n;
+        out.push(A.clone().multiplyScalar((1 - t) * (1 - t)).addScaledVector(V[i], 2 * t * (1 - t)).addScaledVector(B, t * t));
+      }
+    }
+    out.push(V[V.length - 1]);
+    return out.map((p) => p.toArray());
+  }
+
+  /** Round pipe of radius r along a path of points. */
+  function pipe(k, mat, r, path, seg) {
+    const V = path.map((p) => new THREE.Vector3(...p));
+    const n = V.length - 1;
+    const T = V.map((p, i) => V[Math.min(n, i + 1)].clone().sub(V[Math.max(0, i - 1)]).normalize());
+    let a = new THREE.Vector3(Math.abs(T[0].x) < 0.8 ? 1 : 0, Math.abs(T[0].x) < 0.8 ? 0 : 1, 0);
+    const F = T.map((t) => {
+      a = a.clone().addScaledVector(t, -a.dot(t)).normalize();
+      return [a, new THREE.Vector3().crossVectors(t, a)];
+    });
+    seg = seg || 10;
+    sheet(k, mat, n, seg, (i, j) => {
+      const q = (j / seg) * TAU;
+      return V[i].clone().addScaledVector(F[i][0], Math.cos(q) * r).addScaledVector(F[i][1], Math.sin(q) * r).toArray();
+    }, (i) => V[i].toArray(), true);
+  }
+
+  /** Turned solid about the axis from `at` along `dir`; the profile's second value runs along dir. */
+  function turnAlong(k, mat, pts, at, dir, seg) {
+    const s = D.FPArmor.kit(k.mat, 0, false);
+    s.spun(mat, pts, 0, 0, 0, seg || 12);
+    const g = s.list[0].g;
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(...dir).normalize()));
+    k.add(mat, g, at[0], at[1], at[2]);
+  }
+  /** Turned solid running aft (+z). */
+  const aft = (k, mat, pts, x, y, z, seg) => k.fore(mat, pts.map(([r, f]) => [r, -f]).reverse(), x, y, z, seg);
+
+  /** Open mouth of an exhaust pipe ending at `at`, facing `dir`. */
+  function outlet(k, N, r, at, dir, seg) {
+    seg = seg || 12;
+    turnAlong(k, N.gun, [[r * 0.98, -r * 1.6], [r * 1.12, -r * 1.4], [r * 1.12, -r * 0.15], [r * 1.02, 0], [r * 0.8, 0]], at, dir, seg);
+    turnAlong(k, N.hole, [[r * 0.8, 0], [r * 0.8, -r * 1.5], [0, -r * 1.5]], at, dir, seg);
+  }
+  /** Flange where a pipe leaves the hull at `at`, facing out along `dir`. */
+  function flange(k, N, r, at, dir) {
+    turnAlong(k, N.gun, [[r * 1.7, -r], [r * 1.7, r * 0.3], [r * 1.5, r * 0.5], [r * 1.15, r * 0.5], [r * 1.1, r * 1.1], [r * 0.95, r * 1.2]], at, dir, 10);
+  }
+  /** Silencer along z with dished ends and two clamping bands. `foot(z)` is where its legs land. */
+  function silencer(k, N, x, y, z, R, len, r, foot) {
+    const h = len / 2, e = Math.min(R * 0.4, len * 0.1);
+    aft(k, N.rust, [[r * 0.9, -h], [R * 0.8, -h + e * 0.3], [R, -h + e], [R, h - e], [R * 0.8, h - e * 0.3], [r * 0.9, h]], x, y, z, 14);
+    for (const t of [-0.28, 0.28]) {
+      const f = z + len * t;
+      aft(k, N.gun, [[R - 0.004, -0.03], [R + 0.012, -0.018], [R + 0.012, 0.018], [R - 0.004, 0.03]], x, y, f, 14);
+      if (foot) {
+        const to = foot(f);
+        k.rod(N.gun, 0.022, [x, y, f], to, 6);
+      }
+    }
+  }
+  /** Exhaust pipe through `pts` with rounded bends, ending in an open mouth. */
+  function tailpipe(k, N, r, pts, R) {
+    const path = bent(pts, R || r * 2.2);
+    const n = path.length - 1;
+    const a = new THREE.Vector3(...path[n - 1]), b = new THREE.Vector3(...path[n]);
+    const d = b.clone().sub(a).normalize();
+    path[n] = b.clone().addScaledVector(d, -r * 1.55).toArray();
+    pipe(k, N.rust, r, path, 10);
+    outlet(k, N, r, pts[pts.length - 1], d.toArray(), 10);
+  }
+  /** Upright stack from y0 to y1 with a base flange, a band and a rolled, open crown. */
+  function stack(k, N, x, z, y0, y1, r0, r1, crown) {
+    const C = crown || r1 * 1.15, lip = crown ? 0.1 : 0.06;
+    k.spun(N.rust, [[r0, y0], [r1, y1 - lip]], x, 0, z, 16);
+    k.spun(N.gun, [[r0 * 1.5, y0 - 0.02], [r0 * 1.5, y0 + 0.03], [r0 * 1.4, y0 + 0.05], [r0 * 1.08, y0 + 0.06], [r0, y0 + 0.14]], x, 0, z, 16);
+    const m = y0 + (y1 - y0) * 0.5, rm = (r0 + r1) / 2;
+    k.spun(N.gun, [[rm - 0.005, m - 0.03], [rm + 0.012, m - 0.02], [rm + 0.012, m + 0.02], [rm - 0.005, m + 0.03]], x, 0, z, 16);
+    k.spun(N.gun, [[r1 - 0.005, y1 - lip - 0.02], [C * 0.95, y1 - lip], [C, y1 - 0.015], [C - 0.012, y1], [r1 * 0.82, y1]], x, 0, z, 16);
+    k.spun(N.hole, [[r1 * 0.82, y1], [r1 * 0.82, y1 - 0.25], [0, y1 - 0.25]], x, 0, z, 16);
+  }
+
+  /**
+   * Mud chute in a side plate at x: a tapered opening inside a raised rim. Its inner
+   * walls and sloping sill fall away into the dark, as if cut through the plate.
+   */
+  function chute(k, N, x, y, z, len, h, deep) {
+    const s = x < 0 ? -1 : 1, L = len / 2, H = h / 2, D = deep || 0.04, c = h * 0.2, t = Math.max(0.025, h * 0.13);
+    // Outline (along, up), counter-clockwise; narrower at the sill.
+    const O = [[-L * 0.78, -H], [L * 0.78, -H], [L, H * 0.15], [L, H - c], [L - c, H], [-L + c, H], [-L, H - c], [-L, H * 0.15]];
+    const grow = (g) => O.map(([u, v]) => [u + Math.sign(u) * g, v + Math.sign(v) * g]);
+    const lift = (v) => D * (0.8 + 0.4 * ((v + H) / h)); // deeper above
+    const P = ([u, v], d) => [x + s * d, y + v, z + u];
+    // The dark throat sits higher than the mouth, leaving a broad sill below.
+    const throat = O.map(([u, v]) => [u * 0.84, v * 0.72 + H * 0.2]);
+    const mid = grow(t * 0.6), out = grow(t);
+    const rim = facets(), dark = facets();
+    for (let i = 0; i < O.length; i++) {
+      const j = (i + 1) % O.length;
+      const mu = (O[i][0] + O[j][0]) / 2, mv = (O[i][1] + O[j][1]) / 2;
+      const d0 = lift(O[i][1]), d1 = lift(O[j][1]);
+      rim.quad(P(O[i], d0), P(O[j], d1), P(mid[j], d1), P(mid[i], d0), [s, 0, 0]);
+      rim.quad(P(mid[i], d0), P(mid[j], d1), P(out[j], -0.005), P(out[i], -0.005), [s, mv * 4, mu]);
+      dark.quad(P([0, H * 0.2], 0.006), P(throat[i], 0.006), P(throat[j], 0.006), P(throat[j], 0.006), [s, 0, 0]);
+    }
+    dark.done(k, N.hole);
+    sheet(k, N.sill, 1, O.length, (i, j) => (i ? P(throat[j], 0.006) : P(O[j], lift(O[j][1]))), (i, j) => P([O[j][0] * 2, O[j][1] * 3], -0.5), true,
+      (i, j) => (i ? 0.08 : O[j][1] < 0 ? 0.8 : 0.45));
+    rim.done(k, N.strap);
+  }
+
+  /** Bottom and top of a closed (z, y) outline at z. */
+  function span(pts, z) {
+    let lo = Infinity, hi = -Infinity;
+    pts.forEach((q, j) => {
+      const r = pts[(j + 1) % pts.length];
+      if ((q[0] - z) * (r[0] - z) <= 0 && q[0] !== r[0]) {
+        const y = q[1] + ((r[1] - q[1]) * (z - q[0])) / (r[0] - q[0]);
+        lo = Math.min(lo, y), hi = Math.max(hi, y);
+      }
+    });
+    return [lo, hi];
+  }
+
+  /**
+   * What fills an open track up close: a dark web set back toward the hull and a thin
+   * lining under the links, leaving a recess for the wheels and the frame.
+   */
+  function recess(k, N, x, w, circles) {
+    const A = D.FPArmor, s = x < 0 ? -1 : 1;
+    const core = w * 0.4;
+    k.side(N.trackIn, A.wrap(circles, -0.03), core, x - s * (w / 2 - 0.02 - core / 2), 0.01);
+    const o = A.wrap(circles, -0.022);
+    const i = o.map((q, n) => {
+      const p0 = o[(n + o.length - 1) % o.length], p1 = o[(n + 1) % o.length];
+      const dz = p1[0] - p0[0], dy = p1[1] - p0[1], l = Math.hypot(dz, dy) || 1;
+      return [q[0] - (dy / l) * 0.045, q[1] + (dz / l) * 0.045];
+    });
+    const x0 = x - s * (w / 2 - 0.03), x1 = x + s * (w / 2 - 0.03);
+    const F = facets();
+    const P = (X, q) => [X, q[1], q[0]];
+    o.forEach((q, n) => {
+      const m = (n + 1) % o.length, r = o[m], nz = r[1] - q[1], ny = q[0] - r[0];
+      F.quad(P(x0, q), P(x1, q), P(x1, r), P(x0, r), [0, ny, nz]);
+      F.quad(P(x0, i[n]), P(x1, i[n]), P(x1, i[m]), P(x0, i[m]), [0, -ny, -nz]);
+      F.quad(P(x1, q), P(x1, r), P(x1, i[m]), P(x1, i[n]), [s, 0, 0]);
+    });
+    F.done(k, N.trackIn);
+  }
+
+  /** Flat bar in the (z, y) plane from a to b, `t` thick and `w` wide, centered at x. */
+  function bar(k, mat, x, a, b, t, w, bevel) {
+    const dz = b[0] - a[0], dy = b[1] - a[1];
+    k.box(mat, w, t, Math.hypot(dz, dy), x, (a[1] + b[1]) / 2, (a[0] + b[0]) / 2, Math.atan2(-dy, dz), 0, 0, bevel != null ? bevel : 0.012);
+  }
+  /** Coil spring between two points. */
+  function coil(k, mat, a, b, R, turns) {
+    const A = new THREE.Vector3(...a), d = new THREE.Vector3(...b).sub(A), L = d.length();
+    const pts = [[R * 0.5, 0]];
+    for (let i = 0; i < turns; i++) {
+      const f = (i / turns) * L, st = L / turns;
+      pts.push([R, f + st * 0.45], [R * 0.62, f + st]);
+    }
+    turnAlong(k, mat, pts, a, d.toArray(), 6);
+  }
+  /** Roller carrying the top run of a track. */
+  function roller(k, N, x, y, z, R, back) {
+    const s = x < 0 ? -1 : 1, X = Math.abs(x);
+    wheel(k, z, y, R, () => {
+      k.disc(N.girder, [[R, X - back], [R, X], [R * 0.75, X], [R * 0.6, X - 0.015], [R * 0.25, X - 0.015]], 0, y, z, s, 12);
+      k.disc(N.steel, [[R * 0.32, X - 0.015], [R * 0.26, X + 0.012], [0, X + 0.012]], 0, y, z, s, 6);
+    });
+  }
+
+  /** Sprung bogies, a braced frame and return rollers inside an open track. */
+  function girder(k, N, x, w, circles, road, plated) {
+    const s = x < 0 ? -1 : 1, pts = D.FPArmor.wrap(circles, 0);
+    const [z0, z1, n, r] = road;
+    const ends = circles.slice().sort((a, b) => a[0] - b[0]);
+    const A = ends[0], B = ends[ends.length - 1];
+    const gx = x + s * (w / 2 - 0.09), gw = 0.08;
+    const step = (z1 - z0) / Math.max(1, n - 1);
+    const gy = r * 2 + 0.1; // top of the bogies
+    const top = (z) => span(pts, z)[1] - 0.07;
+    const za = z0 - step * 0.4, zb = z1 + step * 0.4;
+    // Arms out to the end axles.
+    bar(k, N.girder, gx - s * 0.03, [za + 0.1, gy], [A[0], A[1]], 0.11, 0.06, 0);
+    bar(k, N.girder, gx - s * 0.03, [zb - 0.1, gy], [B[0], B[1]], 0.11, 0.06, 0);
+    // Rail under the top run, carrying the return rollers.
+    const R = Math.max(0.05, Math.min(0.085, (top(0) - gy) * 0.2));
+    const rail = (z) => top(z) - R * 2 - 0.04;
+    bar(k, N.girder, gx - s * 0.02, [za, rail(za)], [zb, rail(zb)], 0.08, gw, 0.01);
+    bar(k, N.girder, gx - s * 0.03, [za + 0.03, rail(za)], [A[0], A[1]], 0.08, 0.06, 0);
+    bar(k, N.girder, gx - s * 0.03, [zb - 0.03, rail(zb)], [B[0], B[1]], 0.08, 0.06, 0);
+    const per = n >= 10 ? 3 : 2, bays = Math.floor(n / per);
+    for (let b = 0; b < bays; b++) {
+      const a = z0 + b * per * step, e = a + (per - 1) * step, c = (a + e) / 2;
+      // Bogie frame over its wheels, with a pivot boss.
+      if (!plated) {
+        k.side(N.girder, [[a - r * 0.5, r + 0.04], [e + r * 0.5, r + 0.04], [e + r * 0.3, gy - 0.02], [c + step * 0.5, gy + 0.05], [c - step * 0.5, gy + 0.05], [a - r * 0.3, gy - 0.02]], gw, gx, 0.01);
+        k.disc(N.steel, [[0.045, 0], [0.038, 0.025], [0, 0.025]], gx + s * gw * 0.5, gy - 0.01, c, s, 8);
+      }
+      const y0 = gy + 0.04, y1 = rail(c) - 0.03, room = y1 - y0;
+      roller(k, N, gx + s * 0.03, top(c) - R, c, R, 0.18);
+      if (room < 0.06) continue;
+      // A pair of coil springs between guide posts.
+      for (const o of [-1, 1]) {
+        coil(k, N.steel, [gx, y0 - 0.02, c + o * 0.075], [gx, y1 + 0.01, c + o * 0.075], 0.05, Math.max(2, Math.min(5, Math.round(room / 0.06))));
+        bar(k, N.girder, gx - s * 0.01, [c + o * 0.17, y0 - 0.04], [c + o * 0.17, y1 + 0.02], 0.06, 0.06, 0);
+      }
+      if (b < bays - 1) {
+        const m = e + step / 2;
+        bar(k, N.girder, gx - s * 0.06, [c + 0.17, y1], [m + 0.12, y0 - 0.06], 0.06, 0.04, 0);
+        bar(k, N.girder, gx - s * 0.06, [m - 0.12, y0 - 0.06], [m + (e - a) / 2 + step / 2 - 0.17, y1], 0.06, 0.04, 0);
+      }
+    }
+  }
+
+  /** Rolled canvas, cinched by two straps, with the turns of the roll showing at each end. */
+  function rolled(k, N, x, y, z, len, along) {
+    const R = 0.15, h = len / 2;
+    const W = (a, u, v) => (along ? [x + u, y + 0.135 + v, z + a] : [x + a, y + 0.135 + v, z + u]);
+    const pinch = (a) => Math.min(Math.abs(a - len * 0.3), Math.abs(a + len * 0.3));
+    const rad = (a, q) => {
+      const d = pinch(a), e = Math.max(0, Math.min(1, (h - Math.abs(a)) / 0.07));
+      const swell = 0.86 + 0.2 * (1 - Math.exp(-(d * d) / 0.012));
+      return R * swell * (0.86 + 0.14 * Math.sqrt(e)) * (1 + 0.035 * Math.sin(q * 3 + a * 7));
+    };
+    // Slightly slumped onto the deck.
+    const at = (a, q, f) => {
+      const r = rad(a, q) * f;
+      return W(a, Math.cos(q) * r * 1.06, Math.max(-0.14, Math.sin(q) * r * 0.94));
+    };
+    const st = [-h, -h + 0.025, -h + 0.07];
+    for (const c of [-0.3, 0.3]) for (const o of [-0.12, -0.05, 0, 0.05, 0.12]) if (Math.abs(len * c + o) < h - 0.09) st.push(len * c + o);
+    st.push(0, h - 0.07, h - 0.025, h);
+    st.sort((p, q) => p - q);
+    const seg = 12;
+    sheet(k, N.cloth, st.length - 1, seg, (i, j) => at(st[i], (j / seg) * TAU, 1), (i) => W(st[i], 0, 0), true,
+      (i) => 0.72 + 0.3 * (1 - Math.exp(-(pinch(st[i]) ** 2) / 0.006)));
+    for (const e of [-1, 1]) {
+      // Turns of the roll, each set a little deeper than the last.
+      const rings = [[1, 0, 1], [0.84, 0.012, 0.95], [0.7, -0.004, 0.55], [0.52, 0.01, 0.95], [0.36, -0.006, 0.55], [0.16, -0.015, 0.6], [0.01, -0.025, 0.35]];
+      sheet(k, N.cloth, rings.length - 1, seg, (i, j) => {
+        const q = (j / seg) * TAU, f = rings[i][0] * (i && i < 6 ? 0.9 + 0.1 * (j / seg) : 1);
+        return at(e * (h + rings[i][1]), q, f);
+      }, () => W(0, 0, 0), true, (i) => rings[i][2]);
+    }
+    for (const c of [-0.3, 0.3]) {
+      const a = len * c;
+      sheet(k, N.wood2, 2, seg, (i, j) => at(a + (i - 1) * 0.024, (j / seg) * TAU, i === 1 ? 1.07 : 1.03), () => W(a, 0, 0), true);
+    }
+  }
+
+  /**
+   * Tarpaulin thrown over a stack of supplies and lashed down across z at `ropes`.
+   * The cloth shows the lumps beneath, draws in under the ropes and hangs in folds.
+   */
+  function tarpaulin(k, N, x, y, z, w, h, d, ropes) {
+    const hw = w / 2, hd = d / 2, r = 0.24;
+    // Distance along the drape from the middle, mapped to (reach, drop, hang).
+    const drape = (t, half) => {
+      const flat = half - r, arc = r * HALF, side = h - r, s = Math.abs(t) * (flat + arc + side), g = Math.sign(t) || 1;
+      if (s <= flat) return [g * s, 0, 0];
+      if (s <= flat + arc) {
+        const a = (s - flat) / r;
+        return [g * (flat + r * Math.sin(a)), r * (1 - Math.cos(a)), 0.4 * (a / HALF)];
+      }
+      const f = (s - flat - arc) / side;
+      return [g * (half + 0.05 * f), r + f * side, 0.4 + 0.6 * f];
+    };
+    const near = (zz) => Math.min(...ropes.map((q) => Math.abs(zz - q)));
+    const surf = (u, v) => {
+      let [px, dx, hx] = drape(u, hw), [pz, dz, hz] = drape(v, hd);
+      const drop = Math.min(h, Math.max(dx, dz) + 0.25 * Math.min(dx, dz));
+      const hang = Math.max(hx, hz);
+      // Pull the corners in.
+      const corner = Math.min(hx, hz);
+      px *= 1 - corner * 0.06, pz *= 1 - corner * 0.06;
+      const tie = Math.exp(-((near(z + pz) / 0.14) ** 2));
+      // Crates of uneven height under the cloth.
+      const lump = 0.1 * Math.tanh(2.5 * Math.sin((px / hw) * 2.2 + 0.9) * Math.cos((pz / hd) * 1.9 - 0.5)) - 0.03;
+      const crown = 0.06 * (1 - (px / hw) ** 2) * (1 - (pz / hd) ** 2);
+      // Folds run down the skirts and fan out from the ropes.
+      const along = hx > hz ? pz : px;
+      const fold = Math.sin(along * 11 + Math.sin(along * 3.7) * 2.2 + drop * 4) * 0.65 + Math.sin(along * 19 + 1 - drop * 5) * 0.35;
+      const crease = Math.sin(px * 10 + near(z + pz) * 9) * 0.6 + Math.sin(px * 6 - pz * 9) * 0.4;
+      const out = hang * (0.045 * fold) - tie * 0.06 * Math.min(1, hx * 2);
+      px += Math.sign(px) * out * Math.min(1, hx * 2);
+      pz += Math.sign(pz) * out * Math.min(1, hz * 2);
+      const up = (1 - hang * 0.8) * (lump + crown - tie * 0.07 + crease * 0.02 - 0.06);
+      const hem = hang > 0.9 ? 0.03 + 0.025 * Math.sin(along * 5) : 0;
+      const sh = 1 + hang * fold * 0.3 + (1 - hang) * crease * 0.14 - tie * 0.28 - hang * 0.1;
+      return [x + px, y + h + up - drop + hem * (hang - 0.9) * 10, z + pz, sh];
+    };
+    // Sample more densely over the shoulders and at the ropes.
+    const axis = (half, n, marks) => {
+      const flat = half - r, total = flat + r * HALF + h - r, L = [];
+      for (let i = 0; i <= n; i++) L.push(-1 + (2 * i) / n);
+      for (const m of marks) for (const o of [-0.1, 0, 0.1]) L.push((m - z + o) / total);
+      return L.sort((a, b) => a - b).filter((q, i, A) => !i || q - A[i - 1] > 0.012);
+    };
+    const U = axis(hw, Math.round(w * 13), []), V = axis(hd, Math.round(d * 13), ropes);
+    const G = U.map((u) => V.map((v) => surf(u, v)));
+    sheet(k, N.cloth, U.length - 1, V.length - 1, (i, j) => G[i][j].slice(0, 3), (i, j) => [x + (G[i][j][0] - x) * 0.5, y + 0.1, z + (G[i][j][2] - z) * 0.5], false, (i, j) => G[i][j][3]);
+    const total = hd - r + r * HALF + h - r;
+    for (const q of ropes) {
+      const path = [];
+      for (let i = 0; i <= 28; i++) {
+        const p = surf(-1 + i / 14, (q - z) / total);
+        const o = new THREE.Vector3(p[0] - x, (p[1] - y) * 2.5, 0).normalize().multiplyScalar(0.014);
+        path.push([p[0] + o.x, p[1] + o.y, p[2]]);
+      }
+      pipe(k, N.rope, 0.02, path, 6);
+    }
+  }
+
+  /** Canvas awning over hoops, sagging between them. */
+  function awning(k, N, half, z0, z1) {
+    const prof = (zz) => 3.7 - 0.25 * Math.max(0, Math.abs(zz) - 0.4);
+    const hoops = [z0, -0.4, 0.4, z1];
+    const ni = 10, nj = 18;
+    const at = (i, j) => {
+      const xx = -half + (2 * half * i) / ni, zz = z0 + ((z1 - z0) * j) / nj;
+      let b = 0;
+      while (b < 2 && zz > hoops[b + 1]) b++;
+      const t = (zz - hoops[b]) / (hoops[b + 1] - hoops[b]);
+      const sag = Math.sin(t * Math.PI) * (0.035 + 0.025 * Math.cos((xx / half) * 1.5));
+      const wr = 0.006 * Math.sin(xx * 7 + zz * 5) * Math.sin(t * Math.PI);
+      return [xx, prof(zz) - sag + wr, zz];
+    };
+    sheet(k, N.cloth, ni, nj, at, (i, j) => { const p = at(i, j); return [p[0], p[1] - 1, p[2]]; }, false,
+      (i, j) => 0.9 + 0.1 * Math.sin(i * 1.7 + j * 0.8));
+    sheet(k, N.cloth, ni, nj, (i, j) => { const p = at(i, j); return [p[0], p[1] - 0.02, p[2]]; }, (i, j) => { const p = at(i, j); return [p[0], p[1] + 1, p[2]]; }, false, () => 0.75);
+    for (const zz of hoops) k.rod(N.steel, 0.025, [-1.22, prof(zz) - 0.045, zz * 0.97], [1.22, prof(zz) - 0.045, zz * 0.97], 6);
+    for (const s of [-1, 1]) pipe(k, N.steel, 0.025, hoops.map((zz) => [s * 1.2, prof(zz) - 0.05, zz * 0.97]), 6);
+  }
+
   // ---------- common fittings ----------
 
   /** A running track around circles [[z, y, r]], centered at x. */
@@ -80,7 +511,9 @@
     o = o || {};
     const A = D.FPArmor;
     if (x > 0 && laying && laying.k === k) laying.treads.push({ x, w, pts: A.wrap(circles, 0) });
-    k.side(N.trackIn, A.wrap(circles, -0.03), w - 0.04, x, 0.01);
+    const slab = () => k.side(N.trackIn, A.wrap(circles, -0.03), w - 0.04, x, 0.01);
+    if (o.open) refine(k, slab, () => recess(k, N, x, w, circles));
+    else slab();
     if (k.low) {
       k.side(N.link, A.wrap(circles, 0.03), w, x, 0);
       return;
@@ -157,12 +590,13 @@
     o = o || {};
     for (const s of [-1, 1]) {
       const x = s * gap;
-      track(k, N, x, w, circles, o);
+      track(k, N, x, w, circles, Object.assign({ open: true }, o));
+      if (o.road) refine(k, () => {}, () => girder(k, N, x, w, circles, o.road, o.plated));
       const fx = x + (s * w) / 2;
       for (const [z, y, r] of circles) {
         if (r < 0.2) continue;
         wheel(k, z, y, r, () => {
-          if (!k.low) return castWheel(k, N, o.wheel || N.trim, fx + s * 0.025, y, z, r * 0.82, 0.05, { hub: r * 0.19, reach: 0.03, rim: 0.72 });
+          if (!k.low) return castWheel(k, N, o.wheel || N.trim, fx + s * 0.025, y, z, r * 0.82, w * 0.6, { hub: r * 0.19, reach: 0.03, rim: 0.72 });
           k.axle(o.wheel || N.trim, r * 0.8, 0.04, fx, y, z, 18);
           k.axle(N.hole, r * 0.55, 0.05, fx, y, z, 12);
           k.axle(N.steel, r * 0.22, 0.1, fx, y, z, 10);
@@ -175,7 +609,7 @@
           const z = z0 + ((z1 - z0) * i) / Math.max(1, n - 1);
           wheel(k, z, r + 0.06, r, () => {
             if (k.low) k.axle(o.wheel || N.trim, r, 0.05, fx, r + 0.06, z, 10);
-            else roadWheel(k, N, o.wheel || N.trim, fx + s * 0.025, r + 0.06, z, r, 0.05, 0.022);
+            else roadWheel(k, N, o.wheel || N.trim, fx + s * 0.025, r + 0.06, z, r, w * 0.6, 0.022);
           });
         }
       }
@@ -380,6 +814,9 @@
 
   function bedroll(V, k, x, y, z, len, along) {
     const N = V.N;
+    refine(k, () => plainRoll(k, N, x, y, z, len, along), () => rolled(k, N, x, y, z, len, along));
+  }
+  function plainRoll(k, N, x, y, z, len, along) {
     if (along) {
       k.tube(N.cloth, 0.15, len, x, y + 0.14, z, 12);
       for (const t of [-0.3, 0.3]) if (!k.low) k.tube(N.wood2, 0.158, 0.04, x, y + 0.14, z + len * t, 12);
@@ -392,12 +829,25 @@
     k.box(V.N.wood, w, h, d, x, y + h / 2, z, 0, (x * 7 + z) % 0.08, 0, 0.01);
     if (!k.low) for (const t of [-0.35, 0.35]) k.bit(V.N.wood2, 0.06, h + 0.015, d + 0.015, x + w * t, y + h / 2, z);
   }
-  function exhaust(V, k, x, y, z, len, up) {
+  /** `mount(z)` gives the point on a side wall that holds the silencer; otherwise it stands on the deck `drop` below. */
+  function exhaust(V, k, x, y, z, len, up, mount, drop) {
     const N = V.N;
-    k.tube(N.rust, 0.11, len * 0.6, x, y, z, 12);
-    k.tube(N.rust, 0.055, len, x, y, z, 8);
-    k.rod(N.rust, 0.055, [x, y, z - len / 2], [x, y - 0.2, z - len / 2 - 0.1], 8);
-    if (up) k.rod(N.rust, 0.055, [x, y, z + len / 2], [x, y + up, z + len / 2 + 0.1], 8);
+    refine(k, () => {
+      k.tube(N.rust, 0.11, len * 0.6, x, y, z, 12);
+      k.tube(N.rust, 0.055, len, x, y, z, 8);
+      k.rod(N.rust, 0.055, [x, y, z - len / 2], [x, y - 0.2, z - len / 2 - 0.1], 8);
+      if (up) k.rod(N.rust, 0.055, [x, y, z + len / 2], [x, y + up, z + len / 2 + 0.1], 8);
+    }, () => {
+      const f = z - len / 2, b = z + len / 2, r = 0.052;
+      silencer(k, N, x, y, z, 0.11, len * 0.64, r, mount || ((q) => [x, y - (drop || 0.2), q]));
+      const root = mount ? mount(f - 0.06) : [x, y - (drop || 0.2), f - 0.06];
+      const dir = mount ? [Math.sign(x - root[0]), 0, 0] : [0, 1, 0];
+      const lead = [x, y, f - 0.06];
+      pipe(k, N.rust, r, bent([[root[0] - dir[0] * 0.06, root[1] - dir[1] * 0.06, root[2]], lead, [x, y, z - len * 0.25]], Math.min(0.11, len * 0.1)), 10);
+      flange(k, N, r, root, dir);
+      if (up) tailpipe(k, N, r, [[x, y, z + len * 0.25], [x, y, b + 0.02], [x, y + up, b + 0.1]], 0.12);
+      else tailpipe(k, N, r, [[x, y, z + len * 0.25], [x, y, b + 0.06]]);
+    });
     V.exhaust = [x, y + (up || 0), z + len / 2 + 0.1];
   }
   function towHook(V, k, x, y, z) {
@@ -567,7 +1017,11 @@
         k.bit(N.strap, 0.03, H - 1.0, 0.08, x, H / 2, z);
         k.rivets(N.trim, [x + s * 0.02, 0.6, z], [x + s * 0.02, H - 0.6, z], 0.25, 0.016);
       }
-      for (let i = 0; i < 4; i++) k.bit(N.hole, 0.03, 0.12, 0.34, x, 0.48, f + 2.8 + i * 0.75);
+      for (let i = 0; i < 4; i++) {
+        // Up close each chute sits in the middle of a bay, clear of the straps.
+        const bay = (L - 4.4) / 5;
+        refine(k, () => k.bit(N.hole, 0.03, 0.12, 0.34, x, 0.48, f + 2.8 + i * 0.75), () => chute(k, N, x, 0.5, f + 2.4 + (i + 0.5) * bay, 0.42, 0.17, 0.035));
+      }
       for (const [z, y] of [c[0], c[3]]) {
         k.axle(N.trim, 0.17, 0.08, x, y, z, 14);
         k.axle(N.steel, 0.06, 0.16, x, y, z, 8);
@@ -669,9 +1123,13 @@
       }
     });
     for (let i = 0; i < 3; i++) crate(V, k, -0.4 + (i % 2) * 0.8, R.deck, -1.4 + i * 0.8, 0.7, 0.5, 0.65);
-    k.box(N.cloth, 1.6, 0.6, 1.6, 0, R.deck + 0.3, 1.8, 0, 0, 0, 0.14);
-    for (const z of [1.3, 2.3]) k.bit(N.rope, 1.64, 0.62, 0.04, 0, R.deck + 0.31, z);
-    exhaust(V, k, 0.7, R.deck + 0.7, 1.8, 1.2);
+    refine(k, () => {
+      k.box(N.cloth, 1.6, 0.6, 1.6, 0, R.deck + 0.3, 1.8, 0, 0, 0, 0.14);
+      for (const z of [1.3, 2.3]) k.bit(N.rope, 1.64, 0.62, 0.04, 0, R.deck + 0.31, z);
+    }, () => tarpaulin(k, N, -0.12, R.deck, 1.8, 1.3, 0.6, 1.6, [1.3, 2.3]));
+    // The pipe runs beside the load, clear of the canvas.
+    exhaust(V, k, k.low ? 0.7 : 0.76, R.deck + 0.7, 1.8, 1.2, 0, null, 0.7);
+    V.exhaust[0] = 0.7;
     pennant(V, k, 0, R.H + 0.4, R.f + 2.3);
     return { eye: [0, 4.2, -2.6], radius: 3.0, height: 3.2, len: 9 };
   }];
@@ -708,10 +1166,17 @@
     frames(k, N, gap, 0.52, [[f + 0.4, 0.98, 0.38], [f + 1.0, 1.15, 0.22], [b - 1.0, 1.05, 0.22], [b - 0.38, 0.65, 0.36], [b - 1.1, 0.32, 0.26], [f + 1.2, 0.32, 0.26]], -0.08);
     const x = gap + 0.295;
     both((s, face) => {
-      for (let i = 0; i < 4; i++) k.box(N.hole, 0.03, 0.2, 0.55, s * x, 0.72, f + 1.5 + i * 0.95, 0, 0, 0, 0);
+      for (let i = 0; i < 4; i++) refine(k, () => k.box(N.hole, 0.03, 0.2, 0.55, s * x, 0.72, f + 1.5 + i * 0.95, 0, 0, 0, 0), () => chute(k, N, s * x, 0.72, f + 1.5 + i * 0.95, 0.58, 0.25, 0.045));
       insignia(V, k, face, s * (x + 0.005), 0.92, f + 0.62, 0.34);
-      k.rod(N.rust, 0.06, [s * 0.6, 1.2, f + 1.3], [s * 1.02, 1.55, f + 1.6], 8);
-      k.tube(N.rust, 0.12, 1.3, s * 1.02, 1.56, f + 2.2, 12);
+      refine(k, () => {
+        k.rod(N.rust, 0.06, [s * 0.6, 1.2, f + 1.3], [s * 1.02, 1.55, f + 1.6], 8);
+        k.tube(N.rust, 0.12, 1.3, s * 1.02, 1.56, f + 2.2, 12);
+      }, () => {
+        pipe(k, N.rust, 0.055, bent([[s * 0.66, 1.2, f + 1.36], [s * 1.02, 1.2, f + 1.36], [s * 1.02, 1.56, f + 1.36], [s * 1.02, 1.56, f + 1.8]], 0.13), 10);
+        flange(k, N, 0.055, [s * 0.74, 1.2, f + 1.36], [s, 0, 0]);
+        silencer(k, N, s * 1.02, 1.56, f + 2.2, 0.12, 1.2, 0.055, (q) => [s * 0.7, 1.2, q]);
+        tailpipe(k, N, 0.055, [[s * 1.02, 1.56, f + 2.7], [s * 1.02, 1.56, f + 2.98]]);
+      });
     });
     V.exhaust = [1.02, 1.56, f + 2.9];
     k.loft(N.plate, [[f + 0.6, 1.5], [0.6, 1.65]].map(([z, t]) => ({ z, pts: [[0.74, 0.45], [0.74, t - 0.25], [0.5, t], [-0.5, t], [-0.74, t - 0.25], [-0.74, 0.45]] })));
@@ -764,10 +1229,13 @@
 
   BUILD.usa.trike = ['Ford 3-Ton M1918', (V) => {
     const { k, N } = V;
-    runningGear(k, N, 0.85, 0.36, [[-1.75, 0.72, 0.4], [-1.2, 0.3, 0.25], [1.6, 0.36, 0.3]], { road: [-0.9, 1.1, 8, 0.1], pitch: 0.16 });
+    runningGear(k, N, 0.85, 0.36, [[-1.75, 0.72, 0.4], [-1.2, 0.3, 0.25], [1.6, 0.36, 0.3]], { road: [-0.9, 1.1, 8, 0.1], pitch: 0.16, plated: true });
     both((s, face) => {
       k.side(N.trimPlate, [[-1.7, 0.75], [-1.2, 0.45], [1.5, 0.45], [1.5, 0.6]], 0.05, s * 1.06, 0.01);
-      k.tube(N.rust, 0.07, 1.2, s * 0.5, 1.3, 1.3, 10);
+      refine(k, () => k.tube(N.rust, 0.07, 1.2, s * 0.5, 1.3, 1.3, 10), () => {
+        silencer(k, N, s * 0.5, 1.3, 1.25, 0.075, 1.0, 0.04, (q) => [s * 0.5, 1.25 - (q - 0.7) * 0.25 - 0.03, q]);
+        tailpipe(k, N, 0.04, [[s * 0.5, 1.3, 1.7], [s * 0.5, 1.3, 1.95]]);
+      });
       k.rod(N.trim, 0.04, [s * 0.4, 0.7, 1.7], [s * 0.25, 0.08, 2.6], 6, 0.03);
     });
     V.exhaust = [0.5, 1.3, 1.95];
@@ -786,22 +1254,49 @@
     const { k, N } = V;
     both((s) => {
       const x = s * 0.85;
-      track(k, N, x, 0.36, [[-2.05, 0.95, 0.5], [-1.4, 0.2, 0.15], [1.2, 0.2, 0.15], [1.55, 0.5, 0.4]], { pitch: 0.2 });
+      const loop = [[-2.05, 0.95, 0.5], [-1.4, 0.2, 0.15], [1.2, 0.2, 0.15], [1.55, 0.5, 0.4]];
+      track(k, N, x, 0.36, loop, { pitch: 0.2, open: true });
       // Spoked front idler and the beam above the road wheels.
       wheel(k, -2.05, 0.95, 0.5, () => {
-        if (!k.low) return castWheel(k, N, N.trim, x + s * 0.205, 0.95, -2.05, 0.44, 0.06, { n: 8, hub: 0.1, reach: 0.05, rim: 0.8, w: 0.2, web: N.hole, inner: 0.4 });
+        if (!k.low) return castWheel(k, N, N.trim, x + s * 0.205, 0.95, -2.05, 0.44, 0.4, { n: 8, hub: 0.1, reach: 0.05, rim: 0.8, w: 0.2, web: N.hole, inner: 0.4 });
         k.axle(N.trim, 0.44, 0.4, x, 0.95, -2.05, 20);
         k.axle(N.steel, 0.12, 0.5, x, 0.95, -2.05, 10);
         if (!k.low) for (let i = 0; i < 4; i++) k.bit(i ? N.strap : N.steel, 0.43 + i * 0.004, 0.07, 0.8, x, 0.95, -2.05, (i * Math.PI) / 4);
       });
       wheel(k, 1.55, 0.5, 0.4, () => {
-        if (!k.low) return castWheel(k, N, N.trim, x + s * 0.205, 0.5, 1.55, 0.33, 0.06, { n: 6, hub: 0.08, reach: 0.035, rim: 0.76, web: N.hole });
+        if (!k.low) return castWheel(k, N, N.trim, x + s * 0.205, 0.5, 1.55, 0.33, 0.3, { n: 6, hub: 0.08, reach: 0.035, rim: 0.76, web: N.hole });
         k.axle(N.trim, 0.33, 0.4, x, 0.5, 1.55, 16);
         for (let i = 0; i < 3; i++) k.bit(N.steel, 0.42 + i * 0.004, 0.06, 0.55, x, 0.5, 1.55, (i * Math.PI) / 3);
       });
       k.box(N.trimPlate, 0.42, 0.3, 2.9, x, 0.52, -0.1, -0.05, 0, 0, 0.02);
-      k.rod(N.steel, 0.07, [x, 0.7, 1.3], [x, 1.1, -0.8], 8);
-      if (!k.low) for (let i = 0; i < 9; i++) roadWheel(k, N, N.trim, x + s * 0.2, 0.22, -1.3 + i * 0.3, 0.11, 0.05, 0.02);
+      refine(k, () => k.rod(N.steel, 0.07, [x, 0.7, 1.3], [x, 1.1, -0.8], 8), () => {
+        // Renault suspension: a rail of rollers under the top run, sprung off the beam.
+        const pts = D.FPArmor.wrap(loop, 0), gx = x + s * 0.08;
+        const top = (z) => span(pts, z)[1] - 0.07;
+        const rail = (z) => [z, top(z) - 0.2];
+        bar(k, N.girder, gx, rail(-1.55), rail(1.15), 0.09, 0.1);
+        bar(k, N.girder, gx - s * 0.03, rail(-1.5), [-2.05, 0.95], 0.12, 0.07);
+        bar(k, N.girder, gx - s * 0.03, [-1.45, 0.62], [-2.05, 0.95], 0.1, 0.07);
+        bar(k, N.girder, gx - s * 0.03, rail(1.1), [1.55, 0.5], 0.08, 0.07);
+        for (const z of [-1.4, -0.8, -0.2, 0.4, 1.0]) roller(k, N, gx + s * 0.07, top(z) - 0.075, z, 0.075, 0.2);
+        // Upright coil spring at the front and a long leaf spring behind it.
+        coil(k, N.steel, [gx, 0.7, -1.25], [gx, rail(-1.25)[1] - 0.03, -1.25], 0.07, 6);
+        coil(k, N.steel, [gx, 0.68, -0.55], [gx, rail(-0.55)[1] - 0.03, -0.55], 0.06, 5);
+        for (let i = 0; i < 3; i++) {
+          const e = 0.55 - i * 0.14, lift = 0.1 - i * 0.035;
+          bar(k, N.gun, gx, [0.4 - e, 0.7 + lift], [0.4, 0.69 + 0.03 * (2 - i)], 0.03, 0.1, 0);
+          bar(k, N.gun, gx, [0.4, 0.69 + 0.03 * (2 - i)], [0.4 + e, 0.7 + lift], 0.03, 0.1, 0);
+        }
+        bar(k, N.girder, gx - s * 0.06, [-1.1, 0.7], rail(-0.7), 0.06, 0.04, 0);
+        bar(k, N.girder, gx - s * 0.06, [-0.4, 0.68], rail(-0.15), 0.06, 0.04, 0);
+        for (const z of [-0.15, 0.95]) bar(k, N.girder, gx - s * 0.02, [z, 0.78], rail(z), 0.05, 0.05, 0);
+        // Bogie hangers under the beam.
+        for (let i = 0; i < 4; i++) {
+          const z = -1.15 + i * 0.6 + (i > 1 ? 0.3 : 0);
+          k.side(N.girder, [[z - 0.2, 0.2], [z + 0.2, 0.2], [z + 0.08, 0.42], [z - 0.08, 0.42]], 0.04, x + s * 0.14, 0);
+        }
+      });
+      if (!k.low) for (let i = 0; i < 9; i++) roadWheel(k, N, N.trim, x + s * 0.2, 0.22, -1.3 + i * 0.3, 0.11, 0.3, 0.02);
     });
     k.loft(N.plate, [
       [-2.1, 0.75, 0.95, 0.3], [-1.5, 0.45, 1.35, 0.62], [-0.7, 0.45, 1.6, 0.62], [0.4, 0.45, 1.6, 0.62], [1.6, 0.5, 1.15, 0.6],
@@ -811,7 +1306,7 @@
     // Trench-crossing tail.
     k.side(N.trim, [[1.4, 0.8], [2.6, 0.15], [2.75, 0.15], [1.5, 1.05]], 0.8, 0, 0.02);
     both((s, face) => insignia(V, k, face, s * 0.62, 1.22, -1.1, 0.36));
-    exhaust(V, k, -0.72, 1.42, 1.0, 1.0);
+    exhaust(V, k, -0.72, 1.42, 1.0, 1.0, 0, (q) => [-0.61, 1.3, q]);
     shovel(V, k, 0.3, 1.42, 1.0);
     V.turret(1.6, -0.1, (t) => {
       t.cyl(N.plain, 0.56, 0.62, 0.62, 0, 0.31, 0, 0, 0, 0, 24);
@@ -846,8 +1341,10 @@
     cupola(V, k, 0, H + 0.1, f + 2.3, 1.2, 0.45, 1.0);
     // Boiler stacks.
     both((s) => {
-      k.cyl(N.rust, 0.13, 0.15, 0.8, s * 0.5, H + 0.5, 1.8, 0, 0, 0, 12);
-      k.cyl(N.gun, 0.18, 0.16, 0.1, s * 0.5, H + 0.9, 1.8, 0, 0, 0, 12);
+      refine(k, () => {
+        k.cyl(N.rust, 0.13, 0.15, 0.8, s * 0.5, H + 0.5, 1.8, 0, 0, 0, 12);
+        k.cyl(N.gun, 0.18, 0.16, 0.1, s * 0.5, H + 0.9, 1.8, 0, 0, 0, 12);
+      }, () => stack(k, N, s * 0.5, 1.8, H + 0.1, H + 0.95, 0.15, 0.13, 0.18));
     });
     V.exhaust = [0.5, H + 1.0, 1.8];
     fixedGun(V, k, 'f', 0, 1.75, f + 0.9, 0.9, 0.07);
@@ -883,11 +1380,13 @@
     fixedGun(V, k, 'f', 0, 1.8, -3.4, 1.0, 0.08);
     cupola(V, k, 0, 2.95, -1.8, 1.1, 0.5, 0.9);
     // Supplies lashed to the roof.
-    k.box(N.cloth, 2.4, 0.6, 2.4, 0, 3.25, 0.6, 0, 0, 0, 0.15);
-    for (const z of [-0.2, 0.6, 1.4]) k.bit(N.rope, 2.44, 0.62, 0.05, 0, 3.26, z);
+    refine(k, () => {
+      k.box(N.cloth, 2.4, 0.6, 2.4, 0, 3.25, 0.6, 0, 0, 0, 0.15);
+      for (const z of [-0.2, 0.6, 1.4]) k.bit(N.rope, 2.44, 0.62, 0.05, 0, 3.26, z);
+    }, () => tarpaulin(k, N, 0, 2.95, 0.6, 2.3, 0.6, 2.3, [-0.2, 0.6, 1.4]));
     bedroll(V, k, 0, 2.95, 2.4, 2.2);
     crate(V, k, 1.0, 2.95, -1.5, 0.6, 0.45, 0.8);
-    exhaust(V, k, -1.75, 2.6, 2.2, 1.4, 0.5);
+    exhaust(V, k, -1.75, 2.6, 2.2, 1.4, 0.5, (q) => [-1.6, 2.6, q]);
     pennant(V, k, -1.2, 2.95, -1.8);
     return { eye: [0, 4.5, -2.0], radius: 3.0, height: 3.6, len: 8 };
   }];
@@ -896,7 +1395,19 @@
     const { k, N } = V;
     both((s, face) => {
       const x = s * 1.35;
-      track(k, N, x, 0.5, [[-2.9, 0.68, 0.62], [2.9, 0.68, 0.62], [-1.6, 0.3, 0.25], [1.6, 0.3, 0.25]], { pitch: 0.24 });
+      track(k, N, x, 0.5, [[-2.9, 0.68, 0.62], [2.9, 0.68, 0.62], [-1.6, 0.3, 0.25], [1.6, 0.3, 0.25]], { pitch: 0.24, open: true });
+      refine(k, () => {}, () => {
+        const gx = x + s * 0.12;
+        for (const e of [-1, 1]) {
+          bar(k, N.girder, gx, [e * 1.7, 0.75], [e * 2.9, 0.68], 0.16, 0.12);
+          bar(k, N.girder, gx, [e * 1.5, 0.38], [e * 1.2, 0.7], 0.1, 0.1);
+          bar(k, N.girder, gx, [e * 0.6, 0.38], [e * 0.9, 0.7], 0.1, 0.1);
+        }
+        for (const z of [-1.6, 0, 1.6]) {
+          roller(k, N, gx + s * 0.08, 1.12, z, 0.1, 0.3);
+          bar(k, N.girder, gx - s * 0.04, [z, 0.85], [z, 1.12], 0.1, 0.08);
+        }
+      });
       for (const z of [-2.9, 2.9]) {
         wheel(k, z, 0.68, 0.62, () => {
           if (!k.low) {
@@ -920,7 +1431,7 @@
       k.box(N.trimPlate, 0.5, 0.25, 3.6, x, 0.75, 0);
       for (const z of [-1.5, -0.6, 0.6, 1.5]) {
         wheel(k, z, 0.38, 0.34, () => {
-          if (!k.low) return roadWheel(k, N, N.trim, x + s * 0.28, 0.38, z, 0.3, 0.07, 0.04);
+          if (!k.low) return roadWheel(k, N, N.trim, x + s * 0.28, 0.38, z, 0.3, 0.4, 0.04);
           k.axle(N.trim, 0.3, 0.56, x, 0.38, z, 16);
           k.axle(N.steel, 0.08, 0.64, x, 0.38, z, 8);
           k.bit(N.hole, 0.58, 0.09, 0.09, x, 0.57, z);
@@ -955,7 +1466,10 @@
     const f = -L / 2, b = L / 2, gap = L > 4.6 ? 0.95 : 0.82, w = 0.38;
     frames(k, N, gap, w, [[f + 0.35, 0.75, 0.34], [f + 0.9, 0.86, 0.2], [b - 0.7, 0.86, 0.2], [b - 0.35, 0.6, 0.34], [b - 0.8, 0.28, 0.22], [f + 1.0, 0.28, 0.22]], -0.07);
     both((s) => {
-      for (let i = 0; i < 4; i++) k.box(N.hole, 0.03, 0.18, 0.5, s * (gap + w / 2 + 0.035), 0.62, f + 1.2 + (i * (L - 2.3)) / 3, 0, 0, 0, 0);
+      for (let i = 0; i < 4; i++) {
+        const cx = s * (gap + w / 2 + 0.035), cz = f + 1.2 + (i * (L - 2.3)) / 3;
+        refine(k, () => k.box(N.hole, 0.03, 0.18, 0.5, cx, 0.62, cz, 0, 0, 0, 0), () => chute(k, N, cx, 0.62, cz, 0.52, 0.22, 0.04));
+      }
     });
     const hw = gap - w / 2;
     const mid = f + L * 0.52;
@@ -971,8 +1485,16 @@
     k.box(N.plate, hw * 2, 0.9, b - 0.4 - mid, 0, 0.8, (mid + b - 0.4) / 2);
     both((s, face) => {
       insignia(V, k, face, s * (cw - 0.05), (1.15 + top) / 2, mid + (b - mid) * 0.5, withTurret ? 0.5 : 0.6);
-      k.rod(N.rust, 0.05, [s * (hw - 0.15), 1.45, f + 1.0], [s * (hw + 0.15), 1.25, f + 1.1], 8);
-      k.tube(N.rust, 0.09, 1.3, s * (hw + 0.18), 1.22, f + 1.75, 10);
+      refine(k, () => {
+        k.rod(N.rust, 0.05, [s * (hw - 0.15), 1.45, f + 1.0], [s * (hw + 0.15), 1.25, f + 1.1], 8);
+        k.tube(N.rust, 0.09, 1.3, s * (hw + 0.18), 1.22, f + 1.75, 10);
+      }, () => {
+        const ex = s * (hw + 0.18);
+        pipe(k, N.rust, 0.045, bent([[s * (hw - 0.12), 1.22, f + 0.98], [ex, 1.22, f + 0.98], [ex, 1.22, f + 1.3]], 0.1), 10);
+        flange(k, N, 0.045, [s * hw, 1.22, f + 0.98], [s, 0, 0]);
+        silencer(k, N, ex, 1.22, f + 1.72, 0.09, 1.2, 0.045, (q) => [s * (hw - 0.02), 1.22, q]);
+        tailpipe(k, N, 0.045, [[ex, 1.22, f + 2.2], [ex, 1.22, f + 2.5]]);
+      });
     });
     V.exhaust = [hw + 0.18, 1.22, f + 2.45];
     return { f, b, mid, top, cw };
@@ -1052,7 +1574,7 @@
     both((s, face) => {
       insignia(V, k, face, s * (R.outer + 0.005), 1.9, R.f + 1.7, 0.7);
       insignia(V, k, face, s * (R.outer + 0.005), 1.6, 2.6, 0.8);
-      k.cyl(N.rust, 0.12, 0.14, 0.6, s * 0.5, 3.35, 2.2, 0, 0, 0, 12);
+      refine(k, () => k.cyl(N.rust, 0.12, 0.14, 0.6, s * 0.5, 3.35, 2.2, 0, 0, 0, 12), () => stack(k, N, s * 0.5, 2.2, 3.05, 3.65, 0.14, 0.12));
       k.box(N.hole, 0.7, 0.04, 1.4, s * 0.5, 3.06, 0.8, 0, 0, 0, 0);
       for (let i = 0; i < 9; i++) k.bit(N.trim, 0.7, 0.05, 0.06, s * 0.5, 3.09, 0.2 + i * 0.15);
     });
@@ -1077,12 +1599,15 @@
       for (const z of [-1.08, 1.08]) k.bit(N.steel, 0.5, 0.05, 0.06, s * 1.05, 2.0, z);
     });
     for (const z of [-3.85, 3.85]) for (let i = 0; i < 3; i++) k.box(N.wood, 3.3, 0.2, 0.06, 0, 1.5 + i * 0.24, z, 0, 0, 0, 0);
-    k.side(N.cloth, [[-1.4, 3.45], [-0.4, 3.7], [0.4, 3.7], [1.4, 3.45], [1.4, 3.4], [0.4, 3.64], [-0.4, 3.64], [-1.4, 3.4]], 2.7, 0, 0.01);
+    refine(k, () => k.side(N.cloth, [[-1.4, 3.45], [-0.4, 3.7], [0.4, 3.7], [1.4, 3.45], [1.4, 3.4], [0.4, 3.64], [-0.4, 3.64], [-1.4, 3.4]], 2.7, 0, 0.01), () => awning(k, N, 1.35, -1.4, 1.4));
     k.box(N.wood2, 1.6, 0.1, 0.45, 0, 2.75, -0.5);
     for (let i = 0; i < 8; i++) crate(V, k, (i % 2 ? 0.75 : -0.75), 1.34 + (i > 5 ? 0.7 : 0), (i < 4 ? -3.2 + (i >> 1) * 1.2 : 2.2), 1.2, 0.7, 1.0);
     for (let i = 0; i < 4; i++) crate(V, k, -1.1 + i * 0.73, 1.34, 3.3, 0.65, 0.5 + (i % 2) * 0.2, 0.8);
     for (const x of [-0.8, 0.1, 0.9]) bedroll(V, k, x, 2.04, -3.2, 1.0, true);
-    k.rod(N.rust, 0.08, [0.8, 2.7, 0.8], [1.0, 4.0, 1.5], 8);
+    refine(k, () => k.rod(N.rust, 0.08, [0.8, 2.7, 0.8], [1.0, 4.0, 1.5], 8), () => {
+      tailpipe(k, N, 0.075, [[0.7, 2.45, 1.0], [0.7, 2.45, 1.55], [1.0, 4.0, 1.55]], 0.16);
+      flange(k, N, 0.075, [0.7, 2.45, 1.1], [0, 0, 1]);
+    });
     V.exhaust = [1.0, 4.0, 1.5];
     pennant(V, k, -1.2, 3.5, 1.1);
     return { eye: [0, 4.7, -1.6], radius: 3.1, height: 3.8, len: 8.4 };
@@ -1150,6 +1675,7 @@
     laying = V;
     const info = BUILD[id][type][1](V);
     laying = null;
+    if (V.k.later) for (const make of V.k.later) make();
     const root = V.root;
     if (piloted && info.roof) {
       // Hull guns only cover fixed arcs, so the commander's tank carries a shielded gun
