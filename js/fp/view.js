@@ -1231,10 +1231,16 @@
     return best;
   }
 
-  function airAim() {
-    const { o, d } = sightRay(), me = st.flight.owner;
+  /** The enemy under the crosshair from the air. */
+  function airTarget(o, d) {
+    const me = st.flight.owner;
     const foes = game.units.filter((e) => e.owner !== me && e.hp > 0);
-    const e = underSight(foes, o, d, 700, 0.02) || underSight(game.buildings.filter((b) => b.owner !== me && b.hp > 0 && b.type !== 'concrete'), o, d, 700, 0.005);
+    return underSight(foes, o, d, 700, 0.02) || underSight(game.buildings.filter((b) => b.owner !== me && b.hp > 0 && b.type !== 'concrete'), o, d, 700, 0.005);
+  }
+
+  function airAim() {
+    const { o, d } = sightRay();
+    const e = airTarget(o, d);
     if (e) {
       const p = e.tileW != null ? D.Entities.buildingCenter(e) : e;
       return { targetId: e.id, x: p.x, y: p.y, entity: e };
@@ -2892,28 +2898,27 @@
     updateMarkers();
   }
 
+  /** Mark only the enemy under the crosshair; the rest of the army speaks for itself. */
   function updateMarkers() {
     if (!markers) {
       const g = new THREE.OctahedronGeometry(0.45, 0);
-      markers = new THREE.InstancedMesh(g, new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 0.12, 0.08), transparent: true, opacity: 0.8, depthTest: false, fog: false }), 300);
+      markers = new THREE.InstancedMesh(g, new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 0.12, 0.08), transparent: true, opacity: 0.8, depthTest: false, fog: false }), 1);
       markers.frustumCulled = false;
       markers.renderOrder = 5;
       scene.add(markers);
     }
-    const m4 = new THREE.Matrix4();
-    let n = 0;
-    for (const e of st.recon || []) {
-      if (n >= 300 || e.hp <= 0) continue;
-      const v = sourceView(e.id);
-      if (!v) continue;
+    const { o, d: dir } = sightRay();
+    const e = airTarget(o, dir);
+    const v = e && sourceView(e.id);
+    if (v) {
       const p = v.obj.position;
       const d = camera.position.distanceTo(p);
-      const k = Math.max(1, d / 90);
-      m4.makeScale(k, k * 1.4, k).setPosition(p.x, p.y + (v.info.height || 3) + 3 * k, p.z);
-      markers.setMatrixAt(n++, m4);
+      const k = d / 90 / (st.zoom || 1); // one size on screen at any range or zoom
+      const m4 = new THREE.Matrix4().makeScale(k, k * 1.4, k).setPosition(p.x, p.y + (v.info.height || 3) + 3 * k, p.z);
+      markers.setMatrixAt(0, m4);
+      markers.instanceMatrix.needsUpdate = true;
     }
-    markers.count = n;
-    markers.instanceMatrix.needsUpdate = true;
+    markers.count = v ? 1 : 0;
     markers.visible = true;
   }
 
