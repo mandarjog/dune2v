@@ -6,15 +6,15 @@ const { Dune2: D } = require('./setup.js');
 const step = (g, n = 1) => { for (let i = 0; i < n; i++) { g.tick++; D.Orders.tick(g, 0.05); } };
 
 /** A barracks whose rally point lies in a one-tile gap sealed by buildings. */
-function stage(owner = 'player') {
+function stage(owner = 'player', fence = 'wall') {
   const g = D.Game.create();
   D.Scenario.startMassArmies(g, { perSide: 10, ai: false, sandworms: false });
   g.map.tiles.fill(D.config.terrain.ROCK);
   g.units = [];
   const add = (t, x, y) => D.Entities.createBuilding(g, t, owner, x, y, { complete: true });
   const b = add('barracks', 40, 40); // rally at (41, 43.5)
-  add('wall', 40, 42); add('wall', 41, 42);
-  add('wall', 40, 43); add('wall', 42, 43); add('wall', 41, 44);
+  add(fence, 40, 42); add(fence, 41, 42);
+  add(fence, 40, 43); add(fence, 42, 43); add(fence, 41, 44);
   D.Map.rebuildBlocked(g);
   assert.equal(Math.floor(b.rallyX), 41);
   assert.equal(Math.floor(b.rallyY), 43);
@@ -51,7 +51,7 @@ test('units moved off a new building land on open ground', () => {
 });
 
 test('a unit walled in by new buildings walks out without jumping', () => {
-  const { g } = stage();
+  const { g } = stage('enemy', 'gunTurret');
   const u = D.Entities.createUnit(g, 'infantry', 'enemy', 41.5, 43.5);
   D.Orders.issue(g, [u.id], { type: 'attack-move', x: 41, y: 55 });
   let longest = 0;
@@ -64,8 +64,18 @@ test('a unit walled in by new buildings walks out without jumping', () => {
   assert.ok(longest < 0.05, 'jumped ' + longest);
 });
 
+test('walls and enemy buildings still hold a unit in', () => {
+  for (const fence of ['wall', 'gunTurret']) {
+    const { g } = stage('player', fence);
+    const u = D.Entities.createUnit(g, 'infantry', 'enemy', 41.5, 43.5);
+    D.Orders.issue(g, [u.id], { type: 'move', x: 41, y: 55 });
+    step(g, 300);
+    assert.ok(inGap(u), 'escaped through ' + fence);
+  }
+});
+
 test('stopping a unit on its way out holds it', () => {
-  const { g } = stage();
+  const { g } = stage('player', 'gunTurret');
   const u = D.Entities.createUnit(g, 'infantry', 'player', 41.5, 43.5);
   D.Orders.issue(g, [u.id], { type: 'move', x: 41, y: 55 });
   step(g, 5);

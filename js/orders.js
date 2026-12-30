@@ -1170,7 +1170,15 @@
     if (!goal || here.has(goal.gy * w + goal.gx)) return false;
     const there = groundAt(map, goal.gx, goal.gy);
     if (there.size <= POCKET) return false;
-    // Breadth first over any ground, the sides facing the goal first.
+    // Only the unit's own buildings may be crossed: walls, enemy buildings and cliffs still hold.
+    const crossable = new Set();
+    for (const o of game.buildings || []) {
+      if (o.owner !== u.owner || o.type === 'wall' || o.type === 'concrete') continue;
+      if (o.tileX > x + 8 || o.tileY > y + 8 || o.tileX + o.tileW < x - 8 || o.tileY + o.tileH < y - 8) continue;
+      for (let j = 0; j < o.tileH; j++) for (let i = 0; i < o.tileW; i++) crossable.add((o.tileY + j) * w + o.tileX + i);
+    }
+    if (!crossable.size) return false;
+    // Breadth first, the sides facing the goal first.
     const sx = goal.gx < x ? -1 : 1, sy = goal.gy < y ? -1 : 1;
     const dirs = [[sx, 0], [0, sy], [-sx, 0], [0, -sy]];
     const start = y * w + x, from = new Map([[start, -1]]), q = [start];
@@ -1179,8 +1187,10 @@
       for (const [dx, dy] of dirs) {
         const nx = a + dx, ny = b + dy, i = ny * w + nx;
         if (Math.abs(nx - x) + Math.abs(ny - y) > 8 || from.has(i) || nx < 0 || ny < 0 || nx >= w || ny >= map.height) continue;
+        const open = D.Map.isWalkable(map, nx, ny);
+        if (!open && !crossable.has(i)) continue;
         from.set(i, q[h]);
-        if (!D.Map.isWalkable(map, nx, ny) || here.has(i)) { q.push(i); continue; }
+        if (!open || here.has(i)) { q.push(i); continue; }
         const way = D.Path.find(map, nx + 0.5, ny + 0.5, order.x, order.y);
         if (!way || !way.length) continue;
         const out = [];
