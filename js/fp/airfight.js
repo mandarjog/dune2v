@@ -983,6 +983,30 @@
   }
   const game = () => (D.Loop && D.Loop.game) || null;
 
+  // ---------- the end of a drawn barrel, for js/fp/airrounds.js ----------
+  const ends = {}, GM = new Float32Array(12), G1 = [0, 0, 0], G2 = [0, 0, 0];
+  /** Where the barrel of a rifle ends in its own frame, short of any bayonet. */
+  function barrelEnd(owner, heavy) {
+    const key = owner + (heavy ? ':h' : '');
+    if (ends[key]) return ends[key];
+    let end = [0.07, heavy ? 1.17 : 0.8];
+    const R = D.FPSoldiers.rig(owner, heavy ? 'trooper' : 'infantry'), g = R && R.model.getObjectByName('rifle');
+    const P = g && g.geometry && g.geometry.attributes.position;
+    if (P) {
+      let z = 0;
+      for (let i = 0; i < P.count; i++) if (Math.abs(P.getX(i)) > 0.006 && P.getZ(i) > z) z = P.getZ(i);
+      let y0 = 9, y1 = -9;
+      for (let i = 0; i < P.count; i++) if (P.getZ(i) > z - 0.04 && P.getZ(i) <= z) { y0 = Math.min(y0, P.getY(i)); y1 = Math.max(y1, P.getY(i)); }
+      if (z > 0.4 && y1 >= y0) end = [(y0 + y1) / 2, z];
+    }
+    return (ends[key] = end);
+  }
+  function gunRow(c, t, w) {
+    sample(c, t, G1, 0);
+    const o = (NB + 1) * 12, a = G1[0] * STRIDE + o, b = G1[1] * STRIDE + o, k = G1[2];
+    for (let i = 0; i < 12; i++) GM[i] += (lib.data[a + i] * (1 - k) + lib.data[b + i] * k) * w;
+  }
+
   const API = (D.AirFight = {
     on: true, FALLS, STANCES,
     logic: { nominal, enlist, think, fell, sink, listen, go, flatOf, sample, reseed: (s) => { seed = s; log = []; field = null; } },
@@ -1003,6 +1027,19 @@
     /** Where a man's head and hips are drawn, in his own frame. For inspection. */
     joints(M) { const o = [0, 0, 0]; sample(M.c, M.t, o, 0); return lib.meta[o[2] < 0.5 ? o[0] : o[1]]; },
     of: (v) => v.obj.crowd.fight,
+    /** The end of man i's barrel as drawn, and the way it points: out { x, y, z, dx, dy, dz }. */
+    bore(v, i, out) {
+      const C = v.obj.crowd, S = C && C.fight, M = S && S.men[i];
+      if (!lib || !M || !M.c || !M.drawn) return null;
+      const w = M.f ? sm(M.k) : 1;
+      GM.fill(0); gunRow(M.c, M.t, w); if (M.f) gunRow(M.f, M.ft, 1 - w);
+      const E = S.lod >= 0.5 ? barrelEnd(C.owner, C.heavy) : (G2[0] = 0.06, G2[1] = 0.93, G2), F = M.drawn;
+      const x = GM[1] * E[0] + GM[2] * E[1] + GM[3], y = GM[5] * E[0] + GM[6] * E[1] + GM[7], z = GM[9] * E[0] + GM[10] * E[1] + GM[11];
+      out.x = F[0] * x + F[4] * y + F[8] * z + F[12]; out.y = F[1] * x + F[5] * y + F[9] * z + F[13]; out.z = F[2] * x + F[6] * y + F[10] * z + F[14];
+      const dx = F[0] * GM[2] + F[4] * GM[6] + F[8] * GM[10], dy = F[1] * GM[2] + F[5] * GM[6] + F[9] * GM[10], dz = F[2] * GM[2] + F[6] * GM[6] + F[10] * GM[10], l = Math.hypot(dx, dy, dz) || 1;
+      out.dx = dx / l; out.dy = dy / l; out.dz = dz / l;
+      return out;
+    },
 
     /** Draw one squad seen from the air. False leaves it to the older path. */
     draw(v, o, C, Q, dt, grow, F, shade) {
@@ -1081,6 +1118,7 @@
         if (F && F.floor && P.w) y = dead ? y + (P.w.y || 0) : D.FPDetour.stand(F, P.w, x, z, y, dt, false);
         const yaw = M.yaw + (!dead && P.w && P.w.turn ? P.w.turn : 0);
         W.compose(pos.set(x, y, z), frameOn(M, yaw, flat), scl.set(k, k, k));
+        if (!dead) (M.drawn || (M.drawn = new Float32Array(16))).set(W.elements); // for js/fp/airrounds.js
         // The fallen lose their color, so that they are told from men firing prone.
         const gone = dead && M.fall.on ? sm((M.fall.age - M.fall.at) / 1.6) : 0, dim = 0.9 - 0.5 * gone, dull = 1 - 0.22 * gone;
         const mix = S.lod > 0 && S.lod < 1;
