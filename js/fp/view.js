@@ -2302,6 +2302,41 @@
     }
   }
 
+  /** A shell seen from the tank: out of the muzzle with the flash, down with the burst. */
+  function flyShell(s, start, alpha) {
+    const R = D.FPRounds, tick = D.config.DT_SEC;
+    if (game.replay || game.multiplayer) return false;
+    if (start.seen !== s || start.sx !== s.x || start.sy !== s.y || start.sl !== s.life) {
+      start.seen = s; start.sx = s.x; start.sy = s.y; start.sl = s.life;
+      start.left = R.timeLeft(s, 0, tick);
+    }
+    if (start.left < 0) return false;
+    const left = Math.max(0, start.left - alpha * tick);
+    const pace = Math.max(0.25, Math.min(3, Number(game.speedMult) || 1));
+    const tv = !s.ground && s.targetId != null ? units.get(s.targetId) : null;
+    const spot = aimedShots.get(s.id);
+    const end = worldPoint(s.tx, s.ty, s.ground ? 0.25 : 1.2);
+    if (spot && tv) end.y = tv.obj.localToWorld(spot.clone()).y;
+    const wall = start.mark && buildings.get(start.wall);
+    if (wall) D.FPScars.world(wall, start.mark, 0.3, end);
+    else if (tv && tv.drive) { end.x += tv.drive.x - tv.sx; end.z += tv.drive.z - tv.sz; }
+    else if (tv && D.FPIdle && D.FPIdle.hulls) {
+      const man = D.FPIdle.shellAt(s, tv.u);
+      if (man) { end.x += man.x; end.z += man.z; }
+    }
+    let f = start.flight;
+    if (!f) {
+      f = start.flight = R.begin(start.m, end, s.heavy, terrain.heightAt);
+      start.at = st.time - 1 / 120;
+    }
+    f.end.x = end.x; f.end.y = end.y; f.end.z = end.z;
+    R.advance(f, Math.max(0, st.time - start.at) * pace, left);
+    start.at = st.time;
+    const p = R.pointOn(f, f.k, end);
+    if (p.distanceTo(camera.position) < 380) fx.shell(s.id, p, s.heavy, f);
+    return true;
+  }
+
   function syncShells(alpha) {
     const live = new Set();
     for (const s of game.projectiles || []) {
@@ -2319,6 +2354,7 @@
         }
         shellStart.set(s.id, start);
       }
+      if (fx.closeRounds && !cmd && !st.flight && flyShell(s, start, alpha)) continue;
       const pv = prevShells.get(s.id) || s;
       const x = pv.x + (s.x - pv.x) * alpha;
       const y = pv.y + (s.y - pv.y) * alpha;

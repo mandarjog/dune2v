@@ -633,6 +633,16 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
     return {
       U,
       put,
+      /** Add sparks to the frame already drawn up; returns how many there were. */
+      lend(fill, k, s) {
+        const was = geo.instanceCount;
+        m = was;
+        fill((x, y, z, r, g, b, a, w, vx, vy, vz, st) => put(x, y, z, r, g, b, a, w * k, vx, vy, vz, st * s));
+        send(m);
+        m = 0;
+        return was;
+      },
+      trim(n) { geo.instanceCount = n; },
       /** Resize this frame's sparks. */
       scale(k, s) {
         const n = geo.instanceCount;
@@ -1503,6 +1513,8 @@ const DUST = [0.75, 0.52, 0.32];
       const marks = trackMarks(THREE, group);
       const craters = craterMarks(THREE, group, marks.U);
       let under = null; // what the ground is made of, known only in the ground view
+      const rounds = D.FPRounds ? D.FPRounds.create(THREE, group, Object.assign({ scale: glow.U.scale }, smoke.U), windV) : null;
+      const closeUp = () => !!rounds && !!under && !K.on && !K.air;
       let cam = { x: 0, y: 0, z: 0 };
       let ground = null;
       const groundAt = (x, z, fb) => (ground ? ground(x, z) : fb);
@@ -2058,11 +2070,14 @@ const DUST = [0.75, 0.52, 0.32];
           api.resize(h, fov);
           const spark = was.K.air ? [3, 1.5] : [5.5, 2.2];
           glow.scale(spark[0], spark[1]);
+          const lent = rounds ? glow.lend(rounds.legacy, spark[0], spark[1]) : 0;
+          if (rounds) rounds.mesh.visible = false;
           group.position.y = lift;
           return {
             ready() { smoke.update(0, eye.position); },
             done() {
               Object.assign(K, was.K);
+              if (rounds) { glow.trim(lent); rounds.mesh.visible = true; }
               glow.scale(1 / spark[0], 1 / spark[1]);
               glow.U.scale.value = was.scale;
               marks.U.overhead.value = was.over; marks.U.sunK.value = was.sunK;
@@ -2404,7 +2419,8 @@ const DUST = [0.75, 0.52, 0.32];
           const lit = heavy || Math.random() < (K.on ? 0.85 : K.air ? 0.65 : 0.45);
           for (let i = 0; i < n; i++) {
             const end = { x: b.x + (heavy ? 0 : rnd(0.7)), y: b.y + (heavy ? 0 : Math.abs(rnd(0.6)) - 0.3), z: b.z + (heavy ? 0 : rnd(0.7)) };
-            if (lit && i === 0) tracers.push({ a: a.clone(), b: end, t: 0, dur, heavy });
+            if (lit && i === 0 && closeUp()) rounds.tracer(a, end, dur, heavy);
+            else if (lit && i === 0) tracers.push({ a: a.clone(), b: end, t: 0, dur, heavy });
             later.push({ t: dur + i * 0.08, f: () => api.impact(end, kind, false, hit) });
           }
         },
@@ -2661,7 +2677,11 @@ const DUST = [0.75, 0.52, 0.32];
           s.hold = true;
         },
 
-        shell(id, p, heavy) {
+        /** Whether rounds in flight are drawn close up, on paths from D.FPRounds. */
+        get closeRounds() { return closeUp(); },
+
+        shell(id, p, heavy, flight) {
+          if (flight && closeUp()) return rounds.shell(id, flight);
           let s = shells.get(id);
           if (!s) shells.set(id, (s = { x: p.x, y: p.y, z: p.z, vx: 0, vy: 0, vz: 0 }));
           s.nx = p.x;
@@ -2672,6 +2692,7 @@ const DUST = [0.75, 0.52, 0.32];
         },
 
         endShells() {
+          if (rounds) rounds.endShells();
           for (const [id, s] of shells) {
             if (!s.seen) shells.delete(id);
             else s.seen = false;
@@ -2752,6 +2773,7 @@ const DUST = [0.75, 0.52, 0.32];
             glow.put(s.x, s.y, s.z, 4, 1.8, 0.6, 0.8, (K.on ? 1.8 : K.air ? 1.4 : 1) * (s.heavy ? 0.28 : 0.16), s.vx, s.vy, s.vz, 0.04);
             if ((s.heavy || K.on) && Math.random() < dt * (K.on ? 40 : 25)) cloud(s.x, s.y, s.z, { life: 1, s0: 0.3, s1: 1.3, a: 0.18, c0: GREY2, g: -1e4 });
           }
+          if (rounds && closeUp()) rounds.update(dt, budget());
           if (fires) fires.update(dt, cam);
           smoke.update(dt, cam);
           glow.update(dt);
@@ -2816,6 +2838,7 @@ const DUST = [0.75, 0.52, 0.32];
                     bits.length = trails.length = tracers.length = later.length = 0;
           bitMesh.count = 0;
           shells.clear();
+          if (rounds) rounds.clear();
           smog = 0;
           for (const s of lights) s.l.intensity = s.life = 0;
           for (const m of scorches) {
