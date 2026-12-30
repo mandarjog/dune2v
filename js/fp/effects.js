@@ -716,6 +716,287 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
     return t;
   }
 
+  /**
+   * Four shell marks in a 2x2 atlas: two craters in sand, a rougher one in gravel and
+   * a spalled scar on rock. The first map holds slopes, height and soot; the second
+   * holds fresh ejecta, a breakup noise and how much sky the hollow hides.
+   * Yields every few rows, so the work can be spread out.
+   */
+  function* craterTextures(THREE) {
+    const S = 256, W = S * 2;
+    let seed = 19;
+    const r = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const sm = (a, b, v) => { const k = clamp01((v - a) / (b - a)); return k * k * (3 - 2 * k); };
+    // A lattice of random values, read smoothly, keeps the baking quick.
+    const L = new Float32Array(4096);
+    for (let i = 0; i < 4096; i++) L[i] = r();
+    const N = (x, y) => {
+      const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy, u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+      const a = ix & 63, b = (ix + 1) & 63, c = (iy & 63) << 6, d = ((iy + 1) & 63) << 6;
+      const p = L[c + a] + (L[c + b] - L[c + a]) * u, q = L[d + a] + (L[d + b] - L[d + a]) * u;
+      return p + (q - p) * v;
+    };
+    // Layered noise over 32 cells, worked out once and read back.
+    const T = new Float32Array(256 * 256);
+    for (let j = 0; j < 256; j++) for (let i = 0; i < 256; i++) {
+      const x = i / 8, y = j / 8;
+      T[j * 256 + i] = (N(x, y) * 0.55 + N(x * 2 + 17, y * 2 + 5) * 0.3 + N(x * 4 + 3, y * 4 + 29) * 0.15 - 0.5) * 2.6;
+    }
+    const F = (x, y) => {
+      const u = x * 8 + 4096, v = y * 8 + 4096, i = u | 0, j = v | 0, fu = u - i, fv = v - j;
+      const a = i & 255, b = (i + 1) & 255, c = (j & 255) << 8, d = ((j + 1) & 255) << 8;
+      const p = T[c + a] + (T[c + b] - T[c + a]) * fu, q = T[d + a] + (T[d + b] - T[d + a]) * fu;
+      return p + (q - p) * fv;
+    };
+    const map = new Uint8Array(W * W * 4), map2 = new Uint8Array(W * W * 4);
+    const H = new Float32Array(S * S), clod = new Float32Array(S * S), crack = new Float32Array(S * S);
+    const enc = (g) => Math.max(0, Math.min(255, Math.round(128 + (g / 1.6) * 127)));
+    const byte = (v) => Math.round(clamp01(v) * 255);
+    for (let k = 0; k < 4; k++) {
+      const rock = k === 3, stony = k === 2, o = k * 13.3 + 40;
+      const R = rock ? 0.26 : stony ? 0.42 : 0.46;   // rim, in half-widths of the mark
+      const deep = rock ? 0.04 : stony ? 0.17 : 0.23, lip = rock ? 0.012 : stony ? 0.06 : 0.08;
+      const ph = [r() * TAU, r() * TAU, r() * TAU];
+      clod.fill(0); crack.fill(0);
+      // Lumps thrown out over the lip and beyond.
+      const lumps = rock ? 60 : stony ? 260 : 70;
+      for (let i = 0; i < lumps; i++) {
+        const a = r() * TAU, d = R * (0.75 + r() * r() * 1.3) * (i % 6 === 0 ? 0.5 : 1);
+        const rad = (stony || rock ? 0.012 + r() * r() * 0.03 : 0.04 + r() * 0.07), ht = rad * (stony || rock ? 0.45 : 0.2);
+        const cx = (Math.cos(a) * d * 0.5 + 0.5) * S, cy = (Math.sin(a) * d * 0.5 + 0.5) * S, n = Math.ceil((rad * S) / 2), el = 0.75 + r() * 0.5;
+        for (let j = -n; j <= n; j++) for (let m = -n; m <= n; m++) {
+          const x = Math.round(cx) + m, y = Math.round(cy) + j;
+          if (x < 0 || y < 0 || x >= S || y >= S) continue;
+          const q = 1 - ((m * 2) / S / (rad * el)) ** 2 - ((j * 2) / S / rad) ** 2;
+          if (q > 0) clod[y * S + x] = Math.max(clod[y * S + x], ht * (stony || rock ? Math.sqrt(q) : q * q));
+        }
+      }
+      if (rock) {
+        for (let i = 0; i < 7; i++) {
+          let a = (i / 7) * TAU + r() * 0.5, x = Math.cos(a) * 0.08, y = Math.sin(a) * 0.08;
+          const len = 0.25 + r() * 0.35;
+          for (let t = 0; t < len; t += 0.004) {
+            a += (r() - 0.5) * 0.3; x += Math.cos(a) * 0.004; y += Math.sin(a) * 0.004;
+            const px = Math.floor((x * 0.5 + 0.5) * S), py = Math.floor((y * 0.5 + 0.5) * S), w = 1 - t / len;
+            for (let j = -1; j <= 1; j++) for (let m = -1; m <= 1; m++) {
+              const at = (py + j) * S + px + m;
+              if (at >= 0 && at < S * S) crack[at] = Math.max(crack[at], (0.35 + 0.65 * w) * (j || m ? 0.45 : 1));
+            }
+          }
+        }
+      }
+      const at0 = (i, j) => (((k >> 1) * S + j) * W + (k & 1) * S + i) * 4;
+      // What depends on bearing alone.
+      const A = 720, lobe = new Float32Array(A + 1), heaps = new Float32Array(A + 1);
+      for (let i = 0; i <= A; i++) {
+        const ang = (i / A) * TAU - Math.PI;
+        lobe[i] = 1 + 0.07 * Math.sin(ang * 2 + ph[0]) + 0.05 * Math.sin(ang * 3 + ph[1]) + 0.03 * Math.sin(ang * 5 + ph[2]);
+        heaps[i] = 0.55 + 0.6 * clamp01(0.5 + F(Math.cos(ang) * 1.3 + o, Math.sin(ang) * 1.3 + 50));
+      }
+      for (let y = 0; y < S; y++) { if (y % 48 === 47) yield; for (let x = 0; x < S; x++) {
+        const i = y * S + x, px = ((x + 0.5) / S) * 2 - 1, py = ((y + 0.5) / S) * 2 - 1;
+        const d = Math.sqrt(px * px + py * py), j = at0(x, y);
+        if (d >= 0.96) { H[i] = 0; map[j + 2] = 191; map2[j + 1] = 128; map2[j + 3] = 255; continue; }
+        const ai = (((Math.atan2(py, px) + Math.PI) / TAU) * A) | 0, ca = px / d, sa = py / d;
+        const edge = sm(0.96, 0.78, d);
+        const n1 = F(px * 3 + o, py * 3 + o), n2 = F(px * 9 + o, py * 9 + 20), n3 = N(px * 40 + o, py * 40 + 9) - 0.5;
+        const wob = lobe[ai] + n1 * (rock ? 0.3 : 0.12);
+        const e = d / (R * wob);
+        // Rays of thrown material, stretched outward.
+        const ray = F(ca * 3.2 + d * 1.2 + o, sa * 3.2 - d * 1.2 + 30) + (N(ca * 11 + d * 2 + o, sa * 11 + 11) - 0.5) * 1.2;
+        const reach = 1.75 + ray * 0.55 + n1 * 0.2;
+        const thrown = sm(reach, 1.0, e + n2 * 0.18);
+        const heap = heaps[ai];
+        let h, soot, fresh, hide;
+        if (rock) {
+          const spall = sm(1.05, 0.85, e + n2 * 0.35);
+          h = -deep * spall + n2 * 0.01 * spall + clod[i] * 0.8 - crack[i] * 0.01;
+          fresh = clamp01(spall * (0.75 + n2 * 0.4 + n3 * 0.5) + clod[i] * 25);
+          soot = clamp01(sm(reach * 1.5, 1.1, e + n2 * 0.3) * (0.85 + ray * 0.6) * (1 - spall * 0.85) + sm(0.55, 0.1, e + n2 * 0.3) * 0.5);
+          soot = Math.max(soot, crack[i] * 0.5);
+          hide = spall * 0.1;
+        } else {
+          const bowl = e < 1 ? -Math.pow(1 - e * e, 1.1) : 0;
+          const rq = (e - 1.05) / (e < 1.05 ? 0.28 : 0.4), rim = Math.exp(-rq * rq) * heap;
+          const rough = (stony ? 0.014 : 0.012) * (n2 + n3 * (stony ? 0.8 : 0.6)) * Math.max(thrown, sm(1.2, 0.9, e));
+          h = deep * bowl + lip * rim + rough + clod[i] + ray * 0.01 * thrown * sm(1.05, 1.4, e);
+          hide = sm(1.1, 0.3, e);
+          const w = sm(0.9, 1.5, e), mixRay = clamp01(0.3 + (n1 * (1 - w) + ray * w) * 0.8);
+          soot = clamp01(sm(1.0, 0.1, e + n2 * 0.25 + n1 * 0.2) * 0.75 + sm(reach * 1.1, 0.9, e + n2 * 0.2) * mixRay * 0.7);
+          fresh = thrown * sm(0.8, 1.15, e) * clamp01(0.7 + n2 * 0.5);
+        }
+        H[i] = h * edge;
+        map[j + 2] = byte(0.75 + (H[i] / 0.3) * 0.75);
+        map[j + 3] = byte(soot * edge);
+        map2[j] = byte(fresh * edge);
+        map2[j + 1] = byte(0.5 + F(px * 5 + 7, py * 5 + o) * 0.8);
+        map2[j + 2] = byte(hide * edge);
+        map2[j + 3] = 255;
+      } }
+      for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+        const i = y * S + x, j = at0(x, y);
+        const gx = x > 0 && x < S - 1 ? ((H[i + 1] - H[i - 1]) * S) / 4 : 0, gy = y > 0 && y < S - 1 ? ((H[i + S] - H[i - S]) * S) / 4 : 0;
+        map[j] = enc(gx); map[j + 1] = enc(gy);
+      }
+      yield;
+    }
+    return [map, map2].map((m) => { const t = dataTex(THREE, m, W, W); t.anisotropy = 8; return t; });
+  }
+
+  /** Shell craters seen from the ground, all in one mesh draped over the terrain. */
+  function craterMarks(THREE, group, shared) {
+    const MAX = 48, LIFE = 120, G = 8, V = (G + 1) * (G + 1), I = G * G * 6;
+    const pos = new Float32Array(MAX * V * 3), mark = new Float32Array(MAX * V * 4), turn = new Float32Array(MAX * V * 4);
+    const idx = new Uint16Array(MAX * I);
+    for (let n = 0, q = 0; n < MAX; n++) for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
+      const o = n * V + j * (G + 1) + i;
+      idx.set([o, o + 1, o + G + 1, o + G + 1, o + 1, o + G + 2], q); q += 6;
+    }
+    const geo = new THREE.BufferGeometry();
+    const attrs = [['position', pos, 3], ['mark', mark, 4], ['turn', turn, 4]].map(([k, a, n]) => {
+      const at = new THREE.BufferAttribute(a, n).setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute(k, at);
+      return at;
+    });
+    geo.setIndex(new THREE.BufferAttribute(idx, 1));
+    geo.setDrawRange(0, 0);
+    const U = { relief: { value: null }, info: { value: null }, time: { value: 0 }, laid: { value: 0 }, sunK: shared.sunK, fogDen: shared.fogDen, sunDir: shared.sunDir, overhead: shared.overhead };
+    const mesh = meshOf(THREE, group, geo, new THREE.ShaderMaterial({
+      uniforms: U,
+      vertexShader: `attribute vec4 mark; attribute vec4 turn; uniform float time; uniform float laid; uniform float fogDen; uniform vec3 sunDir; uniform float overhead;
+        varying vec4 vM; varying vec3 vSun; varying vec2 vCell;
+        void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.0); float d = max(-mv.z, 0.0);
+          mat2 toMark = mat2(turn.x, -turn.y, turn.y, turn.x);
+          vSun = vec3(toMark * sunDir.xz, sunDir.y);
+          float since = time - mark.z;
+          float age = clamp(since / ${LIFE}.0, 0.0, 1.0);
+          float crowd = 1.0 - smoothstep(0.0, 12.0, ${MAX}.0 - (laid - turn.z));
+          float vis = (overhead > 0.5 ? 1.0 : 1.0 - smoothstep(150.0, 260.0, d)) * exp(-fogDen * fogDen * d * d) * smoothstep(0.0, 0.25, since);
+          float cell = floor(mark.w + 0.01);
+          vCell = vec2(mod(cell, 2.0), floor(cell / 2.0));
+          vM = vec4(mark.xy, max(age, crowd), vis * turn.w);
+          gl_Position = vM.z < 1.0 ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0); }`,
+      fragmentShader: `uniform sampler2D relief; uniform sampler2D info; uniform float sunK; varying vec4 vM; varying vec3 vSun; varying vec2 vCell;
+        vec2 at(vec2 q){ return (clamp(q, -0.98, 0.98) * 0.5 + 0.5 + vCell) * 0.5; }
+        float high(float b){ return (b - 0.75) / 2.5; }
+        void main(){
+          vec2 q = vM.xy;
+          if (dot(q, q) > 0.96) discard;
+          vec2 dx = dFdx(q) * 0.25, dy = dFdy(q) * 0.25;
+          float age = vM.z;
+          float left = (1.0 - smoothstep(0.35, 1.0, age)) * vM.w;
+          vec4 m = textureGrad(relief, at(q), dx, dy), n = textureGrad(info, at(q), dx, dy);
+          float worn = clamp(left * 1.25 - (n.g - 0.3) * 0.5 * (1.0 - left) , 0.0, 1.0) * smoothstep(0.0, 0.3, left);
+          if (worn < 0.004) discard;
+          vec2 s = (m.xy - 128.0 / 255.0) * (1.6 * 255.0 / 127.0) * worn;
+          float flatL = max(length(vSun.xy), 0.01);
+          vec2 toSun = vSun.xy / flatL;
+          float rise = clamp(vSun.z / flatL, 0.5, 1.1);
+          vec3 L = normalize(vec3(toSun, rise));
+          float sun = max(dot(normalize(vec3(-s * 1.25, 1.0)), L), 0.0) / L.z;
+          // The rim toward the sun throws its shadow across the floor.
+          float h = high(m.b), shade = 0.0;
+          for (int i = 1; i <= 4; i++) {
+            float t = float(i) * 0.08;
+            float over = high(textureGrad(relief, at(q + toSun * t), dx * 3.0, dy * 3.0).b) - h - t * rise * 0.75;
+            shade = max(shade, smoothstep(-0.06, 0.1, over + 0.01));
+          }
+          sun *= 1.0 - 0.6 * shade * worn * smoothstep(0.0, 0.3, n.b + 0.1);
+          if (sun > 1.0) sun = 1.0 + 1.5 * ((sun - 1.0) / (sun + 0.3));
+          float sky = mix(0.52, 0.42, sunK);
+          float k = sky * (1.0 - 0.4 * n.b * worn) + (1.0 - sky) * sun;
+          bool rock = vCell.x > 0.5 && vCell.y > 0.5;
+          // Freshly turned ground and crushed stone are paler; burnt ground is dark and grey.
+          float fresh = n.r * worn;
+          k *= 1.0 + fresh * (rock ? 0.7 : 0.16);
+          float soot = m.a * worn * (1.0 - 0.4 * age);
+          k *= 1.0 - soot * (rock ? 0.78 : 0.6) - n.b * worn * (0.16 - 0.08 * sunK);
+          vec3 c = k * mix(vec3(1.0), vec3(0.95, 0.99, 1.08), clamp((1.0 - k) * 1.8, 0.0, 1.0));
+          if (rock) c *= mix(vec3(1.0), vec3(0.97, 1.0, 1.06), fresh);
+          gl_FragColor = vec4(clamp(c, 0.22, 1.9) * 0.5, 1.0);
+        }`,
+      transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, toneMapped: false,
+      blending: THREE.CustomBlending, blendSrc: THREE.DstColorFactor, blendDst: THREE.SrcColorFactor,
+      blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
+    }), 1);
+    mesh.visible = false;
+    // Baked a few rows at a time between frames once the ground view opens; finished at once if a shell lands sooner.
+    const baking = craterTextures(THREE);
+    const bake = (all) => {
+      while (!U.relief.value) {
+        const r = baking.next();
+        if (r.done) [U.relief.value, U.info.value] = r.value;
+        else if (!all) return setTimeout(bake, 20);
+      }
+    };
+    let laid = 0, last = -1e9;
+    const spots = [], pits = D.FPTerrain && D.FPTerrain.pits;
+    /** Tell the terrain where ripples are wiped out: the nearest craters in sand. */
+    function wipe(cam) {
+      if (!pits) return;
+      const A = pits.uPits.value, B = pits.uPitBox.value;
+      A.fill(0); B.set([1, 1, 0, 0]);
+      if (!mesh.visible) return;
+      const now = U.time.value, near = [];
+      for (const c of spots) {
+        if (!c) continue;
+        const age = Math.max((now - c.t) / LIFE, 1 - (MAX - (laid - c.n)) / 12), d = Math.hypot(c.x - cam.x, c.z - cam.z);
+        if (age >= 1 || d > 160) continue;
+        const f = clamp01((age - 0.35) / 0.65);
+        c.k = (1 - f * f * (3 - 2 * f)) * clamp01((now - c.t) / 0.25) * clamp01((160 - d) / 40);
+        c.d = d;
+        near.push(c);
+      }
+      if (near.length > A.length / 4) {
+        near.sort((p, q) => p.d - q.d);
+        const cut = near[A.length / 4].d;
+        near.length = A.length / 4;
+        for (const c of near) c.k *= clamp01((cut - c.d) / 8);
+      }
+      if (!near.length) return;
+      B.set([1e9, 1e9, -1e9, -1e9]);
+      near.forEach((c, i) => {
+        A.set([c.x, c.z, c.r, c.k], i * 4);
+        B[0] = Math.min(B[0], c.x - c.r); B[1] = Math.min(B[1], c.z - c.r); B[2] = Math.max(B[2], c.x + c.r); B[3] = Math.max(B[3], c.z + c.r);
+      });
+    }
+    let begun = false;
+    return {
+      prepare() { if (!begun) { begun = true; setTimeout(bake, 100); } },
+      add(x, z, r, cell, ground) {
+        bake(true);
+        const n = laid % MAX, a = Math.random() * TAU, c = Math.cos(a), s = Math.sin(a);
+        for (let j = 0, v = n * V; j <= G; j++) for (let i = 0; i <= G; i++, v++) {
+          const u = (i / G) * 2 - 1, w = (j / G) * 2 - 1;
+          const px = x + (u * c - w * s) * r, pz = z + (u * s + w * c) * r;
+          pos[v * 3] = px; pos[v * 3 + 1] = ground(px, pz) + 0.06; pos[v * 3 + 2] = pz;
+          mark[v * 4] = u; mark[v * 4 + 1] = w; mark[v * 4 + 2] = U.time.value; mark[v * 4 + 3] = cell;
+          turn[v * 4] = c; turn[v * 4 + 1] = s; turn[v * 4 + 2] = laid; turn[v * 4 + 3] = 1;
+        }
+        for (const at of attrs) { at.addUpdateRange(n * V * at.itemSize, V * at.itemSize); at.needsUpdate = true; }
+        spots[n] = cell < 2 ? { x, z, r: r * 0.68, t: U.time.value, n: laid, k: 0, d: 0 } : null;
+        laid++;
+        last = U.time.value;
+        U.laid.value = laid;
+        geo.setDrawRange(0, Math.min(MAX, laid) * I);
+        mesh.visible = true;
+      },
+      update(dt, cam) {
+        U.time.value += dt;
+        const was = mesh.visible;
+        mesh.visible = laid > 0 && U.time.value - last < LIFE;
+        if (was || mesh.visible) wipe(cam);
+      },
+      clear() {
+        laid = 0; U.laid.value = 0; spots.length = 0;
+        geo.setDrawRange(0, 0);
+        mesh.visible = false;
+        wipe(null);
+      },
+    };
+  }
+
   /** Smooth noise that tiles over (px, py) cells. */
   function tileNoise(seed) {
     return (x, y, px, py) => {
@@ -1003,6 +1284,8 @@ const DUST = [0.75, 0.52, 0.32];
       const smoke = cloudPool(THREE, group, 2600);
       const glow = sparkPool(THREE, group, 1400);
       const marks = trackMarks(THREE, group);
+      const craters = craterMarks(THREE, group, marks.U);
+      let under = null; // what the ground is made of, known only in the ground view
       let cam = { x: 0, y: 0, z: 0 };
       let ground = null;
       const groundAt = (x, z, fb) => (ground ? ground(x, z) : fb);
@@ -1125,8 +1408,102 @@ const DUST = [0.75, 0.52, 0.32];
         }
       }
 
+      // How each kind of ground answers a shell: jets of earth and their reach, the
+      // openness of the flash, dust, and the stones or clods thrown clear.
+      const BEDS = {
+        sand: { jets: 5, out: 1.15, up: 1, trail: 0.9, wide: 1.1, heat: 1.2, burn: 0.95, col: 1, dust: 1.2, fall: 8, bits: 0, cell: 0, size: 4.6, dark: 0.23 },
+        soil: { jets: 5, out: 1, up: 1, trail: 1, wide: 1.05, heat: 1.25, burn: 1, col: 1, dust: 1, fall: 6, bits: 22, stone: [0.17, 0.1, 0.05], chip: [0.05, 0.12], soft: true, cell: 2, size: 4.4, dark: 0.24 },
+        pebbles: { jets: 3, out: 1.8, up: 0.7, trail: 0.7, wide: 1.0, heat: 1.4, burn: 1.15, col: 0.6, dust: 0.9, fall: 5, bits: 64, stone: [0.2, 0.14, 0.09], chip: [0.07, 0.19], sparks: 8, cell: 2, size: 4.2, dark: 0.26 },
+        bedrock: { jets: 3, out: 2, up: 0.6, trail: 0, wide: 1.2, heat: 1.6, burn: 1.4, col: 0.8, dust: 1, fall: 0, bits: 32, stone: [0.34, 0.29, 0.24], chip: [0.08, 0.22], flat: 0.5, sparks: 26, cell: 3, size: 4.2, dark: 0.55, hard: true },
+      };
+      BEDS.spice = BEDS.sand;
+      BEDS.paved = BEDS.bedrock;
+
+      /** A shell bursting in the ground, seen from near it. */
+      function groundBurst(x, g, z, s, under) {
+        s *= 0.95;
+        const B = BEDS[under] || BEDS.sand, G = groundCol(under === 'paved' ? 'bedrock' : under);
+        const y = g + 0.2, lift = 0.6 + s * 0.5, far = distTo(x, z);
+        const mixc = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+        const soil = G.dust.map((v) => v * B.dark), soil2 = mixc(G.dust2, C.burnt, B.hard ? 0.4 : 0.65);
+        const fl = count(B.hard ? 8 : 6);
+        for (let i = 0; i < fl; i++) {
+          const a = (i / fl) * TAU + rnd(0.4), r = i < 2 ? 0.2 : rr(0.6, 1);
+          const ox = Math.cos(a) * r, oz = Math.sin(a) * r, oy = i < 2 ? 0 : rr(-0.2, 0.9), sp = (B.hard ? 9 : 6) * s;
+          cloud(x + ox * 0.5 * s, y + 0.9 * s + oy * 0.4, z + oz * 0.5 * s, {
+            vx: ox * sp, vy: (rr(4, 8) + oy * 5) * lift, vz: oz * sp, drag: 4, rise: 1.5, life: rr(1.8, 3), s0: 1.0 * s, s1: rr(3, 4.2) * s, grow: 9, a: 0.9,
+            c0: CHAR, c1: B.hard ? FRAY : C.burnt, o: [ox, oy, oz], heat: B.heat * (1.15 - r * 0.4), burn: rr(0.35, 0.55) * B.burn, fin: 0.015, spin: 1.5, drift: 1, g,
+          });
+        }
+        spark(x, y + 1.2, z, { life: B.hard ? 0.12 : 0.09, s0: (B.hard ? 3.2 : 2.2) * s, s1: (B.hard ? 4.2 : 3) * s, a: B.hard ? 0.4 : 0.3, st: 0 });
+        const jets = count(B.jets * s);
+        for (let i = 0; i < jets; i++) {
+          const a = (i / jets) * TAU + rnd(0.7);
+          const out = (B.out > 1.5 ? rr(4, 7.5) : rr(1.5, 7.5)) * lift * B.out, up = rr(10, 20) * lift * B.up;
+          const ox = Math.cos(a), oz = Math.sin(a), vx = ox * out, vz = oz * out;
+          if (B.trail && trails.length < 40 * budget()) trails.push({ x: x + vx * 0.02, y: y + 0.3, z: z + vz * 0.02, vx, vy: up, vz, g, life: rr(0.7, 1.1) * B.trail, acc: 0, s: s * rr(0.55, 0.95) * B.wide, fire: false, c0: soil, c1: soil2 });
+          const k = Math.min(1, out / (8 * lift));
+          cloud(x + ox * 0.4, y + 0.8, z + oz * 0.4, {
+            vx: vx * 1.1, vy: up * 1.15, vz: vz * 1.1, drag: 3.2, rise: 1.0, life: rr(2.8, 4.5), s0: 1.0 * s, s1: rr(4, 6) * s, grow: 5, a: 0.62,
+            c0: soil, c1: soil2, o: [ox * k, rr(0, 0.8), oz * k], solid: true, fin: 0.05, wait: 0.03 + i * 0.012, spin: 0.8, drift: 0.8, wide: rr(0.75, 1.0), g,
+          });
+          if (smoke.U.wisps.value && budget() > 0.5 && !B.hard) {
+            cloud(x + ox * 0.3, y + 0.5, z + oz * 0.3, {
+              vx: vx * 0.6, vy: up * 0.6, vz: vz * 0.6, drag: 3.2, rise: 0.6, life: rr(2.2, 3.6), s0: 0.9 * s, s1: rr(3.2, 4.6) * s, grow: 5, a: 0.55,
+              c0: soil, c1: soil2, o: [ox * k, -0.3, oz * k], solid: true, fin: 0.05, wait: 0.03, spin: 0.5, wide: 0.8, g,
+            });
+          }
+        }
+        // Loose grains thrown up in a broad fan, which arc over and rain back down.
+        if (B.fall && far < 100 && budget() > 0.6) {
+          const grain = G.grain.map((v) => v * 0.42), grain2 = G.grain.map((v) => v * 0.8);
+          for (let i = 0, n = count(B.fall * s); i < n; i++) {
+            const a = (i / n) * TAU + rnd(0.4), out = rr(3, 8) * lift * B.out, up = rr(8, 15) * lift * B.up, life = (up / 12) * 1.9;
+            const vx = Math.cos(a) * out, vz = Math.sin(a) * out;
+            cloud(x + Math.cos(a) * 0.5, y + 0.4, z + Math.sin(a) * 0.5, {
+              vx, vy: up, vz, drag: 0.15, grav: 12, life, s0: 0.6 * s, s1: rr(2.4, 3.4) * s, a: 0.6, c0: grain, c1: grain2, wisp: true, wide: 0.7, gain: 0.5, fin: 0.05, g: g - 0.3,
+            });
+            if (far < 45 && i % 2 === 0) cloud(x, y + 0.4, z, { vx: vx * 1.1, vy: up * 0.95, vz: vz * 1.1, drag: 0.15, grav: 12, life, s0: 0.8 * s, s1: rr(2.6, 3.4) * s, a: 1, c0: grain, c1: grain2, spray: 0.12, fin: 0.05, g });
+          }
+        }
+        // A scatter of dark grit that still reads from farther off.
+        if (B.bits && !B.soft) for (let i = 0, n = count(14 * s); i < n; i++) {
+          const a = Math.random() * TAU, sp = rr(4, 12) * lift, up = rr(7, 15) * lift;
+          cloud(x, y + 0.4, z, { vx: Math.cos(a) * sp, vy: up, vz: Math.sin(a) * sp, grav: 13, drag: 0.2, life: (up / 13) * 1.8, s0: rr(0.16, 0.3) * s, s1: rr(0.2, 0.32) * s, a: 1, c0: C.earth, c1: C.earth, solid: true, fin: 0.02, g });
+        }
+        const col0 = B.hard ? FUME : mixc(soil, G.dust, 0.1), col1 = B.hard ? mixc(GREY, G.dust, 0.5) : soil2;
+        for (let i = 0, n = count(6 * s * B.col); i < n; i++) {
+          const a = Math.random() * TAU, h = i / n, r = rr(0.4, 1), ox = Math.cos(a) * r, oz = Math.sin(a) * r, sp = (B.hard ? 5 : 3.2) * s;
+          cloud(x + ox * 0.8, y + 0.6 + h * 2.5 * s * B.up, z + oz * 0.8, {
+            vx: ox * sp, vy: (1.5 + h * 10 * Math.max(0.8, B.up)) * lift * rr(0.8, 1.2), vz: oz * sp, drag: 2, rise: rr(0.8, 2), life: rr(3.5, 6.5), s0: 1.6 * s, s1: rr(4.2, 7.5) * s, grow: 3, a: 0.55,
+            c0: col0, c1: col1, o: [ox, h * 1.6 - 0.7, oz], wait: 0.08 + i * 0.03, fin: 0.2, spin: 0.5, drift: 1.2, g: g - 0.8,
+          });
+        }
+        strands(x, y + 0.5, z, g - 0.8, 4 * s, lift, s * 0.9, B.hard ? SOOT2 : mixc(soil, G.dust, 0.3), col1, 0.2);
+        for (let i = 0, n = count(8 * s); i < n; i++) {
+          const a = (i / n) * TAU + rnd(0.3), sp = rr(6, 11) * s * (B.hard ? 1.3 : 1);
+          cloud(x + Math.cos(a), g + 0.6, z + Math.sin(a), {
+            vx: Math.cos(a) * sp, vy: rr(0.3, 1.2), vz: Math.sin(a) * sp, drag: 2.2, life: rr(2.5, 4.5), s0: 1.5 * s, s1: rr(4, 6) * s, a: 0.36 * B.dust,
+            c0: G.dust2, c1: G.dust, fin: 0.06, g: g - 0.6, wisp: true, wide: 1.5,
+          });
+        }
+        if (B.sparks) api.sparks(x, y + 0.4, z, Math.round(B.sparks * s * budget()), 13);
+        if (B.bits && far < 140) {
+          const n = B.bits * s * Math.max(0.35, budget()) * (far > 70 ? 0.5 : 1);
+          for (let i = 0; i < n; i++) {
+            const a = Math.random() * TAU, sp = rr(3, 11) * lift, k = rr(0.6, 1.3), q = Math.random();
+            bit({ x: x + rnd(0.4), y: y + 0.4, z: z + rnd(0.4), vx: Math.cos(a) * sp, vy: rr(6, 17) * lift, vz: Math.sin(a) * sp, s: (B.chip[0] + (B.chip[1] - B.chip[0]) * q * q) * (0.7 + 0.3 * s), flat: B.flat, soft: B.soft, life: rr(3, 5), ground: g },
+              B.stone[0] * k, B.stone[1] * k, B.stone[2] * k);
+          }
+        }
+        flash(x, y + 2, z, (B.hard ? 150 : 110) * s, 0.25);
+        if (ground) craters.add(x, z, B.size * s, B.cell === 0 ? (Math.random() < 0.5 ? 0 : 1) : B.cell, ground);
+        smog = Math.min(1, smog + 0.015 * s);
+      }
+
       /** Dirt and earth thrown into the air by a shell. */
       function burst(x, g, z, s, onHull) {
+        if (under && !onHull && !K.on && !K.air) return groundBurst(x, g, z, s, under(x, z));
         s *= 0.95;
         const up0 = onHull ? 1.3 : 0.2;
         const y = g + up0;
@@ -1342,9 +1719,11 @@ const DUST = [0.75, 0.52, 0.32];
         },
 
         /** Where to look from and what lies below. */
-        setView(camera, heightAt) {
+        setView(camera, heightAt, surface) {
           cam = camera.position;
           ground = heightAt;
+          under = surface || null;
+          if (under) craters.prepare();
         },
 
         /** Sun (unit vector toward it) and its strength for lighting smoke. */
@@ -1852,6 +2231,7 @@ const DUST = [0.75, 0.52, 0.32];
           smog = Math.max(0, smog - dt * 0.012);
           clock += dt;
           marks.update(dt, 1 + Math.max(0, Math.hypot(windV.x, windV.z) - 4) * 0.08);
+          craters.update(dt, cam);
           for (let i = later.length - 1; i >= 0; i--) {
             if ((later[i].t -= dt) <= 0) {
               const f = later[i].f;
@@ -1872,7 +2252,7 @@ const DUST = [0.75, 0.52, 0.32];
               t.acc -= every;
               if (t.fire) cloud(t.x, t.y, t.z, { life: 1.1, s0: 0.3, s1: 1.3, a: 0.25, c0: SOOT2, c1: SOOT2, heat: 0.9, burn: 0.2, o: [0, 0.3, 0], g: t.g, fin: 0.02 });
               else cloud(t.x - t.vx * t.acc + rnd(0.25), t.y - t.vy * t.acc, t.z - t.vz * t.acc + rnd(0.25), {
-                vx: t.vx * 0.25, vy: t.vy * 0.25, vz: t.vz * 0.25, drag: 2.5, grav: 2, life: rr(0.7, 1.3), s0: rr(0.7, 1.1) * t.s, s1: rr(1.6, 2.6) * t.s, a: 0.5 * Math.min(1, t.life * 3), tall: 1.6, c0: K.on ? C.dark : C.earth, c1: C.burnt, o: [t.vx * 0.08, 0.2, t.vz * 0.08], solid: true, fin: 0.03, g: t.g,
+                vx: t.vx * 0.25, vy: t.vy * 0.25, vz: t.vz * 0.25, drag: 2.5, grav: 2, life: rr(0.7, 1.3), s0: rr(0.7, 1.1) * t.s, s1: rr(1.6, 2.6) * t.s, a: 0.5 * Math.min(1, t.life * 3), tall: t.c0 ? 1.4 : 1.6, c0: t.c0 || (K.on ? C.dark : C.earth), c1: t.c1 || C.burnt, o: [t.vx * 0.08, 0.2, t.vz * 0.08], solid: true, fin: 0.03, g: t.g,
               });
             }
             if (t.fire) glow.put(t.x, t.y, t.z, 5, 2, 0.5, 1, 0.25, t.vx, t.vy, t.vz, 0.04);
@@ -1970,6 +2350,7 @@ const DUST = [0.75, 0.52, 0.32];
             m.material.dispose();
           }
           scorches.length = 0;
+          craters.clear();
         },
       };
       const shells = new Map();

@@ -767,7 +767,7 @@
     terrain = D.FPTerrain.build(THREE, game.map);
     terrainMap = game.map;
     scene.add(terrain.group);
-    fx.setView(camera, terrain.heightAt);
+    fx.setView(camera, terrain.heightAt, looseAt);
   }
 
   function resize() {

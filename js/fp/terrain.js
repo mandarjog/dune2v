@@ -94,13 +94,18 @@
     return t * t * (3 - 2 * t);
   }
 
+  // Shell craters near the eye, where the blast has wiped out the wind ripples.
+  // Each holds x, z, radius and strength; the box bounds them all.
+  const PITS = 16;
+  const pits = { uPits: { value: new Float32Array(PITS * 4) }, uPitBox: { value: new Float32Array([1, 1, 0, 0]) } };
+
   /** Layered PBR terrain: sand, packed rock ground, cliff faces and spice. */
   function terrainMaterial(THREE) {
     const T = D.FPAssets.tex;
     const mat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 });
     const W = D.FPRain;
     mat.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, W.wetU, {
+      Object.assign(sh.uniforms, W.wetU, pits, {
         tSand: { value: T.dsand.diff },
         nSand: { value: T.dsand.nor },
         tGrain: { value: T.sand.diff },
@@ -142,6 +147,18 @@
           vec3 gNrm; float gRough; vec3 gCliffN = vec3(0.0); float gCliffK = 0.0;
           ${W.wetGLSL}
           float wetCloud = 1.0;
+          uniform vec4 uPits[${PITS}]; uniform vec4 uPitBox;
+          float pitAt(vec2 p) {
+            float k = 0.0;
+            if (p.x < uPitBox.x || p.y < uPitBox.y || p.x > uPitBox.z || p.y > uPitBox.w) return k;
+            for (int i = 0; i < ${PITS}; i++) {
+              vec4 c = uPits[i];
+              vec2 o = p - c.xy;
+              float d = dot(o, o) / max(c.z * c.z, 1e-3);
+              if (d < 1.0) k = max(k, c.w * (1.0 - smoothstep(0.45, 1.0, d)));
+            }
+            return k;
+          }
           // Rings spreading from where drops land.
           float wetRings(vec2 p, float cell, float salt) {
             vec2 g = p / cell + salt, id = floor(g);
@@ -176,11 +193,13 @@
              runnel = (vn(vWPos.xz * 0.45 + 71.0) * 0.6 + vn(vWPos.xz * 1.3 + 13.0) * 0.4 - 0.5) * apronK;
              sand = mix(sand, vec3(0.51, 0.409, 0.271), 0.6 * apronK) * (1.0 + runnel * 0.22);
            }
+           float pit = pitAt(vWPos.xz);
+           if (pit > 0.0) sand = mix(sand, vec3(0.51, 0.409, 0.271), 0.85 * pit);
            sand *= mix(1.0, clamp(grain, 0.6, 1.4), 0.5 * near);
            float sl = dot(sand, vec3(0.333));
            vec3 sandCol = sand * mix(vec3(0.95, 0.78, 0.62), vec3(1.12, 0.95, 0.78), macro);
            vec3 nS = mix(tn(nSand, uvS), tn(nSand, uvS2), mixS);
-           nS.xy *= 0.5 * (1.0 - 0.7 * apronK);
+           nS.xy *= 0.5 * (1.0 - 0.7 * apronK) * (1.0 - 0.92 * pit);
            nS.xy += tn(nGrain, uvF).xy * 0.8 * near;
 
            // Stony ground: gravel of mixed sizes, bare bedrock, packed soil and drifted sand.
@@ -715,6 +734,7 @@
 
   D.FPTerrain = {
     noise,
+    pits,
     fbm,
 
     build(THREE, map) {
