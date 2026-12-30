@@ -2,7 +2,8 @@
 /**
  * Sandworm presentation in the tank view: a whirlpool of quicksand (D.FPQuicksand).
  * The ground is opened over the funnel, a patch of the terrain's own sand sinks into
- * it, and a low veil of dust turns above so that it can be made out from afar.
+ * it, and a low veil of dust turns above. A tall mass of dust (D.FPSandspout) warns
+ * from afar, and more dust boils up where a hull goes under.
  */
 (function (global) {
   'use strict';
@@ -54,7 +55,7 @@
       const T = D.FPAssets && D.FPAssets.tex && D.FPAssets.tex.sand;
       return new THREE.MeshStandardMaterial({ map: (T && T.diff) || null, color: new THREE.Color(0.6, 0.45, 0.3), roughness: 1 });
     }
-    const U = { tQS: { value: S.texture(THREE) }, uQA: { value: new THREE.Vector4() }, uQB: { value: new THREE.Vector4() }, uQC: { value: new THREE.Vector4() }, uQD: { value: new THREE.Vector4() } };
+    const U = { tQS: { value: S.texture(THREE) }, uQA: { value: new THREE.Vector4() }, uQB: { value: new THREE.Vector4() }, uQC: { value: new THREE.Vector4() }, uQD: { value: new THREE.Vector4() }, uQE: { value: new THREE.Vector4() } };
     const m = new THREE.MeshStandardMaterial({ roughness: ground.roughness, metalness: ground.metalness, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
     m.userData.U = U;
     m.onBeforeCompile = (sh, r) => {
@@ -64,7 +65,7 @@
         .replace('#include <common>', '#include <common>\nattribute vec4 qsI; varying vec4 vQI;')
         .replace('#include <begin_vertex>', '#include <begin_vertex>\nvQI = qsI;');
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform vec4 uQA, uQB, uQC, uQD; varying vec4 vQI;\n' + S.SHAPE_GLSL + S.FLOW_GLSL)
+        .replace('#include <common>', '#include <common>\nuniform vec4 uQA, uQB, uQC, uQD, uQE; varying vec4 vQI;\n' + S.SHAPE_GLSL + S.FLOW_GLSL)
         // Sinking sand stays sand however steep it lies.
         .replace('float slope = 1.0 - vWNrm.y;', 'float slope = (1.0 - vWNrm.y) * (1.0 - vQI.x);')
         .replace('diffuseColor.rgb *= col;', `
@@ -121,6 +122,13 @@
             qAmb = 1.0 - 0.45 * deep * deep - 0.1 * deep;
             qSh = mix(1.0, vQI.z, 0.85);
             col *= mix(vec3(1.0), vec3(0.66, 0.6, 0.56), deep) * (1.0 - 0.5 * throat * throat);
+            if (uQE.x > 0.0) {
+              // Seen from a tank the lower walls sink into a deeper, darker throat.
+              float maw = 1.0 - clamp((qq + (qn.a - 0.5) * 0.3 + (qTone - 0.97) * 0.6) / 1.05, 0.0, 1.0);
+              maw = maw * maw * (1.6 - 0.6 * maw) * uQB.y * smoothstep(2.0, 7.0, uQB.x) * uQE.x;
+              col *= mix(vec3(1.0), vec3(0.55, 0.48, 0.45), maw);
+              qAmb *= 1.0 - 0.3 * maw; qSh *= 1.0 - 0.45 * maw;
+            }
           }
           diffuseColor.rgb *= col;`)
         .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
@@ -200,7 +208,9 @@
     veil.material.uniforms.uGain.value.set(1.25, 0.8);
     const falls = new THREE.Group();
     falls.add(veil);
-    return { mound, hole, falls, veil, st };
+    const spout = D.FPSandspout ? D.FPSandspout.create(THREE) : null;
+    if (spout) falls.add(spout.group);
+    return { mound, hole, falls, veil, spout, st };
   }
   function dress(kit, terrain) {
     const R = shared, st = kit.st;
@@ -214,10 +224,12 @@
   }
   function freeKit(kit) {
     for (const m of [kit.mound, kit.hole, kit.falls]) m.removeFromParent();
+    if (kit.spout) D.FPSandspout.reset(kit.spout);
     kit.st.terrain = kit.st.read = null;
     kit.st.at[0] = NaN;
     if (shared.kits.length < 2) return void shared.kits.push(kit);
     kit.mound.geometry.dispose(); kit.hole.geometry.dispose(); kit.veil.material.dispose();
+    if (kit.spout) D.FPSandspout.dispose(kit.spout);
     if (kit.mound.material !== shared.plain) kit.mound.material.dispose();
   }
 
@@ -349,6 +361,7 @@
       U.uQB.value.set(P.depth, P.cone, P.rim, P.clock);
       U.uQC.value.set(P.tx, P.tz, P.wake, P.trail);
       U.uQD.value.set(P.churn, P.flow, P.tremor, P.t);
+      U.uQE.value.x = v.tank ? 1 : 0;
     }
   }
 
@@ -427,6 +440,7 @@
     // The far side stands a little higher, so that its wall shows from a low eye.
     const eye = D.FP && D.FP.command && D.FP.command.handles && D.FP.command.handles();
     const cam = (eye && eye.camera && eye.camera.position) || v.eye;
+    v.tank = !(eye && eye.state && eye.state.flight);
     if (cam) {
       let bx = P.x - cam.x, bz = P.z - cam.z;
       const d = Math.hypot(bx, bz) || 1, k = S.sstep(P.r * 0.6, P.r * 1.6, d) * (1 - S.sstep(15, 40, cam.y - v.y));
@@ -447,8 +461,13 @@
     const strength = P.veil * v.softC;
     v.kit.veil.visible = strength > 0.01;
     if (v.kit.veil.visible) {
-      v.kit.veil.material.uniforms.uGain.value.x = 0.7 + 0.8 * v.far;
+      v.kit.veil.material.uniforms.uGain.value.x = (v.tank && v.kit.spout ? 0.4 : 0.7) + 0.8 * v.far;
       S.placeVeil(v.kit.veil, s, v.y, 6 + 3.5 * v.far, strength, fx, v.air);
+    }
+    if (v.kit.spout) {
+      const o = v.air2 || (v.air2 = {});
+      o.y = v.y; o.soft = v.softC; o.eye = cam; o.air = v.air; o.fx = fx; o.terrain = terrain; o.off = !v.tank; o.breeze = eye && eye.breeze;
+      D.FPSandspout.update(v.kit.spout, s, dt, o);
     }
     if (dt <= 0 || v.softC < 0.3 || !fx.swirl) return true;
 
@@ -461,11 +480,12 @@
       if (grains) fx.sift(x, y, z, vx, vz, k);
       else fx.swirl(x, y, z, vx, vz, k, size);
     };
-    if (was === 'rumble' && s.mode === 'up' && s.age < 0.5) for (let i = 0; i < 8; i++) puff((i / 8) * TAU + Math.random() * 0.5, R * (0.9 + Math.random() * 0.3), 12, 0.1, 0.4, 1.1);
+    if (was === 'rumble' && s.mode === 'up' && s.age < 0.5 && !(v.kit.spout && v.tank)) for (let i = 0; i < 8; i++) puff((i / 8) * TAU + Math.random() * 0.5, R * (0.9 + Math.random() * 0.3), 12, 0.1, 0.4, 1.1);
     let rate = 0, k = 0.5, lo = 0.6, hi = 1.15, out = -0.25, sp = 11, grit = 0;
     if (s.mode === 'rumble') (rate = 10 + s.ph * 16), (k = 0.35 + s.ph * 0.35), (lo = 0.2), (hi = 1.3), (out = 0.4 - s.ph * 0.7), (sp = 3 + s.ph * 5), (grit = 10 + s.ph * 20);
     else if (s.mode === 'up') (rate = 9 + 8 * v.far + s.drive * 6), (k = 0.4 + s.drive * 0.15), (grit = 20), (lo = 0.85), (hi = 1.2);
     else if (s.rose && s.down < S.FILL) (rate = 10 * (1 - s.down / S.FILL)), (k = 0.45), (lo = 0.2), (hi = 1), (out = -0.6), (sp = 6);
+    if (s.mode === 'up' && v.kit.spout && v.tank) rate = 0; // the mass of dust carries it
     v.dust += rate * dt;
     while (v.dust >= 1) {
       v.dust -= 1;
@@ -489,6 +509,7 @@
 
     /** Build ahead for about `budget` ms. True once everything is built. */
     prepare(THREE, budget) {
+      if (D.FPSandspout) D.FPSandspout.load(THREE);
       return !!resources(THREE, budget);
     },
 
@@ -498,6 +519,7 @@
       const kit = R.kits.pop() || makeKit(R);
       dress(kit, terrain);
       kit.mound.visible = kit.hole.visible = kit.veil.visible = true;
+      if (kit.spout) kit.spout.mass.visible = kit.spout.boil.visible = true;
       g.add(kit.mound, kit.hole, kit.falls);
       kit.st.terrain = kit.st.read = null;
       R.kits.push(kit);
@@ -508,11 +530,12 @@
       const R = resources(THREE), group = new THREE.Group();
       const kit = R.kits.pop() || makeKit(R);
       kit.mound.visible = kit.hole.visible = kit.veil.visible = false;
+      if (kit.spout) D.FPSandspout.reset(kit.spout);
       kit.falls.visible = true;
       group.add(kit.hole, kit.mound, kit.falls);
       scene.add(group);
       const v = { group, kit, falls: kit.falls, mound: kit.mound, s: null, pit: null, last: null, heading: 0, rise: 0, age: 0,
-        dust: 0, grit: 0, seek: 0, softC: -1, softGoal: 1, scale: LOOK.r, y: 0, pads: [], freed: false, air: undefined, banked: false, low: 1, far: 0 };
+        dust: 0, grit: 0, seek: 0, softC: -1, softGoal: 1, scale: LOOK.r, y: 0, pads: [], tank: true, freed: false, air: undefined, banked: false, low: 1, far: 0 };
       live.add(v);
       D.FPWorm.busy = true;
       // Leaving the view drops the group without disposing it.
@@ -609,6 +632,16 @@
       falls.push({ v: u, w, t: 0, cx: w.pit.x, cz: w.pit.z, ox: p.x - w.pit.x, oz: p.z - w.pit.z, H: ht, under,
         dy: p.y + under * ht - (w.terrain.heightAt(p.x, p.z) + ride(w, p.x, p.z)),
         tilt: H ? H.tilt : 0.1, yaw: o.rotation.y, rx: u.tilt || 0, rz: u.roll || 0, man: !!(u.info && u.info.infantry) });
+      const f = falls[falls.length - 1];
+      if (w.tank && w.kit.spout && !f.man) {
+        // Dust boils up where the hull goes under, carried down the wall and round with the sand.
+        const g = S.drag(f, 0, G3), l = Math.hypot(g.dx, g.dz) || 1;
+        const dx = (g.dx - g.dz * 0.8) / l, dz = (g.dz + g.dx * 0.8) / l;
+        const m = Math.hypot(dx, dz) || 1;
+        f.dx = dx / m; f.dz = dz / m;
+        f.b = D.FPSandspout.burst(w.kit.spout, p.x, w.terrain.heightAt(p.x, p.z) + ride(w, p.x, p.z), p.z, f.dx, f.dz,
+          Math.max(0.7, Math.min(1.3, (((u.info && u.info.len) || 7) * 0.62) / 4.5)), 1);
+      }
       return true;
     },
 
@@ -624,14 +657,24 @@
         const x = f.cx + S.mix(f.ox, g.x, 0.5), z = f.cz + S.mix(f.oz, g.z, 0.5), ground = w.terrain.heightAt(x, z);
         const floor = ground + ride(w, x, z);
         // At the last it drops through to the floor of the funnel.
-        const y = floor + f.dy * (1 - S.sstep(0, 0.3, f.t)) - S.mix(f.under, 1.4, q * q) * f.H;
+        const y = floor + f.dy * (1 - S.sstep(0, 0.3, f.t)) - S.mix(f.under, 1.4, f.b ? S.mix(q * q * 0.5, q, S.sstep(0.5, 0.85, q)) : q * q) * f.H;
         o.position.set(x, S.mix(y, Math.min(y, ground + offsetAt(w, x, z) - 1.8 * f.H), S.sstep(0.8, 1, q)), z);
         o.rotation.y = f.yaw - g.turn;
-        if (!f.man) lean(o, f.rx, f.rz, g.dx, g.dz, g.tilt * 0.7);
-        if (!f.man && w.fx.swirl && Math.random() < dt * 10 && q > 0.3 && q < 0.9) w.fx.swirl(x + (Math.random() - 0.5) * 6, floor - 0.8, z + (Math.random() - 0.5) * 6, -g.dz * 7 + g.dx * 3, g.dx * 7 + g.dz * 3, 0.5, 0.7);
+        if (!f.man) lean(o, f.rx, f.rz, g.dx, g.dz, g.tilt * (f.b ? 0.7 + 0.35 * S.sstep(0, 0.4, q) : 0.7));
+        if (f.b) {
+          // The hull lurches as the ground gives way beneath it.
+          const lurch = Math.sin(f.t * 7) * 0.09 * (1 - q) * S.sstep(0, 0.2, f.t);
+          o.rotation.z += lurch; o.rotation.x -= lurch * 0.6;
+          f.b.x += (x - f.b.x) * S.ease(3, dt); f.b.z += (z - f.b.z) * S.ease(3, dt);
+          if (w.fx.sift && q < 0.75 && Math.random() < dt * 40) w.fx.sift(x - f.dx * 3 + (Math.random() - 0.5) * 6, floor + 1.5, z - f.dz * 3 + (Math.random() - 0.5) * 6, f.dx * 9, f.dz * 9, 1);
+        }
+        if (!f.man && !f.b && w.fx.swirl && Math.random() < dt * 10 && q > 0.3 && q < 0.9) w.fx.swirl(x + (Math.random() - 0.5) * 6, floor - 0.8, z + (Math.random() - 0.5) * 6, -g.dz * 7 + g.dx * 3, g.dx * 7 + g.dz * 3, 0.5, 0.7);
       }
       for (const u of held) if (!u.obj.parent) (u.sunk = null), held.delete(u);
-      for (const v of live) v.pads.length = 0;
+      for (const v of live) {
+        v.pads.length = 0;
+        if (!v.group.visible && v.kit.spout) D.FPSandspout.hide(v.kit.spout);
+      }
       sinkScatter();
     },
 
@@ -639,7 +682,10 @@
     clear() {
       while (falls.length) drop(falls.length - 1);
       for (const u of [...held]) release(u);
-      for (const v of live) v.pads.length = 0;
+      for (const v of live) {
+        v.pads.length = 0;
+        if (v.kit.spout) D.FPSandspout.hide(v.kit.spout);
+      }
     },
 
     debug: () => ({ worms: [...live], falling: falls.map((f) => f.v.obj) }),
