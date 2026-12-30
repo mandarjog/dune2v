@@ -523,6 +523,7 @@
         const a = out + rr(-1.3, 1.3), r = rr(0.7, 1.3);
         m.tx = m.homeX + Math.cos(a) * r; m.tz = m.homeZ + Math.sin(a) * r;
       }
+      if (stony(m, m.tx, m.tz)) { m.tx = m.x; m.tz = m.z; m.act = 'look'; m.dur = 4; return; }
       m.endYaw = m.homeYaw + rr(-1.1, 1.1);
     } else if (act === 'turn') {
       m.tyaw = m.homeYaw + rr(-1.2, 1.2);
@@ -799,7 +800,8 @@
 
   function home(m) {
     m.x = m.tx = m.homeX; m.z = m.tz = m.homeZ; m.yaw = m.tyaw = m.homeYaw; m.sp = 0;
-    if (m.dodge) m.dodge.on = false;
+    if (m.dodge) m.dodge.on = m.dodge.rock = false;
+    if (m.rock) D.FPDetour.reset(m.rock);
     m.low = 0; m.rest = null; m.act = null; m.w = 0; m.planted = false; m.tilt = 0;
     if (m.gait) m.gait.w = 0;
     dropFight(m);
@@ -972,6 +974,7 @@
   /** Carry distant men against a turn of their root, and on toward their own heading and place. */
   function holdAfar(ss, root, dt) {
     const A = afarOf(ss, root), a = wrap(root.rotation.y - A.yaw);
+    if (A.rocks && dt > 0) paceAfar(A, root, dt);
     A.yaw = root.rotation.y;
     const c = a ? Math.cos(a) : 1, sn = a ? Math.sin(a) : 0;
     let moved = !!a;
@@ -989,6 +992,7 @@
         const lim = Math.min(i ? 6.5 : 8, Math.abs(dy) * 9 + 0.6) * dt;
         h.rotation.y = wrap(h.rotation.y + clamp(dy, -lim, lim));
       }
+      if (A.rocks && i === 0 && skirtAfar(A, b, p, root, dt)) { moved = true; continue; }
       // Left aside by a hull or a stroll, he walks back to his place.
       const ex = b.hx - p.x, ez = b.hz - p.z, e = Math.hypot(ex, ez);
       if (e > 1e-3) { const k = Math.min(1, (Math.min(3, e * 2 + 0.2) * dt) / e); p.x += ex * k; p.z += ez * k; moved = true; }
@@ -997,11 +1001,38 @@
     if (A.muzzle) { A.muzzle.position.x = ss[0].holder.position.x + A.mzx; A.muzzle.position.z = ss[0].holder.position.z + A.mzz; }
   }
 
+  /** Distant men keep clear of stones too. True while he is off his place. */
+  function skirtAfar(A, b, p, root, dt) {
+    const c = Math.cos(A.yaw), sn = Math.sin(A.yaw), X = root.position.x, Z = root.position.z;
+    const hx = X + b.hx * c + b.hz * sn, hz = Z - b.hx * sn + b.hz * c;
+    const L = D.FPDetour.about(A.rocks, A.near || (A.near = {}), hx, hz, 8);
+    const ex = p.x - b.hx, ez = p.z - b.hz, fresh = !A.walked;
+    A.walked = true;
+    if (!L.length && Math.abs(ex) + Math.abs(ez) < 1e-3) { A.took = false; if (b.w) D.FPDetour.reset(b.w); return false; }
+    const W = b.w || (b.w = D.FPDetour.walker(1));
+    if (A.took) { D.FPDetour.reset(W); W.ox = ex * c + ez * sn; W.oz = -ex * sn + ez * c; A.took = false; }
+    D.FPDetour.step(A.rocks, W, L, hx, hz, A.vx, A.vz, dt, fresh, rockMates, 0);
+    if (!W.ox && !W.oz && Math.abs(ex) + Math.abs(ez) < 1e-3) return false;
+    p.x = b.hx + W.ox * c - W.oz * sn; p.z = b.hz + W.ox * sn + W.oz * c;
+    return true;
+  }
+  /** Follow how fast a distant squad travels. */
+  function paceAfar(A, root, dt) {
+    if (A.px !== undefined && dt > 0) {
+      const k = 1 - Math.exp(-dt * 8);
+      let vx = (root.position.x - A.px) / dt, vz = (root.position.z - A.pz) / dt;
+      if (Math.hypot(vx, vz) > 30) vx = vz = 0;
+      A.vx += (vx - A.vx) * k; A.vz += (vz - A.vz) * k;
+    }
+    A.px = root.position.x; A.pz = root.position.z;
+  }
+
   /** Hand a squad between the near and the far way of holding its ground, without moving a man. */
   function leaveNear(ss, q, root) {
     const swing = wrap(root.rotation.y - q.yaw);
     if (swing) (holdGround(ss, q, swing), (q.yaw = root.rotation.y));
     afarOf(ss, root).yaw = root.rotation.y;
+    Object.assign(ss[0].afar, { took: true, walked: true, px: undefined, vx: q.vx || 0, vz: q.vz || 0 });
     for (const s of ss) {
       const m = s.idle, x = m.x, z = m.z, yaw = m.yaw;
       restore(m); calm(m); home(m); m.down = false; m.calm = 0; m.spin = 0;
@@ -2370,6 +2401,87 @@
     return true;
   }
 
+  // ---------- keeping clear of stones ----------
+  // D.FPDetour picks each man's way round the stones. He walks it in the same state
+  // he uses round hulls, so gait, facing, rest and shots all follow. With a hull near,
+  // the hull detour takes over and aims for the spot clear of stones.
+  let rocks = null;
+  let rockL = [];
+  const rockNone = [], rockMates = [0, 0, 0, 0, 0, 0];
+  let rockN = 0;
+
+  function gatherRocks(q, terrain, game) {
+    rocks = D.FPDetour ? D.FPDetour.read(terrain, 'ground', game) : null;
+    rockN = 0;
+    rockL = rocks ? D.FPDetour.about(rocks, q.near || (q.near = {}), q.px + q.vx * 0.3, q.pz + q.vz * 0.3, 9) : rockNone;
+  }
+
+  function skirt(m, q, dt, fresh, carried) {
+    if (!rocks) return dodge(m, q, dt, fresh);
+    const c = q.c, sn = q.sn;
+    const hx = q.px + m.homeX * c + m.homeZ * sn, hz = q.pz - m.homeX * sn + m.homeZ * c;
+    let W = m.rock;
+    if (!W && !rockL.length) { if (rockN < 3) (rockMates[rockN * 2] = hx), (rockMates[rockN * 2 + 1] = hz), rockN++; return dodge(m, q, dt, fresh); }
+    if (!W) W = m.rock = D.FPDetour.walker(Math.floor(m.ph));
+    const g0 = m.dodge && m.dodge.on ? m.dodge : null;
+    if (fresh || (g0 && !g0.rock)) {
+      D.FPDetour.reset(W);
+      if (g0) (W.ox = g0.x - hx + q.dx), (W.oz = g0.z - hz + q.dz);
+      else if (carried) { const X = m.x - m.homeX, Z = m.z - m.homeZ; W.ox = X * c + Z * sn; W.oz = -X * sn + Z * c; }
+    }
+    const ox = W.ox, oz = W.oz;
+    D.FPDetour.step(rocks, W, rockL, hx, hz, q.moving ? q.vx : 0, q.moving ? q.vz : 0, dt, fresh && !carried, rockMates, rockN);
+    if (rockN < 3) (rockMates[rockN * 2] = hx + W.tx), (rockMates[rockN * 2 + 1] = hz + W.tz), rockN++;
+    const off = W.ox !== 0 || W.oz !== 0;
+    if (hulls.length || (g0 && !g0.rock)) {
+      if (!off) return dodge(m, q, dt, fresh);
+      const X = m.homeX, Z = m.homeZ;
+      m.homeX = X + W.ox * c - W.oz * sn; m.homeZ = Z + W.ox * sn + W.oz * c;
+      const aside = dodge(m, q, dt, fresh);
+      m.homeX = X; m.homeZ = Z;
+      if (aside) { m.dodge.rock = false; return true; }
+    }
+    if (!off) {
+      if (g0 && g0.rock) {
+        g0.on = g0.rock = false; g0.go = false;
+        m.x = m.tx = m.homeX; m.z = m.tz = m.homeZ; m.sp = 0;
+        m.s.holder.position.x = m.x; m.s.holder.position.z = m.z;
+        if (m.ss[0].at) m.ss[0].at.x = null;
+      }
+      return false;
+    }
+    const g = dodger(m);
+    if (!g.on) { g.on = true; g.far = 0; g.cut = false; g.hull = g.turnHull = g.faceHull = null; g.go = q.moving; g.yaw = 0; g.sp = Math.hypot(q.vx, q.vz); g.fx = q.vx; g.fz = q.vz; }
+    g.rock = true; g.pivot = false;
+    g.x = hx + W.ox; g.z = hz + W.oz; g.tx = hx + W.tx; g.tz = hz + W.tz;
+    if (dt > 0) {
+      const svx = (W.ox - ox) / dt, svz = (W.oz - oz) / dt, side = Math.hypot(svx, svz);
+      g.vx = q.vx + svx; g.vz = q.vz + svz;
+      const kf = 1 - Math.exp(-dt * 12);
+      g.fx += (g.vx - g.fx) * kf; g.fz += (g.vz - g.fz) * kf;
+      g.sp = Math.hypot(g.fx, g.fz);
+      const left = Math.hypot(W.tx - W.ox, W.tz - W.oz);
+      if (q.moving) g.go = true;
+      else if (g.go) { if (g.sp < 0.4 && side < 0.5 && left < 0.3) g.go = false; }
+      else if (side > 0.8 && left > 0.25) g.go = true;
+      if (g.sp > 0.5) g.yaw = Math.atan2(-(g.fx * c - g.fz * sn), -(g.fx * sn + g.fz * c));
+    }
+    const X = g.x - q.px, Z = g.z - q.pz;
+    m.x = m.tx = X * c - Z * sn; m.z = m.tz = X * sn + Z * c;
+    m.sp = 0;
+    m.s.holder.position.x = m.x; m.s.holder.position.z = m.z;
+    if (m.ss[0].at) m.ss[0].at.x = null;
+    return true;
+  }
+
+  /** Whether a stroll from where he stands to (tx, tz) in root space crosses a stone. */
+  function stony(m, tx, tz) {
+    const q = m.ss[0].squadIdle;
+    if (!rocks || !rockL.length || !q) return false;
+    const c = q.c, sn = q.sn;
+    return !D.FPDetour.clear(rockL, q.px + m.x * c + m.z * sn, q.pz - m.x * sn + m.z * c, q.px + tx * c + tz * sn, q.pz - tx * sn + tz * c, rocks.K.rest);
+  }
+
   // ---------- shots at men who have stepped aside ----------
 
   const marked = []; // squads with a man off his place
@@ -2481,6 +2593,7 @@
           if (q0.muzzle && q0.mzy !== undefined) q0.muzzle.position.y = q0.mzy;
           leaveNear(ss, lead.squadIdle, root);
         }
+        if (D.FPDetour) { const A = afarOf(ss, root); if (A.rocks === undefined) Object.assign(A, { rocks: D.FPDetour.read(terrain, 'ground', game), vx: A.vx || 0, vz: A.vz || 0 }); }
         holdAfar(ss, root, lead.afar && lead.afar.paced ? 0 : Math.min(dt, 0.25));
         for (const s of ss) D.FPSoldiers.update(s, dt, speed, aiming);
         return;
@@ -2539,6 +2652,7 @@
         if (!moving && Math.hypot(q.vx, q.vz) < 0.3) q.vx = q.vz = 0;
       }
       gatherHulls(root, game);
+      gatherRocks(q, terrain, game);
       q.aside = false;
       let away = false;
       for (const s of ss) {
@@ -2550,8 +2664,9 @@
           continue;
         }
         restore(m);
-        const aside = dodge(m, q, dt, fresh);
-        if (aside && m.dodge.go) q.aside = true;
+        const aside = skirt(m, q, dt, fresh, fresh && !!lead.afar && !!lead.afar.walked);
+        // A way round stones rides along with the root, so distant squads keep their sparser pace.
+        if (aside && m.dodge.go && !m.dodge.rock) q.aside = true;
         if (aside) away = true;
         stepMan(m, dt, q, near);
         if (D.FPIdle.hulls) note(m, q);
@@ -2574,6 +2689,7 @@
         if (fights) fightApply(m);
         react(m, dt, q);
       }
+      if (lead.afar) lead.afar.walked = true;
       if (away && !q.marked) {
         for (let i = marked.length - 1; i >= 0; i--) { const o = marked[i]; if (o.game !== game || !o.on || (o.u.hp <= 0 && q.seen - o.seen > 2000) || (o.u.hp > 0 && !o.ss.some((e) => offBy(e.idle) > 0))) { o.marked = false; marked.splice(i, 1); } }
         q.marked = true; q.u = u; q.ss = ss; q.game = game; marked.push(q);

@@ -801,7 +801,7 @@
   /** Take up a squad again that was out of sight: its men stand as they stood. */
   function resume(C, Q, x, z, yaw) {
     Object.assign(Q, { x, z, vx: 0, vz: 0, run: false, go: 0, dwell: 1, aim: 0, head: yaw, want: yaw, held: 0, course: yaw, steady: 0 });
-    Q.men.forEach((M, i) => { M.yaw = yaw + C.men[i].yaw; M.tx = M.ox; M.tz = M.oz; M.dx = M.dz = M.step = M.drift = 0; M.hull = null; });
+    Q.men.forEach((M, i) => { M.yaw = yaw + C.men[i].yaw; M.tx = M.ox; M.tz = M.oz; M.dx = M.dz = M.step = M.drift = 0; M.hull = null; M.w = null; });
     return Q;
   }
 
@@ -947,6 +947,48 @@
     M.hull = kept;
     return out;
   }
+  // Stones on the ground (D.FPDetour). Their shift rides in M.dx, M.dz with that of the hulls.
+  const rocks = [], mates = [0, 0, 0, 0, 0, 0];
+  const fields = [undefined, undefined];
+  function rocksHere() {
+    const i = air ? 1 : 0;
+    if (fields[i] === undefined) fields[i] = D.FPDetour ? D.FPDetour.overhead(!!air) : null;
+    return fields[i];
+  }
+  function unshift(Q) {
+    for (let i = 0; i < Q.men.length; i++) { const M = Q.men[i]; if (M.w) (M.dx -= M.w.ox), (M.dz -= M.w.oz); }
+  }
+  const spanOf = (K) => K.pad * 4;
+  function roundRocks(Q, dt, F) {
+    const K = F.K, vx = Q.run ? Q.vx : 0, vz = Q.run ? Q.vz : 0;
+    const R = K.roam * 1.2 + spanOf(K) + Math.min(K.roam * 2, Math.sqrt(vx * vx + vz * vz) * K.look);
+    const rocks = D.FPDetour.about(F, Q.near || (Q.near = {}), Q.x + vx * 0.3, Q.z + vz * 0.3, R);
+    for (let i = 0; i < Q.men.length; i++) {
+      const M = Q.men[i], fresh = !M.w || M.w.F !== F;
+      if (fresh) (M.w = D.FPDetour.walker(Math.floor(M.id))), (M.w.F = F);
+      const hx = Q.x + M.ox + M.dx, hz = Q.z + M.oz + M.dz;
+      D.FPDetour.step(F, M.w, rocks, hx, hz, vx, vz, dt, fresh, mates, i);
+      if (i < 3) (mates[i * 2] = hx + M.w.tx), (mates[i * 2 + 1] = hz + M.w.tz);
+      M.dx += M.w.ox; M.dz += M.w.oz;
+      if (!M.w.vx && !M.w.vz && !M.w.turn) continue;
+      const sp = Math.hypot(M.w.vx, M.w.vz);
+      if (!Q.run && sp > K.speed * 0.25) M.step += (1 - M.step) * Math.min(1, dt * 16);
+      // Face the way he is really going while he steps round.
+      let turn = 0;
+      if (Q.run && sp > 0.3) turn = wrap(yawOf(vx + M.w.vx, vz + M.w.vz) - yawOf(vx, vz));
+      else if (!Q.run && sp > K.speed * 0.25 && Q.aim <= 0) turn = wrap(yawOf(M.w.vx, M.w.vz) - M.yaw);
+      const was = M.w.turn || 0;
+      M.w.turn = was + wrap(turn - was) * Math.min(1, dt * 8);
+      if (Math.abs(M.w.turn) < 1e-3 && !turn) M.w.turn = 0;
+    }
+  }
+  const yawNow = (M) => (M.w && M.w.turn ? M.yaw + M.w.turn : M.yaw);
+  /** Feet on top of the bedrock plates rather than inside them. */
+  function feet(F, M, x, z, y, dt) {
+    if (!F || !F.floor || !M.w) return y;
+    return D.FPDetour.stand(F, M.w, x, z, y, dt, false);
+  }
+
   function dodge(Q, dt) {
     let n = 0;
     for (let i = 0; i < wasN; i++) {
@@ -984,6 +1026,7 @@
         const f = c < 4 ? fore : !fore, twist = TW[c & 3] * flip;
         const a = M.yaw + twist + (f ? 0 : Math.PI), ex = x - Math.sin(a) * len, ez = z - Math.cos(a) * len;
         let cost = Math.abs(twist) * 2 + (c < 4 ? 0 : speed > 0 ? 6 : 2.5);
+        if (Q.rocks) cost += Math.max(0, 0.5 - D.FPDetour.room(Q.rocks.near(Q.x + ex, Q.z + ez, 2, rocks), Q.x + ex, Q.z + ez, 1)) * 6;
         for (let j = 0; j < n; j++) if (j !== i) {
           const O = Q.men[j];
           cost += Math.max(0, len - Math.hypot(ex - O.ox - O.dx, ez - O.oz - O.dz)) * 2;
@@ -1088,6 +1131,7 @@
     },
     end(dt) {
       burnClock.value = (burnClock.value + dt) % 1000;
+      fields[0] = fields[1] = undefined;
       aliveN = 0; wrecksSeen = wreckN; wreckN = 0;
       if (!air && (hullN || dt > 0)) swapHulls(), frameNo++;
       else if (air && dt > 0) airFrame++;
@@ -1214,6 +1258,12 @@
     // Seen from the air, or taken by a sandworm: each man is where he stood on his own.
     const Q = C.q || muster(C, o.position.x, o.position.z, o.rotation.y);
     if (C.dead >= 0) C.dead += dt;
+    const F = air && C.owner && !v.held && !v.aloft && !v.fallen ? rocksHere() : null;
+    if (F && C.dead < 0) {
+      unshift(Q);
+      for (let i = 0; i < Q.men.length; i++) { const M = Q.men[i]; M.dx = M.dz = 0; M.step *= Math.max(0, 1 - dt * 8); }
+      roundRocks(Q, Math.max(0, dt), F);
+    }
     const name = C.dead >= 0 ? 'die' : C.anim;
     const list = C.set[name], dur = crowd.dur[name];
     const grow = air ? reach(o.position, 300, 1.7) : 1;
@@ -1221,20 +1271,25 @@
     for (let i = 0; i < C.men.length; i++) {
       const m = C.men[i], M = Q.men[i];
       let f;
+      const stepping = F && C.dead < 0 && !Q.run && M.step > 0.5, pose = stepping ? 'run' : name;
       if (C.dead >= 0) f = Math.max(0, Math.min(list.length - 1, Math.floor(((C.dead - m.delay) / (dur * 0.8)) * list.length)));
+      else if (stepping) f = Math.floor(((m.t / crowd.dur.run) % 1) * C.set.run.length) % C.set.run.length;
       else f = Math.floor(((m.t / dur) % 1) * list.length) % list.length;
       const x = o.position.x + M.ox + M.dx, z = o.position.z + M.oz + M.dz;
       const k = C.s * m.k * grow;
-      tmp2.makeRotationY(M.yaw).scale(V3(k));
-      tmp.multiplyMatrices(air || (name === 'die' && f > 3) ? ID : tilt, tmp2).setPosition(x, o.position.y, z);
+      tmp2.makeRotationY(C.dead < 0 ? yawNow(M) : M.yaw).scale(V3(k));
+      let fy = o.position.y;
+      if (F && !full) fy = C.dead < 0 ? feet(F, M, x, z, fy, Math.max(0, dt)) : fy + ((M.w && M.w.y) || 0);
+      tmp.multiplyMatrices(air || (name === 'die' && f > 3) ? ID : tilt, tmp2).setPosition(x, fy, z);
       if (full) {
-        const y = D.AirMen.ground(x, z, o.position, name === 'die');
-        D.AirMen.add(C, m, tmp.setPosition(x, y, z), name === 'carry' ? m.stand : name, name === 'die' ? C.dead - m.delay : m.t, dt, name === 'die' ? 0.5 : 0.9);
+        let y = D.AirMen.ground(x, z, o.position, name === 'die');
+        if (F) y = C.dead < 0 ? feet(F, M, x, z, y, Math.max(0, dt)) : y + ((M.w && M.w.y) || 0);
+        D.AirMen.add(C, m, tmp.setPosition(x, y, z), pose === 'carry' ? m.stand : pose, name === 'die' ? C.dead - m.delay : m.t, dt, name === 'die' ? 0.5 : 0.9);
         if (name !== 'die') drawn.foot.add(tmp.makeScale(k * 1.1, 1, k * 1.1).setPosition(x, y + 0.15, z));
         continue;
       }
-      (name === 'carry' ? C.set[m.stand][0] : list[f]).add(tmp, C.col, name === 'die' ? 0.5 : air ? 0.9 : 1.1, m.look);
-      if (name !== 'die' && !v.aloft) drawn.foot.add(tmp.makeScale(k * 1.2, 1, k * 1.2).setPosition(x, o.position.y + 0.3, z));
+      (pose === 'carry' ? C.set[m.stand][0] : C.set[pose][f]).add(tmp, C.col, name === 'die' ? 0.5 : air ? 0.9 : 1.1, m.look);
+      if (name !== 'die' && !v.aloft) drawn.foot.add(tmp.makeScale(k * 1.2, 1, k * 1.2).setPosition(x, fy + 0.3, z));
     }
     if (C.dead < 0) aimFrom(v, o, Q, air ? AIR_MAN : MAN);
   }
@@ -1255,13 +1310,18 @@
     const dead = C.dead >= 0;
     if (dead) {
       C.dead += Math.max(0, dt);
-      if (!Q.was) (Q.y0 = p.y), fell(C, Q);
+      if (!Q.was) (Q.y0 = p.y), (Q.rocks = rocksHere()), fell(C, Q);
       if (!fE) (fE = new THREE.Euler()), (fQ = new THREE.Quaternion()), (fQ2 = new THREE.Quaternion()), (fUp = new THREE.Vector3(0, 1, 0)), (fN = new THREE.Vector3()), (fM = new THREE.Matrix4());
       // The slope view.js laid the squad on.
       const e = o.matrixWorld.elements;
       fN.set(e[4], e[5], e[6]).normalize();
       if (fN.y < 0.9) fN.set(0, 1, 0);
-    } else dodge(Q, Math.max(0, dt));
+    } else {
+      const R = rocksHere();
+      if (R) unshift(Q);
+      dodge(Q, Math.max(0, dt));
+      if (R) roundRocks(Q, Math.max(0, dt), R);
+    }
     for (let i = 0; i < C.men.length; i++) {
       const m = C.men[i], M = Q.men[i], k = C.s * m.k;
       let ox = M.ox + M.dx, oz = M.oz + M.dz;
@@ -1270,8 +1330,9 @@
         const name = dead ? Q.was : M.step > 0.5 ? 'run' : C.anim;
         const list = C.set[name];
         const f = Math.floor(((m.t / crowd.dur[name]) % 1) * list.length) % list.length;
-        const y = dead ? p.y - (fN.x * ox + fN.z * oz) / fN.y : p.y;
-        tmp2.makeRotationY(M.yaw).scale(V3(k));
+        let y = dead ? p.y - (fN.x * ox + fN.z * oz) / fN.y : p.y;
+        if (M.w) y = dead ? y + (M.w.y || 0) : feet(rocksHere(), M, p.x + ox, p.z + oz, y, Math.max(0, dt));
+        tmp2.makeRotationY(dead ? M.yaw : yawNow(M)).scale(V3(k));
         tmp.multiplyMatrices(tilt, tmp2).setPosition(p.x + ox, y, p.z + oz);
         (name === 'carry' ? C.set[m.stand][0] : list[f]).add(tmp, C.col, 1.1, m.look);
         drawn.foot.add(tmp.makeScale(k * 1.2, 1, k * 1.2).setPosition(p.x + ox, y + 0.3, p.z + oz));
@@ -1282,7 +1343,7 @@
       const down = ease(0.15, 0.9, u), slide = 1 - (1 - u) * (1 - u);
       ox += F.cx * slide; oz += F.cz * slide;
       const yaw = M.yaw + F.twist * ease(0, 0.7, u);
-      const y = p.y - (fN.x * ox + fN.z * oz) / fN.y;
+      const y = p.y - (fN.x * ox + fN.z * oz) / fN.y + ((M.w && M.w.y) || 0);
       // Lean off the camera's tilt and onto the slope as he goes down.
       fQ.setFromUnitVectors(fUp, fN);
       fQ2.setFromEuler(fE.set(-0.5 * (1 - down), 0, 0));

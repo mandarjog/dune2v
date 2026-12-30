@@ -1438,7 +1438,7 @@
     }
     // The pieces another view needs to dress this same ground in materials of its own.
     const kit = { stone, far, pad: PAD * TILE, mesh: vs, cliffDist: (x, z) => cd(cliffD, x, z) };
-    return { kit, group, heightAt, rideAt, roomAt, setPits, churnAt, surfaceAt, refreshSpice, clearStones, setFog, dispose, U, stats: { ms: performance.now() - t0, props: props.length } };
+    return { kit, props, group, heightAt, rideAt, roomAt, setPits, churnAt, surfaceAt, refreshSpice, clearStones, setFog, dispose, U, stats: { ms: performance.now() - t0, props: props.length } };
   }
 
   D.CmdTerrain = {
