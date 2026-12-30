@@ -16,6 +16,7 @@ Other textures from [Poly Haven](https://polyhaven.com), released under CC0.
 - cladding: worn_corrugated_iron
 - worm: blended from rock_boulder_cracked and tiger_rock
 - ww1, ww1detail: riveted plate and surface detail baked from rusty_metal_04, blue_metal_plate, rusty_painted_metal, weathered_planks and hessian_230
+- ww1wear, ww1mud: chipped paint, rust runs, paint relief and caked earth for tanks, baked from rusty_metal_02, rusty_metal_03, rusty_metal_sheet, rust_coarse_01, brown_mud_02 and brown_mud_dry with generated streaks, scratches and spatter
 
 Soldier model (soldier_ww1): ["World War I Soldier" by Mint](https://mint.gg/free-3d-models/world-war-i-soldier), CC0, re-rigged.
 Soldier animations: [Mesh2Motion](https://github.com/Mesh2Motion/mesh2motion-app), CC0, retargeted.

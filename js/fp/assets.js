@@ -19,6 +19,8 @@
     worm: ['diff', 'nor'],
     ww1: ['diff', 'nor', 'arm'],
     ww1detail: ['nor'],
+    ww1wear: ['nor', 'arm'],
+    ww1mud: ['nor'],
   };
 
   function url(p) {

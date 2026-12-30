@@ -96,13 +96,22 @@
 
   // ---------- ground-view finish ----------
   // Tanks seen from the ground get a richer finish than the command view and the craft:
-  // faded and mottled paint, chipped edges, burnished track links, caked earth low down
-  // and a different weathering on every tank.
+  // satin enamel over rolled plate, chipped edges, rust runs, burnished track links,
+  // caked earth low down and a different weathering on every tank.
   const GROUND_PARS = `
           varying vec4 vS; varying float vOcc; varying vec3 vP; varying vec3 vN; varying vec4 vE;
           uniform sampler2D tOcc; uniform sampler2D tDet; uniform vec3 camoA; uniform vec3 camoB; uniform float camoK; uniform float camoLine; uniform vec4 vary;
+          // tWear: flaking field, rust runs, mud field. tSkin, tMud: relief in rg, gloss or grain in b.
+          uniform sampler2D tWear; uniform sampler2D tSkin; uniform sampler2D tMud;
           ${NOISE}
-          float kR = 0.8; float kM = 0.0; float kN = 1.0; float kO = 1.0; vec2 kB = vec2(0.0); float kGl = 1.0;`;
+          float kR = 0.8; float kM = 0.0; float kN = 1.0; float kO = 1.0; vec2 kB = vec2(0.0); float kGl = 1.0;
+          vec3 kBend = vec3(0.0); float kSpec = 1.0; float kFar = 0.0;
+          // Slope of a gentle swell across rolled plate.
+          vec2 kWave(vec2 p) {
+            vec2 a = vec2(2.3, 1.1), b = vec2(-1.4, 3.1), c = vec2(4.7, -3.3), d = vec2(1.3, 6.1);
+            float w = sin(dot(p, vec2(0.9, -1.3)));
+            return (a * cos(dot(p, a) + w * 1.5) * 0.4 + b * cos(dot(p, b) + 1.7 - w) * 0.3 + c * cos(dot(p, c) + w * 2.0) * 0.1 + d * cos(dot(p, d) + 4.0) * 0.08);
+          }`;
   const GROUND_BODY = `
           float kind = floor(vS.x + 0.5);
           vec3 col = diffuseColor.rgb;
@@ -121,9 +130,48 @@
           float mid = textureLod(tDet, wp * 0.31 + 0.5, 3.0).r - 0.5;
           float side = 1.0 - abs(N0.y);
           float up = smoothstep(0.3, 1.0, N0.y);
-          float edge = vE.x < -0.5 ? 9.0 : min(min(vE.x, vE.y), min(vE.z, vE.w));
+          bool known = kind == 3.0 && vE.w > 19.0;
+          bool isLink = known || (kind == 3.0 && vS.y > 0.4);
+          float edge = vE.x < -0.5 || isLink ? 9.0 : min(min(vE.x, vE.y), min(vE.z, vE.w));
+          // Meters under one pixel: fine relief and crisp thresholds relax with distance.
+          float px = length(fwidth(vP));
+          kFar = smoothstep(0.012, 0.06, px);
+          float near = 1.0 - smoothstep(0.004, 0.02, px);
+          float aa = 0.02 + kFar * 0.12 + (1.0 - near) * 0.03;
+          vec2 mu = uv * (kind < 0.5 ? 3.2 : 2.0); // meters
+          vec3 wr = texture2D(tWear, mu * 0.62 + sh * 0.37).rgb;
+          vec3 sk = texture2D(tSkin, mu * 0.9).rgb - 0.5;
+          vec3 md = texture2D(tMud, mu * 0.8 + 0.21).rgb - 0.5;
+          vec2 micro = texture2D(tSkin, mu.yx * 3.1 + 0.4).rg - 0.5;
           float dusty = 1.0, seam = 0.0, grit = 0.0, kS = 1.0;
           float n3 = det2.r * 2.5 + det.r * 1.5;
+
+          // Which way each rim lies, in view space, and how far below the top rim this is.
+          vec3 sdx = dFdx(-vViewPosition), sdy = dFdy(-vViewPosition);
+          vec4 edx = dFdx(vE), edy = dFdy(vE);
+          vec3 gN = normalize(vNormal);
+          vec3 r1 = cross(sdy, gN), r2 = cross(gN, sdx);
+          float rdet = dot(sdx, r1);
+          float rinv = abs(rdet) > 1e-12 ? 1.0 / rdet : 0.0;
+          vec3 upV = viewMatrix[1].xyz;
+          float below = 9.0, above = 9.0;
+          vec3 bend = vec3(0.0);
+          if (edge < 8.0 && kind < 1.5) {
+            float bw = max(0.045, px * 2.5);
+            for (int i = 0; i < 4; i++) {
+              vec3 gr = (edx[i] * r1 + edy[i] * r2) * rinv;
+              float gl = length(gr);
+              if (gl < 0.3 || gl > 20.0) continue;
+              vec3 gd = gr / gl; gl = max(gl, 0.5);
+              float e = vE[i] / gl;
+              float b = 1.0 - smoothstep(0.0, bw, vE[i]);
+              bend -= gd * b * b;
+              float dn = dot(gd, upV);
+              if (dn < -0.6) below = min(below, e);
+              if (dn > 0.6) above = min(above, e);
+            }
+            kBend = bend * 0.75 * (1.0 - kFar * 0.7);
+          }
           if (kind < 1.5 || kind == 7.0) {
             bool plate = kind < 0.5, mark = kind > 6.5;
             vec3 tx = texture2D(map, uv).rgb;
@@ -136,7 +184,7 @@
               float brush = det2.r * 0.12 + det.r * 0.04;
               float n1 = kn(q) * 0.7 + kn(q * 2.6 + 4.0) * 0.3 + brush;
               float n2 = kn(q * 1.2 + 17.0) * 0.7 + kn(q * 3.0 + 9.0) * 0.3 - brush;
-              float e = camoLine > 0.5 ? 0.006 : 0.025;
+              float e = max(camoLine > 0.5 ? 0.006 : 0.025, min(px * camoK * 0.8, 0.08));
               float a1 = smoothstep(0.52 - e, 0.52 + e, n1);
               float a2 = smoothstep(0.56 - e, 0.56 + e, n2);
               vec3 base = col;
@@ -147,125 +195,155 @@
               col *= 1.0 - ln * camoLine * 0.7;
             }
             float lum = dot(col, vec3(0.3, 0.6, 0.1));
+            float fade = 0.5;
             if (!mark) {
               // Each tank left the works a slightly different shade.
               col = max(mix(vec3(lum), col, 1.2), 0.0);
               col *= mix(vec3(1.05, 1.0, 0.94), vec3(0.96, 1.0, 1.04), fract(sh.x * 3.7)) * (0.88 + 0.18 * fract(sh.y * 5.3));
               // Lightly sun-bleached patches, strongest on decks and high on the hull.
-              float fade = clamp(0.3 + broad * 4.0 + mid * 1.5 + up * 0.25 + (height - 1.6) * 0.1 + (age - 0.5) * 0.3, 0.0, 1.0);
-              col *= mix(0.88, 1.1, fade);
+              fade = clamp(0.3 + broad * 4.0 + mid * 1.5 + up * 0.25 + (height - 1.6) * 0.1 + (age - 0.5) * 0.3, 0.0, 1.0);
+              col *= mix(0.95, 1.17, fade);
             }
-            col *= 1.0 + pv * 1.0 + det2.r * 0.4 + fine * 0.2;
+            col *= 1.0 + pv * 1.0 + det2.r * 0.4 + fine * 0.15 + sk.b * 0.25;
             // Rain streaks: soot and a little rust bleeding from the seams.
-            float g = clamp(grime * (0.7 + age * 0.4), 0.0, 1.0) * (0.2 + side * 0.55);
-            vec3 stain = mix(vec3(0.42, 0.39, 0.35), vec3(0.62, 0.45, 0.33), smoothstep(0.02, 0.1, mid));
-            col = mix(col, col * stain, g * 0.8);
-            // Chipped paint along seams and the rims of plates.
-            // Only stretches of an edge are knocked through to the metal.
-            float knock = smoothstep(-0.03, 0.08, texture2D(tDet, wp * 0.55 + 0.7).r - 0.5 + mid * 0.8 + (age - 0.5) * 0.04);
-            float reach = (0.035 + 0.03 * age) * knock * clamp(0.8 + det2.r * 4.0, 0.2, 1.4);
-            float bite = edge + (0.05 - det.r - fine * 0.6) * 0.25;
-            float soft = clamp(fwidth(edge), 0.003, 0.05);
-            float rim = mark ? 0.0 : (1.0 - smoothstep(reach - soft, reach + soft, bite)) * smoothstep(0.0, 0.015, reach);
-            float th = 0.58 - age * 0.1;
-            float chamfer = vS.y * smoothstep(-0.06, 0.12, det.r + det2.r * 0.5) * mix(1.0, knock, step(0.9, vS.y));
-            float wear = clamp(max(max(smoothstep(th - 0.08, th + 0.12, chip), rim), chamfer), 0.0, 1.0);
-            float halo = plate ? smoothstep(th - 0.25, th, chip) * (1.0 - wear) : 0.0;
-            col = mix(col, col * vec3(0.72, 0.62, 0.55), halo * 0.5);
-            float rusty = smoothstep(-0.12, 0.1, det2.r + mid);
-            vec3 bare = mix(vec3(0.15, 0.145, 0.14), vec3(0.065, 0.04, 0.028), rusty * 0.85) * (1.0 + det.r * 1.2);
-            col = mix(col, bare, wear * 0.85);
-            kR = mix(clamp(oc.g + 0.08 + mid * 1.0 + g * 0.1, 0.5, 0.95), mix(0.38, 0.9, rusty), wear);
-            kM = wear * (1.0 - rusty) * 0.5;
+            float g = clamp(grime * (0.7 + age * 0.4), 0.0, 1.0) * (0.18 + side * 0.55);
+            vec3 stain = mix(vec3(0.45, 0.42, 0.38), vec3(0.62, 0.45, 0.33), smoothstep(0.02, 0.1, mid));
+            col = mix(col, col * stain, g * 0.75);
+            // Rust runs bleeding down from seams and from the top rim of each plate.
+            float runSrc = max(max(smoothstep(0.1, 0.5, grime), 1.0 - smoothstep(0.1, 0.9, below + mid * 3.0)), smoothstep(-0.02, 0.1, mid + (age - 0.5) * 0.08) * 0.55);
+            float runs = clamp(wr.g * 1.6, 0.0, 1.0) * runSrc * smoothstep(0.4, 0.8, side) * (0.45 + age * 0.5) * (mark ? 0.4 : 1.0);
+            runs = clamp(runs, 0.0, 1.0);
+            col = mix(col, mix(col * vec3(0.7, 0.52, 0.42), vec3(0.09, 0.045, 0.026), 0.45), runs * 0.75);
+
+            // Chipped paint: crisp flakes along seams and the rims of plates.
+            float knock = smoothstep(-0.05, 0.07, texture2D(tDet, wp * 0.55 + 0.7).r - 0.5 + mid * 0.8 + (age - 0.5) * 0.04);
+            float reach = (0.04 + 0.04 * age) * (0.15 + 0.85 * knock);
+            float nearEdge = mark ? 0.0 : 1.0 - smoothstep(0.0, reach * 1.6, edge);
+            float fl = clamp(0.5 + (texture2D(tWear, mu * 1.3 + 0.5 + sh).r * 0.55 + wr.r * 0.45 - 0.5) * 1.35, 0.0, 1.0);
+            float field = fl * 0.75 + (plate ? chip * 0.45 : (det.r + det2.r) * 0.6) + nearEdge * 0.5 + (age - 0.5) * 0.08;
+            if (vS.y > 0.0) field += vS.y * (vS.y > 0.9 ? mix(0.0, 0.5, knock) : 0.3);
+            float th = mark ? 1.05 : 1.0;
+            float wear = smoothstep(th - aa, th + aa, field);
+            float primer = smoothstep(th - 0.07 - aa, th - 0.05 + aa, field) * (1.0 - wear);
+            col = mix(col, mix(col * 0.6, vec3(0.07, 0.045, 0.035), 0.5), primer * 0.7);
+            // Fresh knocks show bright steel; older flakes have gone to rust.
+            float rusty = smoothstep(-0.14, 0.08, det2.r + mid * 1.2 - nearEdge * 0.06 + (age - 0.5) * 0.08);
+            vec3 steelC = vec3(0.22, 0.21, 0.2) * (1.0 + md.b * 1.2);
+            vec3 rustC = mix(vec3(0.055, 0.033, 0.022), vec3(0.12, 0.062, 0.035), clamp(0.5 + md.b * 2.5, 0.0, 1.0));
+            col = mix(col, mix(steelC, rustC, rusty), wear);
+            // Satin enamel, rubbed smoother in places and dulled where faded or stained.
+            float paintR = 0.4 + (oc.g - 0.62) * 0.8 + sk.b * 0.45 + fade * 0.1 + g * 0.12 + runs * 0.25 + mid * 0.6;
+            kR = mix(clamp(paintR, 0.28, 0.8), mix(0.36 + md.b * 0.3, 0.88, rusty), wear);
+            kM = wear * (1.0 - rusty) * 0.9;
+            kSpec = mix(1.5, 1.0, max(wear, runs));
             kO = oc.r;
             seam = 1.0 - oc.r;
             col *= mix(0.35, 1.0, oc.r);
-            kN = plate ? 1.4 : 0.0;
-            // Rolled plate is never quite flat.
-            kB = vec2(mid, broad) * 0.9 + det.rr * 0.12;
+            kN = plate ? 1.6 : 0.0;
+            // Rolled plate is never quite flat; the skin of the paint and the pits in bare metal.
+            kB = kWave(mu * 1.3) * (plate ? 0.05 : 0.035) + (sk.rg * 0.25 + micro.yx * 0.18 * near) * (mark ? 0.4 : 1.0);
+            kB = mix(kB, md.rg * 0.6, wear * 0.7);
             if (vS.y > 0.9) {
-              // Unworn stretches of an edge stay matte and grimy.
-              col *= mix(0.5, 1.0, knock);
-              kR = mix(1.0, kR, knock);
-              kS = mix(0.2, 0.8, knock);
-              dusty = mix(0.15, 0.6, knock);
+              kS = mix(0.6, 1.0, knock);
+              dusty = 0.3;
             }
             if (vE.x < -0.5) {
               // The narrow top of a side plate: broken glints instead of one bright line.
-              col *= mix(0.4, 0.8, knock);
-              kR = mix(1.0, 0.6, knock);
-              kS = mix(0.15, 0.7, knock);
+              col *= mix(0.5, 0.85, knock);
+              kR = mix(0.9, 0.55, knock);
+              kS = mix(0.25, 0.7, knock);
               dusty = mix(0.1, 0.5, knock);
             }
-            if (mark) dusty = 0.6;
-            if (vS.y < 0.0) { dusty = 0.5; col *= 0.72; kR = 0.6; }
+            if (mark) { dusty = 0.6; kSpec = 1.0; kR = max(kR, 0.55); }
+            if (vS.y < 0.0) { dusty = 0.5; col *= 0.72; kR = 0.6; kSpec = 1.0; }
           } else if (kind < 3.5) {
             float v = det.r + det2.r * 0.8;
+            kN = 0.0;
+            kB = sk.rg * 0.18 + micro.yx * 0.12 * near;
+            vec3 rustC = mix(vec3(0.05, 0.032, 0.023), vec3(0.11, 0.06, 0.036), clamp(0.5 + md.b * 2.5, 0.0, 1.0));
             if (kind < 2.5) {
-              // Gun steel and fittings.
-              float rust = smoothstep(0.0, 0.3, -v);
-              col = mix(col * vec3(1.1, 1.12, 1.18), vec3(0.11, 0.065, 0.04), rust * 0.3) * (1.0 + v * 1.6);
-              kM = mix(0.7, 0.2, rust);
-              kR = mix(0.38, 0.8, rust) + det.r * 0.4;
-              dusty = 0.45;
+              // Gun steel and fittings: blued, oiled metal with patches of bloom.
+              float rust = smoothstep(0.55, 1.1, wr.r * 0.7 + 0.15 - v * 0.8 + (age - 0.5) * 0.1) * 0.45;
+              col = mix(col * vec3(2.2, 2.25, 2.4) * (1.0 + v * 1.0 + sk.b * 0.3), rustC, rust);
+              kM = mix(0.85, 0.3, rust);
+              kR = mix(0.4 + sk.b * 0.2 + det.r * 0.3, 0.8, rust);
+              dusty = 0.35;
             } else if (vS.y < 0.1) {
               // The shadowed frame inside the track: oily iron and packed dirt.
               vec3 it = texture2D(map, uv * 0.9).rgb;
               float fleck = smoothstep(-0.05, 0.18, det.r + fine * 0.6 + det2.r * 0.4);
-              col = mix(vec3(0.035, 0.031, 0.028), vec3(0.085, 0.052, 0.034), clamp(fleck * 0.6 + it.b * 0.4, 0.0, 1.0)) * max(0.3, 0.5 + it.r + fine * 1.5) * (1.0 - it.g * 0.4);
+              col = mix(vec3(0.035, 0.031, 0.028), vec3(0.085, 0.052, 0.034), clamp(fleck * 0.6 + it.b * 0.4, 0.0, 1.0)) * max(0.3, 0.5 + it.r + md.b * 1.5) * (1.0 - it.g * 0.4);
               // Shadowed where the links overhang the frame.
               float tuck = mix(0.4, 1.0, smoothstep(0.02, 0.16, edge)) * mix(0.5, 1.0, step(0.9, abs(N0.x)));
               col *= tuck;
-              kM = 0.3; kR = 0.7 + det.r * 0.8; dusty = 0.0; kS = tuck;
-              grit = clamp((0.32 + 0.25 * (1.0 - smoothstep(0.2, 1.6, height)) + dirt * 0.1) * (0.8 + n3 * 1.1 + fine * 2.0), 0.0, 0.6) * tuck;
-            } else if (vS.y > 0.4) {
+              kM = 0.3; kR = 0.65 + sk.b * 0.8; dusty = 0.0; kS = tuck;
+              grit = clamp((0.32 + 0.25 * (1.0 - smoothstep(0.2, 1.6, height)) + dirt * 0.1) * (0.8 + n3 * 1.1 + (wr.b - 0.5)), 0.0, 0.6) * tuck;
+            } else if (isLink) {
               // Track links: dark oxidized plate, with the grousers and rims ground bright.
+              // vE: across the link, along it, outward, and how worn this part of it is.
               float tint = clamp(col.r / 0.072, 0.3, 1.9);
-              float ground = smoothstep(0.45, 1.0, vS.y);
-              float shine = clamp(ground * (0.7 + tint * 0.35) + v * 1.2 + (tint - 1.0) * 0.3, 0.0, 1.0);
-              shine = smoothstep(0.25, 0.75, shine);
-              vec3 iron = mix(vec3(0.04, 0.04, 0.042), vec3(0.075, 0.048, 0.034), smoothstep(0.0, 0.25, -v)) * (0.7 + tint * 0.4);
-              col = mix(iron, vec3(0.34, 0.35, 0.37) * (0.75 + tint * 0.25), shine) * (1.0 + det.r);
-              kM = mix(0.4, 0.65, shine);
-              kR = mix(0.65, 0.34, shine) + det.r * 0.3;
-              dusty = mix(0.7, 0.1, shine);
+              float ground = smoothstep(0.45, 1.0, known ? vE.w - 20.0 : vS.y);
+              float ax = known ? abs(vE.x) : 0.5, al = known ? vE.y : 0.0;
+              float rimL = known ? max(smoothstep(0.7, 1.0, ax), smoothstep(0.6, 1.0, abs(al))) : 0.3;
+              float crown = known ? smoothstep(0.2, 1.0, vE.z) : 0.5;
+              float shine = clamp(ground * (0.45 + tint * 0.3 + crown * 0.2) + v * 0.7 + (wr.r - 0.5) * 0.6 + (tint - 1.0) * 0.25 + rimL * 0.25 * (1.0 - ground), 0.0, 1.0);
+              shine = smoothstep(0.3 - aa, 0.8 + aa, shine);
+              float fleck = smoothstep(0.35, 0.85, 1.0 - wr.r - v * 0.5);
+              vec3 iron = mix(vec3(0.045, 0.041, 0.038), rustC * 0.85, fleck * 0.7) * (0.8 + tint * 0.25);
+              col = mix(iron, vec3(0.3, 0.3, 0.31) * (0.8 + tint * 0.2), shine) * max(0.4, 1.0 + det.r * 0.8 + md.b * 1.0);
+              kM = mix(0.3, 0.7, shine);
+              kR = mix(0.62, 0.36, shine) + sk.b * 0.4;
+              kB = md.rg * mix(0.45, 0.15, shine) * (1.0 - kFar);
+              dusty = 0.0;
+              // Earth packed into the hollow of each link and between the grousers.
+              float hollow = known ? (1.0 - smoothstep(0.1, 0.9, abs(al - 0.05))) * (1.0 - smoothstep(0.65, 1.05, ax)) : 0.5;
+              float base = 0.16 + 0.2 * (1.0 - smoothstep(0.2, 1.6, height)) + dirt * 0.1;
+              float packed = smoothstep(0.75 - aa * 2.0, 1.05 + aa * 2.0, wr.b * 0.8 + hollow * 0.4 + dirt * 0.2 - (tint - 1.0) * 0.25);
+              grit = clamp(base * (0.8 + n3) + packed * 0.35, 0.0, 0.7) * (1.0 - shine * 0.85);
               // Seen edge-on, the link plates would merge into one bright strip.
-              float strip = (1.0 - ground * 0.6) * up;
-              kS = mix(1.0, 0.15 + 0.7 * smoothstep(1.2, 1.7, tint), strip);
-              col *= mix(1.0, 0.6 + 0.4 * smoothstep(0.8, 1.6, tint), strip);
-              kR = mix(kR, 0.85, strip);
+              kS = mix(1.0, 0.6, up * (1.0 - ground * 0.5));
             } else {
               // Exhausts and other hot, rusted iron.
-              float rust = smoothstep(-0.2, 0.2, -v + 0.1);
-              col = mix(col * 0.8, vec3(0.12, 0.055, 0.03), rust * 0.6) * (1.0 + v * 2.0);
-              kM = mix(0.5, 0.1, rust); kR = mix(0.55, 0.9, rust); dusty = 0.5;
+              float rust = smoothstep(0.25, 0.6, wr.r - v * 0.5);
+              col = mix(col * 1.4, rustC, rust * 0.85) * (1.0 + v * 1.5);
+              kM = mix(0.7, 0.1, rust); kR = mix(0.5, 0.9, rust); dusty = 0.4;
+              kB = md.rg * 0.5 * rust;
             }
-            kN = 0.0;
-            kB = det.rr * 0.3;
           } else if (kind < 4.5) {
-            col *= 1.0 + det.g * 1.6 + det2.r * 0.5; kR = 0.85; kN = 0.0;
+            col *= 1.0 + det.g * 1.6 + det2.r * 0.5; kR = 0.8; kN = 0.0; kB = vec2(0.0, det.g * 0.8);
           } else if (kind < 5.5) {
-            col *= 1.0 + det.b * 1.3 + det2.b * 0.8 + det2.r * 0.4; kR = 1.0; kN = 0.0;
+            col *= 1.0 + det.b * 1.3 + det2.b * 0.8 + det2.r * 0.4; kR = 1.0; kN = 0.0; kS = 0.4; kB = md.rg * 0.3;
           } else if (kind < 6.5) {
-            kR = 1.0; kN = 0.0; dusty = 0.0; kO = 0.2;
+            kR = 1.0; kN = 0.0; dusty = 0.0; kO = 0.2; kS = 0.3;
           } else {
-            kM = 0.9; kR = 0.35; kN = 0.0; dusty = 0.4;
+            kM = 0.9; kR = 0.35 + sk.b * 0.4; kN = 0.0; dusty = 0.4;
           }
-          // Caked earth with a ragged top edge, spatter above it, and drifts on the decks.
-          float top = 0.75 + dirt * 0.5 + broad * 1.8;
-          float wash = texture2D(tDet, vec2(uv.x * 2.2, uv.y * 0.35) + sh).r - 0.5;
-          float h = height + det.r * 0.6 + det2.r * 0.5 + mid * 1.0 - wash * side * 1.2;
-          float cake = 1.0 - smoothstep(top * 0.3, top * 1.1, h);
-          float spat = (1.0 - smoothstep(top * 0.8, top + 0.6, h)) * smoothstep(0.12, 0.24, fine + det.r * 0.5 + det2.r * 0.5) * 0.45;
-          float film = (1.0 - smoothstep(0.3, 2.4, height)) * (0.03 + dirt * 0.06);
-          float drift = up * clamp(0.12 + dirt * 0.25 + broad * 3.0 + mid * 2.5 + n3 * 0.3, 0.0, 0.7);
-          float dust = clamp(max(max(cake * 0.68, spat), max(film, drift)) + seam * 0.25 * up, 0.0, 1.0);
-          dust = clamp(dust * dusty * (1.0 - smoothstep(0.2, 0.8, -N0.y) * 0.6) + grit, 0.0, 0.85);
-          vec3 earth = (grit > 0.0 ? 0.8 : 1.0) * mix(vec3(0.2, 0.135, 0.08), vec3(0.36, 0.26, 0.16), clamp(smoothstep(0.0, 1.0, h) * 0.7 + up * 0.5 + mid * 2.0, 0.0, 1.0)) * (1.0 + det.r * 0.7 + fine * 0.6);
+          // Caked mud low down with a ragged, spattered top; it clings in the hollows of the plate.
+          float hollowK = clamp((1.0 - vOcc) * 2.5, 0.0, 1.0);
+          float top = 0.75 + dirt * 0.4 + broad * 1.5;
+          float h = height + det2.r * 0.5 + mid * 1.2;
+          float load = (1.0 - smoothstep(top * 0.2, top * 1.45, h)) * 1.15 + (1.0 - smoothstep(0.0, 0.2, above)) * 0.2 * side * (1.0 - smoothstep(0.8, 1.6, height)) + seam * 0.3;
+          float mw = 0.1 + aa * 1.5;
+          float mudF = load + (wr.b - 0.5) * 0.9 * smoothstep(0.0, 0.3, load);
+          float cake = smoothstep(1.0 - mw, 1.0 + mw, mudF);
+          // A thin film of dust over everything low, and drifts on the decks, thickest in corners and seams.
+          float film = (1.0 - smoothstep(0.3, 2.2, h)) * (0.06 + dirt * 0.1) * (0.5 + wr.b);
+          float lie = 0.15 + dirt * 0.3 + broad * 3.0 + mid * 2.5 + hollowK * 0.45 + seam * 0.6;
+          float drift = up * max(smoothstep(0.25, 0.8, lie + (wr.b - 0.5) * 0.6) * 0.7, clamp(lie - 0.05, 0.0, 0.6));
+          drift = max(drift, up * 0.08 * (0.5 + wr.b));
+          float under = 1.0 - smoothstep(0.2, 0.8, -N0.y) * 0.6;
+          float solid = clamp(max(cake * 0.8, drift) * dusty * under + grit, 0.0, 0.9);
+          float dust = clamp(max(solid, film * dusty * under), 0.0, 0.9);
+          float dry = clamp(smoothstep(0.0, 1.0, h) * 0.7 + up * 0.5 + mid * 2.0, 0.0, 1.0);
+          vec3 earth = mix(vec3(0.16, 0.11, 0.068), vec3(0.34, 0.25, 0.16), dry) * max(0.4, 1.0 + md.b * 1.5 + det.r * 0.4 + (wr.b - 0.5) * 0.4);
+          if (grit > 0.0) earth *= 0.8;
           col = mix(col, earth, dust);
-          kR = mix(kR, 1.0, dust);
+          kR = mix(kR, 0.95, dust);
           kM *= 1.0 - dust;
-          kN *= 1.0 - dust * 0.4;
+          kSpec = mix(kSpec, 0.6, dust);
+          kN *= 1.0 - solid * 0.5;
+          kB = mix(kB, md.rg * 1.2 * (1.0 - kFar * 0.8), solid);
+          kBend *= 1.0 - solid * 0.5;
           kGl = kS;
           float ao = clamp(vOcc, 0.0, 1.0);
           kO *= ao;
@@ -273,6 +351,22 @@
   const GROUND_NORMAL = `vec3 mapN = texture2D(normalMap, vMapUv).xyz * 2.0 - 1.0;
            mapN.xy = mapN.xy * kN + kB;
            normal = normalize(tbn * mapN);`;
+  const FINISH_NORMAL = `vec3 mapN = texture2D(normalMap, vMapUv).xyz * 2.0 - 1.0;
+           mapN.xy = mapN.xy * kN + kB * clamp(kGl * 1.5, 0.0, 1.0);
+           normal = normalize(tbn * mapN + kBend);`;
+  // Reflections of a sky over a darker horizon, so that steel reads as steel.
+  const FINISH_ENV = `
+           #if defined( RE_IndirectSpecular ) && defined( USE_ENVMAP )
+           {
+             vec3 kRef = inverseTransformDirection(reflect(-geometryViewDir, geometryNormal), viewMatrix);
+             float kW = 0.04 + material.roughness * 0.5;
+             float kSky = smoothstep(-kW, kW + 0.08, kRef.y);
+             float kAround = 0.85 + 0.3 * sin(atan(kRef.z, kRef.x) * 3.0 + kRef.y * 4.0);
+             vec3 kShape = mix(vec3(0.7, 0.62, 0.55), vec3(1.3) * kAround, kSky);
+             radiance *= mix(vec3(1.0), kShape, (1.0 - smoothstep(0.5, 0.9, material.roughness)) * (isLink ? 0.4 : 1.0));
+           }
+           #endif
+`;
 
   /**
    * Distance in meters from each vertex to up to four rims of the flat face it lies on.
@@ -376,6 +470,32 @@
         }
         for (let k = 0; k < 3; k++) for (let j = 0; j < use.length; j++) out[(o + t + k) * 4 + j] = Math.max(0, dist(use[j], V[k])) * grow;
       }
+    }
+  }
+  /**
+   * Where each vertex lies on its track link: across, along and outward, each -1..1, then
+   * 20 plus the link's wear. Links are unbevelled boxes, so their `surf` wear is 0.
+   */
+  function linkFrame(pa, run, out, o, wear) {
+    const cnt = pa.length / 3;
+    if (!cnt) return;
+    let cz = 0, cy = 0;
+    for (let i = 0; i < cnt; i++) (cy += pa[i * 3 + 1]), (cz += pa[i * 3 + 2]);
+    // The link sits just outside its point on the loop.
+    let nz = cz / cnt - run[0], ny = cy / cnt - run[1];
+    const l = Math.hypot(nz, ny);
+    if (l < 1e-4) return;
+    nz /= l; ny /= l;
+    const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9], q = [0, 0, 0];
+    const at = (i) => {
+      const dz = pa[i * 3 + 2] - run[0], dy = pa[i * 3 + 1] - run[1];
+      q[0] = pa[i * 3]; q[1] = dz * -ny + dy * nz; q[2] = dz * nz + dy * ny;
+    };
+    for (let i = 0; i < cnt; i++) { at(i); for (let k = 0; k < 3; k++) (lo[k] = Math.min(lo[k], q[k])), (hi[k] = Math.max(hi[k], q[k])); }
+    for (let i = 0; i < cnt; i++) {
+      at(i);
+      for (let k = 0; k < 3; k++) out[(o + i) * 4 + k] = ((q[k] - lo[k]) / Math.max(hi[k] - lo[k], 1e-4)) * 2 - 1;
+      out[(o + i) * 4 + 3] = 20 + wear;
     }
   }
   /** One key for four whole numbers: a number while they are small, text otherwise. */
@@ -571,7 +691,13 @@
       return m;
     }
     const ground = !!scheme.ground;
-    if (ground) U.vary = m.userData.vary = { value: new THREE.Vector4(0, 0, 0.5, 0.5) };
+    if (ground) {
+      U.vary = m.userData.vary = { value: new THREE.Vector4(0, 0, 0.5, 0.5) };
+      const W = D.FPAssets.tex.ww1wear || {}, M = D.FPAssets.tex.ww1mud || {};
+      U.tWear = { value: W.arm || U.tDet.value };
+      U.tSkin = { value: W.nor || U.tDet.value };
+      U.tMud = { value: M.nor || U.tDet.value };
+    }
     // Battle damage is part of every ground-view armor shader, so the first hit compiles nothing.
     const WD = ground && D.FPWounds;
     if (WD) m.userData.wounds = WD.uniforms(U, scheme.wounds);
@@ -594,16 +720,21 @@
           .replace('#include <map_fragment>', '')
           .replace('#include <color_fragment>', '#include <color_fragment>' + (WD ? GROUND_BODY.replace('float ao = clamp(vOcc, 0.0, 1.0);', () => WD.BODY + '\nfloat ao = clamp(vOcc, 0.0, 1.0);') : GROUND_BODY))
           .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>' + (WD ? WD.GLOW : ''))
-          .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(kR, 0.2, 1.0);')
+          .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(max(kR, 0.25 + kFar * 0.35), 0.2, 1.0);')
           .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = kM;')
-          .replace('#include <normal_fragment_maps>', GROUND_NORMAL + (WD ? WD.NORMAL : ''))
+          .replace('#include <normal_fragment_maps>', FINISH_NORMAL + (WD ? WD.NORMAL : ''))
+          .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.specularColor *= mix(kSpec, 1.0, metalnessFactor);')
+          .replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>' + FINISH_ENV)
           .replace('#include <aomap_fragment>', `float kFill = 1.0;
            #if NUM_DIR_LIGHTS > 0
            // Open up the shade under a grey sky, where the dark paint would otherwise sink.
            vec3 kSun = directionalLights[0].color;
-           kFill = mix(1.0, 1.9 * ao, smoothstep(0.45, 1.0, kSun.b / max(kSun.r, 0.001)));
+           kFill = mix(1.0, 2.05 * ao, smoothstep(0.45, 1.0, kSun.b / max(kSun.r, 0.001)));
            #endif
-           reflectedLight.indirectDiffuse *= kO * kFill; reflectedLight.indirectSpecular *= kO * kGl; reflectedLight.directSpecular *= kGl;
+           reflectedLight.indirectDiffuse *= kO * kFill;
+           // Bare steel has no diffuse light to lift, so its reflections take that share.
+           float kSpecO = mix(kO, computeSpecularOcclusion(saturate(dot(normal, geometryViewDir)), kO, material.roughness), 0.5);
+           reflectedLight.indirectSpecular *= kSpecO * kGl * mix(1.0, max(kFill, 1.0), kM); reflectedLight.directSpecular *= kGl;
            #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS == 2
            // Dark paint takes up more of the light off the sand, most of it low on the hull.
            reflectedLight.indirectDiffuse += material.diffuseColor * RECIPROCAL_PI * sunBounce * kO * 1.1 * mix(1.35, 0.7, smoothstep(0.3, 2.8, height));
@@ -1208,6 +1339,7 @@
       for (const { g, mat, wear, run, tint, flat, shade } of this.list) {
         if ((++pi & 63) === 0) yield;
         if (E && flat && (mat.kind < 2 || (mat.kind === 3 && mat.wear === 0))) rims(g.attributes.position.array, g.attributes.normal.array, E, o, mat.kind === 3, mat.framed);
+        if (E && run && run[3] === 1 && mat.kind === 3 && mat.wear > 0.4) linkFrame(g.attributes.position.array, run, E, o, mat.wear);
         const r1 = Math.abs(Math.sin(pi * 12.9898 + this.lift) * 43758.5453) % 1;
         const r2 = Math.abs(Math.sin(pi * 78.233 + this.lift * 3) * 24634.6345) % 1;
         const pa = g.attributes.position.array;
