@@ -56,10 +56,10 @@
       return smoothstep(32.0, 90.0, e + n * 50.0 * (1.0 - smoothstep(70.0, 96.0, e)) * smoothstep(18.0, 40.0, e));
     }`;
 
-  const HEAD = AIR_GLSL + FIELD_GLSL + (D.AirLand ? D.AirLand.LAND_GLSL : '') + `
+  const HEAD = AIR_GLSL + FIELD_GLSL + `
     uniform sampler2D tVeil; uniform float uVeil; uniform float uClock;
     const vec2 OWD = vec2(0.86, 0.51);
-    float gFoot; vec2 odx, ody; float gLand = 1.0;
+    float gFoot; vec2 odx, ody;
     vec4 tap(float L, vec2 uv, vec2 dx, vec2 dy){ return textureGrad(tA, vec3(uv, L), dx, dy); }
     vec2 tapN(float L, vec2 uv, vec2 dx, vec2 dy){ return textureGrad(tB, vec3(uv, L), dx, dy).xy * 2.0 - 1.0; }
     // Rock face projected from both sides, so walls seen side-on keep their grain.
@@ -123,12 +123,6 @@
       N = n + vec3(dn.x, 0.0, dn.y);
       rough = 1.0;
       float m = rock + (n2.r - 0.5) * 0.5 + (n1.g - 0.5) * 0.4;
-      ${D.AirLand ? `// Fans of gravel wash out from the foot of the masses, and their shade falls on the sand.
-      vec4 LD = landAt(p);
-      float fan = smoothstep(0.1, 0.7, LD.g + (n2.r - 0.5) * 0.4 + (n1.g - 0.5) * 0.3) * step(0.01, LD.g);
-      col = mix(col, mix(uSand * 0.78, uRock * 1.1, 0.35) * (0.9 + 0.2 * n2.g), fan * 0.4);
-      gLand = mix(1.0, LD.r, uLandLow);
-      col *= 1.0 - 0.18 * (1.0 - gLand);` : ''}
       if (m > 0.15) {
         float up = smoothstep(0.72, 0.95, n.y);
         vec4 a = vec4(0.5); vec3 fn = vec3(0.0);
@@ -177,7 +171,7 @@
         // Beyond the field the far air stays clearer, so the country keeps its form out to the ranges.
         // The field itself, where the armies are, keeps the air it had.
         float out_ = smoothstep(0.0, 500.0, edge) * uFar.x;
-        // Dust lies low: mesa tops stand out above it.
+        // Dust lies low.
         float f = airDepth(dd * (1.0 - out_ * 0.36) * (1.0 - uFar.z * out_ * smoothstep(15.0, 160.0, vW.y)));
         // What the cleared air no longer brightens, the sunlit country gives back.
         c *= 1.0 + out_ * (0.03 + 0.42 * f);
@@ -217,13 +211,13 @@
   }
 
   const LIFT_V = FIELD_GLSL.replace('uniform vec2 uEdge;', 'uniform vec2 uEdge; uniform sampler2D tN;') + (D.AirLand ? D.AirLand.TAME_V : 'vec3 dropAt(vec2 p){ return vec3(0.0); } float held(vec2 p, float y){ return y; }') + `
-    float gWay = 0.0; varying float vWay;` + (D.AirLand ? D.AirLand.RIM_GLSL : '');
+    float gWay = 0.0; varying float vWay;`;
   const GROUND_V = `
     transformed.y = held(position.xz, transformed.y);
     gWay = giveWay(position.xz); vWay = gWay;
-    if (gWay > 0.0) transformed.y = mix(transformed.y, outAt(position.xz).r, gWay);` + (D.AirLand ? D.AirLand.RIM_CUT : '');
+    if (gWay > 0.0) transformed.y = mix(transformed.y, outAt(position.xz).r, gWay);`;
   const STONE_V = `
-    if (dropAt(position.xz).z > 0.01) transformed.y = -60.0;` + (D.AirLand ? D.AirLand.RIM_BURY : '') + `
+    if (dropAt(position.xz).z > 0.01) transformed.y = -60.0;
     gWay = giveWay(position.xz); vWay = gWay;
     if (gWay > 0.0) {
       float under = textureLod(tRel0, churnUv(position.xz, uField), 0.0).r;
@@ -281,7 +275,6 @@
       ['vec2 nx = texture(tB, vec3(q.z, q.y, 4.0)).xy * 2.0 - 1.0, nz = texture(tB, vec3(q.x, q.y, 4.0)).xy * 2.0 - 1.0;', 'vec2 nx = tapN(4.0, q.zy, qx.zy, qy.zy), nz = tapN(4.0, q.xy, qx.xy, qy.xy);'],
       ['vec2 cn = cny * w3.y + vec2(nx.y, nx.x) * w3.x + nz * w3.z;', 'vec2 cn = cny * w3.y + vec2(0.0, nx.x) * w3.x + vec2(nz.x, 0.0) * w3.z;'],
       ['float cm = smoothstep(0.3, 0.42,', 'float cm = smoothstep(0.3 - soft * 0.15, 0.42 + soft * 0.15,'],
-      ...(D.AirLand ? [['col = mix(col, cc, cm);', D.AirLand.RIM_TINT + ' col = mix(col, cc, cm);']] : []),
       ['dn = mix(dn, cn * 1.5, cm);', 'dn = mix(dn, cn * 1.5, cm); wallY = mix(wallY, (nx.y * w3.x + nz.y * w3.z) * 1.3, cm);'],
       ['\n    }\n    if (uPits > 0.5 && G.a > 0.004) {', `
       // Beyond the shadow map, let the relief shade itself further out.
@@ -305,12 +298,12 @@
       diffuseColor.rgb = mix(diffuseColor.rgb, oc, k);
       gN = normalize(mix(gN, normalize(on), k));
       gR = mix(gR, orr, k);
-      gSh = mix(gSh, gLand, k);
+      gSh = mix(gSh, 1.0, k);
       gE *= 1.0 - k;
-    }` + (D.AirLand ? D.AirLand.RIM_SHADE : '')],
+    }`],
     ]);
 
-    const ground = make('fly-ground', LIFT_V, '', HEAD + OUTER + gh + 'uniform sampler2D tRel0; varying float vWay;' + (D.AirLand ? D.AirLand.RIM_GLSL : ''), gb, S.groundLift + GROUND_V);
+    const ground = make('fly-ground', LIFT_V, '', HEAD + OUTER + gh + 'uniform sampler2D tRel0; varying float vWay;', gb, S.groundLift + GROUND_V);
     if (D.AirSpice) D.AirSpice.dress(ground);
     if (D.AirRuts) D.AirRuts.dress(ground);
     if (D.AirSink) D.AirSink.dress(ground);
@@ -325,10 +318,9 @@
       ['vec2 nz = texture(tB, vec3(su, 4.0)).xy * 2.0 - 1.0;', ''],
       ['rc *= 1.0 + sin(q.y * 6.0 + a.g * 4.0) * 0.1 * steep;', 'rc *= 1.0 + sin(q.y * 2.5 + a.g * 4.0) * 0.1 * steep * (1.0 - smoothstep(0.2, 0.8, gFoot));'],
       ['gR = 0.82;', 'gR = 0.95;'],
-      ...(D.AirLand ? [['rc = warm(rc, a.b - 0.5)', D.AirLand.RIM_TINT_STONE + ' rc = warm(rc, a.b - 0.5)']] : []),
       ['vec3(nz.x, nz.y, -nz.x) * steep * 0.8);', 'sideN * steep * 1.1);\n    gN = normalize(mix(normalize(gN), n, soft * 0.6));'],
     ]);
-    const stone = make('fly-stone', 'attribute vec4 st; varying vec4 vSt;' + LIFT_V + 'uniform sampler2D tRel0;', 'vSt = st;', HEAD + S.stoneHead + 'varying float vWay;' + (D.AirLand ? D.AirLand.RIM_GLSL : ''), sb + (D.AirLand ? D.AirLand.RIM_SHADE : ''), S.stoneLift + STONE_V);
+    const stone = make('fly-stone', 'attribute vec4 st; varying vec4 vSt;' + LIFT_V + 'uniform sampler2D tRel0;', 'vSt = st;', HEAD + S.stoneHead + 'varying float vWay;', sb, S.stoneLift + STONE_V);
     const sunk = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
     sunk.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, U);
@@ -347,8 +339,8 @@
     vec4 O = texture2D(tOut, (vW.xz - uOut.xy) * uOut.zw);
     vec3 on = normalize(vec3(O.b, sqrt(max(0.05, 1.0 - dot(O.ba, O.ba))), O.a));
     vec3 oc; outerSurf(vW, on, O.g, wdx, wdy, oc, gN, gR);
-    diffuseColor.rgb = oc; gE = vec3(0.0); gSh = gLand;`, D.AirLand ? D.AirLand.SINK : '');
-    const loose = make('fly-loose', 'attribute vec4 st; varying vec4 vSt;', 'vSt = st;', HEAD + S.stoneHead + (D.AirLand ? D.AirLand.RIM_GLSL : ''), sb, '');
+    diffuseColor.rgb = oc; gE = vec3(0.0);`, D.AirLand ? D.AirLand.SINK : '');
+    const loose = make('fly-loose', 'attribute vec4 st; varying vec4 vSt;', 'vSt = st;', HEAD + S.stoneHead, sb, '');
     const land = (key, vh, vb, fh, fb) => make(key, vh, vb, AIR_GLSL + 'uniform sampler2D tVeil; uniform float uVeil; uniform float uClock;' + fh, fb);
     const all = D.FPAirRain ? D.FPAirRain.dress({ ground, stone, loose, sunk, sunkStone, outer, land }, () => new THREE.MeshStandardMaterial({ roughness: 1 })) : { ground, stone, loose, sunk, sunkStone, outer, land };
     return D.AirYard ? D.AirYard.twins(all, () => new THREE.MeshStandardMaterial({ roughness: 1 })) : all;
@@ -410,7 +402,7 @@
             sand += sstep(-0.25, 0.03, m) * (3 + tall * 0.15);
           }
         }
-        // Mesas and buttes stand out in the open desert.
+        // Mesas and buttes stand out in the open desert only where the layered ranges are missing.
         const away = land ? 0 : sstep(500, 1000, o);
         if (away > 0) {
           const wx = x + gn(x / 200, z / 200 + 5) * 90 + gn(x / 50, z / 50) * 16, wz = z + gn(x / 200 + 31, z / 200) * 90 + gn(x / 50 + 9, z / 50) * 16;
@@ -536,19 +528,7 @@
       group.add(m);
     }
     group.add(boulders(THREE, loose, heightAt, (x, z) => ROCK[Math.min(N - 1, Math.max(0, ((z - oz) / cell) | 0)) * N + Math.min(N - 1, Math.max(0, ((x - ox) / cell) | 0))], W, H));
-    let L = null, escarp = null;
-    if (land) {
-      const under = (x, z) => {
-        const e = Math.max(-x, x - W, -z, z - H);
-        if (e <= 0) return ground.heightAt(Math.max(0, Math.min(W, x)), Math.max(0, Math.min(H, z)));
-        return e < 90 ? mix(ground.heightAt(x, z), heightAt(x, z), sstep(32, 90, e)) : heightAt(x, z);
-      };
-      L = D.AirLand.build(THREE, W, H, under, rim, land, blur);
-      escarp = D.AirLand.buildRim(THREE, W, H, under, rim, land, blur, L);
-      if (escarp) group.add(escarp.group);
-      group.add(L.group);
-    }
-    return { group, tex, rect: new THREE.Vector4(ox, oz, 1 / span, 1 / span), heightAt, land: L, escarp };
+    return { group, tex, rect: new THREE.Vector4(ox, oz, 1 / span, 1 / span), heightAt };
   }
 
   /** Fallen blocks strewn over the rock just beyond the map. */
@@ -706,8 +686,6 @@
     if (!world) return;
     world.outer.group.traverse((o) => o.geometry && o.geometry.dispose());
     world.outer.tex.dispose();
-    if (world.outer.land) world.outer.land.mat.dispose();
-    if (world.outer.escarp) world.outer.escarp.mat.dispose();
     if (world.rock) D.AirRock.dispose(world.rock);
     if (world.scrub) D.AirScrub.dispose(world.scrub);
     for (const m of Object.values(world.mats)) if (m.dispose) m.dispose();
@@ -736,19 +714,16 @@
       uSun: { value: new THREE.Vector3(0, 1, 0) },
       uOut: { value: new THREE.Vector4() }, tOut: { value: null }, uEdge: G.uMap,
       tVeil: { value: tVeil }, uVeil: { value: 0 }, uClock: { value: 0 },
-      tRim: { value: null }, uRim: { value: new THREE.Vector4() },
     });
     const mats = materials(THREE, U);
     const outer = outerWorld(THREE, tamed ? Object.assign({}, ground, { heightAt: tamed.heightAt }) : ground, map, mats.outer, mats.loose, D.AirLand ? mats.land : null);
-    if (outer.land) Object.assign(U, outer.land.U);
-    if (outer.escarp) Object.assign(U, outer.escarp.U);
     U.tOut.value = outer.tex;
     U.uOut.value.copy(outer.rect);
     const parts = ground.group.children.filter((o) => o !== ground.kit.far).map((o) => {
       o.geometry.computeBoundingBox();
       return { o, box: o.geometry.boundingBox.clone(), mat: o.material, depth: o.customDepthMaterial, cast: o.castShadow, stone: o.material === ground.kit.stone };
     });
-    world = { ground, map, U, mats, outer, parts, veil, tamed, veilNow: new Float32Array(map.width * map.height), tex: [tVeil, tF, tG].concat(tRel !== G.tRel.value ? [tRel] : [], outer.land ? [outer.land.tex] : [], outer.escarp ? [outer.escarp.tex] : [], tamed ? [tamed.drop] : []), ms: performance.now() - t0 };
+    world = { ground, map, U, mats, outer, parts, veil, tamed, veilNow: new Float32Array(map.width * map.height), tex: [tVeil, tF, tG].concat(tRel !== G.tRel.value ? [tRel] : [], tamed ? [tamed.drop] : []), ms: performance.now() - t0 };
     if (D.AirRock) world.rock = D.AirRock.build(THREE, world);
     if (D.AirScrub) world.scrub = D.AirScrub.build(THREE, world);
     return world;
@@ -834,7 +809,6 @@
       world.U.uSun.value.copy(dir);
       const veil = Math.min(1, st + s.wind * 0.08 + smog * 0.1 + wet * 0.6);
       air.uFar.value.x = 1 - Math.min(1, st * 1.5 + wet * 0.6);
-      if (world.outer.land) world.outer.land.U.uLandLow.value = (1 - sstep(0, 0.5, k)) * (1 - st * 0.8) * (1 - wet * 0.8);
       if (sky.hor.uniforms.uRange) { const R = sky.hor.uniforms.uRange.value; R.y = veil; R.z = k; }
       if (world.rock) D.AirRock.light(k, st + wet);
       if (D.AirShade) D.AirShade.light(k, st + wet);
@@ -952,8 +926,6 @@
           if (W.rock) D.AirRock.probe(W.rock).forEach(([g, m]) => add(g, m));
           if (W.scrub) D.AirScrub.probe(W.scrub).forEach(([g, m]) => add(g, m));
           for (const o of [W.outer.group.children[0], W.outer.group.children[W.outer.group.children.length - 1]]) add(o.geometry, o.material);
-          if (W.outer.land && W.outer.land.group.children[0]) probe.add(new THREE.Mesh(W.outer.land.group.children[0].geometry, W.outer.land.mat));
-          if (W.outer.escarp && W.outer.escarp.group.children[0]) probe.add(new THREE.Mesh(W.outer.escarp.group.children[0].geometry, W.outer.escarp.mat));
           add(handles.backdrop.sky.geometry, B.sky);
           add(handles.backdrop.horizon.geometry, B.hor);
           if (D.AirGust) probe.add(D.AirGust.probe(THREE));
@@ -980,7 +952,6 @@
         setup(D.FP.debug().THREE);
         worldFor(ground, g.map);
         const ride = Object.assign({}, ground, { heightAt: world.tamed ? world.tamed.rideAt : ground.rideAt });
-        if (world.outer.escarp) ride.heightAt = world.outer.escarp.ride(ride.heightAt);
         S = D.FP.command.take(owner, ride);
       } catch (e) {
         failed = true;

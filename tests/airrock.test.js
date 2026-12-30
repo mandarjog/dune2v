@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 require('./setup.js');
-for (const f of ['escarp', 'stones', 'cmdterrain', 'airland', 'airrock']) require(path.join(__dirname, '..', 'js', 'fp', f + '.js'));
+for (const f of ['stones', 'cmdterrain', 'airland', 'airrock']) require(path.join(__dirname, '..', 'js', 'fp', f + '.js'));
 
 const D = globalThis.Dune2;
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
