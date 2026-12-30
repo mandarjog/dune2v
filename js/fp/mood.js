@@ -144,6 +144,22 @@
       vec3 c = fog * mix(gHaze.rgb, vec3(1.0), 0.6 * w * w);
       return c + gHazeGlow.rgb * fwd;
     }
+    // Broad, fixed beams in the dust around a low sun. They are a function of direction only,
+    // so they stay put as the tank drives, and they add light without laying a darker band.
+    float gShafts(vec3 d){
+      float s = max(dot(d, gSun.xyz), 0.0);
+      // Only a low, warm sun throws beams, and only within about sixty degrees of it.
+      if (s < 0.5 || gHaze.w < 0.02 || gHazeGlow.r < gHazeGlow.b + 0.08) return 0.0;
+      vec3 t1 = normalize(cross(gSun.xyz, vec3(0.0, 1.0, 0.02)));
+      vec3 t2 = cross(gSun.xyz, t1);
+      float phi = atan(dot(d, t2), dot(d, t1));
+      // A few broad lanes. The shape is fixed to the sun, so it cannot crawl or flicker.
+      float beams = pow(max(sin(phi * 3.0 + 0.4), 0.0), 1.6) * 0.72 + pow(max(sin(phi * 2.0 - 1.3), 0.0), 2.2) * 0.4;
+      // Strongest in the dust between the sun and the horizon, gone across the disc itself.
+      float reach = smoothstep(0.5, 0.86, s) * (1.0 - smoothstep(0.99, 0.999, s));
+      float low = exp(-max(d.y, 0.0) * 2.6) * smoothstep(-0.16, 0.02, d.y);
+      return clamp(beams, 0.0, 1.0) * reach * low;
+    }
   `;
   const airU = {
     gHaze: { value: new Float32Array([1, 1, 1, 0]) },
@@ -188,6 +204,9 @@
 				float gSunward = max( gFacing( gDir ), 0.0 );
 				vec3 gZs = gZ * mix( vec3( 0.88, 1.02, 1.12 ), vec3( 1.0 ), max( max( gFar, gMid ), gSunward * gSunward * ( 1.0 - smoothstep( 0.3, 0.7, gSun.y ) ) ) );
 				gl_FragColor.rgb = mix( gl_FragColor.rgb, gZC, gZs );
+				// Shafts brighten the dust that is already there. They do not raise the veil.
+				float gSh = gShafts( gDir );
+				if ( gSh > 0.0 ) gl_FragColor.rgb += gHazeGlow.rgb * gSh * min( gZ, 0.28 ) * 0.22;
 			}
 			gl_FragColor.rgb = mix( gl_FragColor.rgb, gF, fogFactor );
 		} else gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
@@ -233,7 +252,9 @@ ${GROUND_AIR}${GROUND_HAZE}
       vec3 c = mix(texture2D(map, uv).rgb, texture2D(map2, uv).rgb, blend);
       c = pow(c / 0.3, vec3(1.25)) * 0.3 * gain * tint;
       float s = max(dot(d, sunDir), 0.0);
-      c += glow * glowK * (1.0 - storm) * (pow(s, 5.0) * 0.2 + pow(s, 40.0) * 0.5 + pow(s, 400.0) * 1.2 + smoothstep(0.9997, 0.99985, s) * 8.0);
+      // Kept for the command view, the flyover and the reflection map. The ground view replaces it below.
+      float gOld = glowK * (1.0 - storm) * (pow(s, 5.0) * 0.2 + pow(s, 40.0) * 0.5 + pow(s, 400.0) * 1.2 + smoothstep(0.9997, 0.99985, s) * 8.0);
+      c += glow * gOld;
       vec3 gSky = c;
       c = mix(c, fogCol, (1.0 - smoothstep(-0.02, 0.06, d.y)) * 0.85);
       c = mix(c, fogCol * (1.0 + max(d.y, 0.0) * 0.25), storm * 0.92);
@@ -241,6 +262,26 @@ ${GROUND_AIR}${GROUND_HAZE}
       c += dustGlow;
       if (rain > 0.005) c = mix(c, thunderhead(d, fogCol), rain);
       if (gOn > 0.5) {
+        // A small warm disc and a glare the color of the dust, instead of the shared white coin.
+        gSky -= glow * gOld;
+        float a2 = max(1.0 - s, 0.0);
+        float kSun = glowK * (1.0 - storm);
+        float limb = exp(-a2 * 14000.0);
+        float aure = exp(-a2 * 480.0);
+        float glare = exp(-a2 * 42.0);
+        float wide = exp(-a2 * 9.0);
+        float lum = dot(max(gSky, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));
+        float gap = smoothstep(0.05, 0.55, lum);
+        // Clouds on the sun's side of the sky take its warmth. Red stays at or above one,
+        // the blue only eases, and it is gone well before a view aimed away from the sun.
+        gSky *= mix(vec3(1.0), vec3(1.12, 1.04, 0.92), exp(-a2 * 6.0) * kSun);
+        vec3 core = mix(glow, vec3(1.0, 0.95, 0.82), 0.55);
+        vec3 aureC = mix(gHazeGlow.rgb, glow, 0.55);
+        gSky += core * limb * (0.7 + 0.85 * gap) * kSun;
+        gSky += aureC * aure * 0.7 * kSun;
+        gSky += glow * glare * 0.14 * kSun;
+        gSky += gHazeGlow.rgb * wide * (0.04 + 0.05 * gHaze.w) * kSun;
+        gSky += (gHazeGlow.rgb * 1.35 + glow * 0.28) * gShafts(d) * kSun;
         vec3 gA = gAir(fogCol, d);
         float gF = max(gFacing(d), 0.0) * glowK;
         float gTop = 0.09 + 0.06 * gF * gF;
@@ -336,6 +377,8 @@ ${GROUND_AIR}${GROUND_HAZE}
       // Low dust lies along the foot of the ranges too.
       float pool = gHaze.w * exp(-max(e, 0.0) / 0.022) * (0.75 + 0.5 * broad);
       res = mix(res, mix(gHazeC(fogCol, d), A, 0.35), 0.4 * min(pool, 1.0));
+      // The same beams cross in front of the ranges, and fade before the plain's color takes over.
+      res += gHazeGlow.rgb * gShafts(d) * glowK * (1.0 - gVeil) * 0.45;
       float foot = 1.0 - smoothstep(-0.001, 0.006, e);
       return vec4(mix(res, G, foot), mix(o.a, 1.0, foot));
     }
