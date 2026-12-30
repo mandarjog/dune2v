@@ -5,6 +5,7 @@
  * a few steps, fusses with his rifle or helmet, and after a quiet spell may sit
  * or kneel to rest. Orders, movement and nearby fighting bring him back up.
  * On the move each man carries his rifle his own way and works it with his stride.
+ * In a fight each takes his own stance, standing, crouched or kneeling, and works the bolt between shots.
  * Poses are solved on the bones after the mixer; the simulation is untouched.
  */
 (function (global) {
@@ -162,7 +163,7 @@
   }
 
   /** Solve the whole body for pose P into K.P / K.Q; the rifle goes to K.o / K.q4. */
-  function pose(P) {
+  function pose(P, body) {
     const { Q, P: W } = K;
     vecAt(W[HIPS], P, 'hip');
     const f0 = C.foot0, f1 = C.foot1;
@@ -200,6 +201,8 @@
         Q[i + 2].premultiply(lie(K.q, t.x, t.z, 1));
       }
     }
+
+    if (body) return;
 
     // Rifle and right arm.
     const drop = Math.min(sink, 0.2) - lift;
@@ -799,6 +802,7 @@
     if (m.dodge) m.dodge.on = false;
     m.low = 0; m.rest = null; m.act = null; m.w = 0; m.planted = false; m.tilt = 0;
     if (m.gait) m.gait.w = 0;
+    dropFight(m);
     m.s.holder.position.x = m.x; m.s.holder.position.z = m.z; m.s.holder.rotation.y = m.yaw;
     if (m.ss[0].at) m.ss[0].at.x = null;
     unmount(m);
@@ -1022,13 +1026,13 @@
     const want = q.busy && m.low <= 0 ? clamp(wrap(m.tyaw - m.yaw) * 0.7, -0.8, 0.8) : 0;
     m.lead += (want - m.lead) * (1 - Math.exp(-dt * 12));
     if (Math.abs(m.lead) < 0.003 && want === 0) { m.lead = 0; return; }
-    if (m.w >= 1) return;
+    if (m.w >= 1 || (m.fight && m.fight.w > 0 && m.fight.k >= 1)) return;
     if (!m.posed) {
       for (let i = 0; i < NB; i++) m.saved[i].copy(m.bones[i].quaternion);
       m.savedHip.copy(m.bones[0].position);
       m.posed = true;
     }
-    const k = m.lead * (1 - ease(m.w));
+    const k = m.lead * (1 - ease(m.w)) * (m.fight && m.fight.w > 0 ? 1 - m.fight.k : 1);
     // Turn each joint about the upright, whatever way its parent is twisted.
     const up = K.q3.copy(m.bones[HIPS].quaternion);
     for (let i = SPINE; i <= HEAD; i++) {
@@ -1102,6 +1106,7 @@
     const r = reactor(m), amp = k * (m.s.heavy ? 1.6 : 1) * rr(0.85, 1.15);
     knock(r, KICK, amp);
     knock(r, ROCK, amp);
+    loosed(m);
   }
 
   /** Struck by a round travelling along (dx, dz) in asset space. */
@@ -1285,7 +1290,8 @@
 
     // A man sitting or running gives less.
     const g = 1 - 0.6 * ease(m.low) * ease(m.w);
-    const st = ease(r.stand) * g * (1 - ease(m.low));
+    const F = m.fight, knelt = F && F.w > 0 ? F.k : 0;
+    const st = ease(r.stand) * g * (1 - ease(m.low)) * (1 - (knelt ? knelt * Math.min(0.85, F.down * 0.8) : 0));
     const kick = x[KICK], rock = x[ROCK], hunch = x[HUNCH] * g, duck = x[DUCK] * g, shy = x[SHY] * g;
     const jx = x[JOLTX] * g, jz = x[JOLTZ] * g, tw = x[TWIST] * g;
     const upper = lerp(0.6, 1, r.stand);
@@ -1371,7 +1377,7 @@
 
   /** Set each foot of a clip onto the ground beneath it. The body stays upright. */
   function footing(m, dt, moving) {
-    if (G0.w <= 0 || m.w >= 1) { m.sink = undefined; return; }
+    if (G0.w <= 0 || m.w >= 1 || (m.fight && m.fight.w > 0 && m.fight.k >= 1)) { m.sink = undefined; return; }
     const { P, Q } = K, B = m.bones;
     if (!K.sole) { K.sole = [new T.Vector3(), new T.Vector3()]; K.soleQ = [new T.Quaternion(), new T.Quaternion()]; }
     P[0].copy(B[0].position); Q[0].copy(B[0].quaternion);
@@ -1600,6 +1606,390 @@
       m.bones[0].position.addScaledVector(hip, k);
       return out;
     };
+  }
+
+  // ---------- in a fight ----------
+  // Each man who halts to fire takes up a stance of his own, unlike his mate's, and
+  // works his rifle between shots. Laid over the clip; the legs of a runner are left alone.
+
+  // hip, hipR, chestR, then per foot its place, turn and knee; `down` is how low it sits,
+  // `knee` how far he bears on his right knee, `brace` how far the left elbow seeks the left knee.
+  const STANCES = {
+    // On his feet, bladed, leaning into the shot.
+    stand: { hip: [0, 0.875, 0.0], hipR: [-0.6, 0.08, 0], chestR: [-0.72, 0.16, 0],
+      f0: [0.1, ANKLE, 0.24], f1: [-0.17, ANKLE, -0.2], r0: [-0.15, 0, 0], r1: [-0.95, 0, 0],
+      k0: [-0.05, 0, 1], k1: [-0.75, 0, 0.7], down: 0, knee: 0, brace: 0 },
+    // Hunched in a wide half crouch, weight forward.
+    crouch: { hip: [0, 0.7, -0.08], hipR: [-0.4, 0.28, 0], chestR: [-0.62, 0.42, 0],
+      f0: [0.17, ANKLE, 0.24], f1: [-0.2, ANKLE + 0.02, -0.24], r0: [0.05, 0, 0], r1: [-0.7, 0.18, 0],
+      k0: [0.2, 0, 1], k1: [-0.6, 0, 0.8], down: 0.5, knee: 0, brace: 0.2 },
+    // Down on the right knee, left elbow over the raised knee.
+    kneel: { hip: [0, 0.515, -0.04], hipR: [-0.35, 0.2, 0], chestR: [-0.62, 0.4, 0],
+      f0: [0.08, ANKLE, 0.32], f1: [-0.2, 0.19, -0.44], r0: [0, 0, 0], r1: [-0.2, 1.1, 0],
+      k0: [-0.1, 0.7, 1], k1: [-0.35, -1, 0.5], down: 1, knee: 1, brace: 1 },
+    // Sat back on the right heel, folded low over the rifle.
+    heel: { hip: [-0.02, 0.45, -0.18], hipR: [-0.3, 0.32, 0], chestR: [-0.58, 0.58, 0],
+      f0: [0.1, ANKLE, 0.28], f1: [-0.14, 0.17, -0.44], r0: [0.1, 0, 0], r1: [-0.1, 1.35, 0],
+      k0: [-0.05, 0.9, 1], k1: [-0.35, -0.35, 1], down: 1.2, knee: 1, brace: 1 },
+  };
+  const STANCE_W = [['kneel', 5], ['crouch', 3], ['stand', 2.6], ['heel', 1.1]];
+  const ramp = (u, a, b) => ease((u - a) / (b - a));
+  const bell = (u, a, b, c, d) => ramp(u, a, b) * (1 - ramp(u, c, d));
+
+  function fighter(m) {
+    if (m.fight) return m.fight;
+    const h = (k) => { const v = Math.sin(m.ph * 7.13 + k * 31.7) * 43758.5453; return v - Math.floor(v); };
+    const geo = m.s.rifle.geometry;
+    let len = m.s.heavy ? 1.17 : 0.8;
+    if (!m.s.heavy && geo) { if (!geo.boundingBox) geo.computeBoundingBox(); len = clamp(geo.boundingBox.max.z - 0.26, 0.6, 1.1); }
+    return (m.fight = {
+      w: 0, on: false, kind: 'stand', from: 'stand', to: 'stand', want: 'stand', mix: 1, wait: 0, stay: 0, rise: 0,
+      act: null, next: null, t: 0, dur: 1, cut: 1, since: 9, rounds: 3 + Math.floor(h(1) * 6), last: null, side: 1, glance: 0,
+      down: 0, knee: 0, brace: 0, tread: 0, trod: 0, trodWay: 1, len, tip: new T.Vector3(), held: false,
+      // His own way of holding any stance.
+      lean: (h(2) - 0.5) * 0.12, twist: (h(3) - 0.5) * 0.2, wide: h(4) * 0.05, elbow: h(5), lag: h(6), pace: 0.85 + h(7) * 0.35,
+      sway: 0, swayTo: 0, swayIn: h(8) * 2, aimX: 0, aimY: 0, aimTX: 0, aimTY: 0,
+      P: new Float32Array(NC),
+    });
+  }
+
+  function dropFight(m) {
+    const F = m.fight;
+    if (!F) return;
+    F.w = 0; F.on = false; F.act = F.next = null; F.down = F.knee = F.rise = 0; F.held = false;
+  }
+
+  function mateOf(m) {
+    for (const o of m.ss) if (o !== m.s && o.holder.visible && o.idle && o.idle.fight && o.idle.fight.on) return o.idle;
+    return null;
+  }
+
+  /** A stance unlike his mate's and unlike the one he leaves. The man in front goes low more often. */
+  function pickStance(m, F, not) {
+    const o = mateOf(m);
+    let front = 0;
+    for (const s of m.ss) if (s !== m.s && s.holder.visible && s.idle) front = s.idle.z - m.z; // root -z is ahead
+    let tot = 0;
+    const W = STANCE_W.map(([k, w]) => {
+      if (k === not || (o && (o.fight.want === k || (STANCES[k].knee && STANCES[o.fight.want].knee)))) return 0;
+      const low = STANCES[k].knee;
+      if (front > 0.5) w *= low ? 2.2 : 0.6; else if (front < -0.5) w *= low ? 0.5 : 1.6;
+      if (m.s.heavy) w *= low ? 2 : k === 'stand' ? 0.3 : 1;
+      tot += w;
+      return w;
+    });
+    let r = rnd() * tot;
+    for (let i = 0; i < W.length; i++) if (W[i] > 0 && (r -= W[i]) <= 0) return STANCE_W[i][0];
+    return o && o.fight.want === 'stand' ? 'crouch' : 'stand';
+  }
+
+  function takeStance(F, kind, now) {
+    if (kind === F.to && !now) return;
+    if (now) { F.from = F.to = kind; F.mix = 1; return; }
+    if (F.mix < 1) return; // finish the one under way
+    F.from = F.to; F.to = kind; F.mix = 0;
+  }
+
+  /** Whether squad q is in a fight. Men firing without an attack order keep at it between shots. */
+  function engaged(q, u, game, aiming, dt) {
+    const cd = (u.weapon && u.weapon.cooldownLeft) || 0, k = 1 / clamp(Number(game.speedMult) || 1, 0.25, 4);
+    const now = (q.clock || 0) + dt;
+    if (q.cd !== undefined && cd > q.cd + 0.05) { q.gap = clamp(cd * k, 0.5, 8); q.fired = now; }
+    q.due = cd * k;
+    if (aiming) q.fought = now;
+    else if (q.fought === undefined) return false;
+    const since = now - q.fought;
+    return aiming || since < 1.2 || (now - q.fired < q.gap + 0.8 && since < 6);
+  }
+
+  /** Man m has just fired. Choose what he does before the next round. */
+  function loosed(m) {
+    const F = fighter(m);
+    if (!F.on) { F.owed = true; return; }
+    F.owed = false;
+    F.since = 0;
+    if (F.act) F.cut = Math.min(F.cut, 0.999);
+    const q = m.ss[0].squadIdle;
+    const room = (m.i ? (q.gap || 2.4) : q.due) - 0.35 - (m.i ? 0.25 : 0.5);
+    F.next = null;
+    if (room < 0.7) return;
+    const o = mateOf(m), theirs = o && (o.fight.act || o.fight.next);
+    let act;
+    if (--F.rounds <= 0 && room > 1.25 && theirs !== 'reload') { act = 'reload'; F.rounds = m.s.heavy ? 3 + Math.floor(rnd() * 2) : 5 + Math.floor(rnd() * 3); }
+    else {
+      const r = rnd();
+      act = r < 0.55 ? 'bolt' : r < 0.85 ? 'peer' : 'settle';
+      if (act === theirs || (act === F.last && act !== 'bolt')) act = act === 'bolt' ? 'peer' : 'bolt';
+      if (act === theirs) act = 'settle';
+    }
+    F.next = act;
+    F.ndur = Math.min(room, act === 'reload' ? 1.9 : act === 'bolt' ? rr(0.95, 1.25) : rr(1.1, 1.5));
+    F.aimTX = rr(-0.025, 0.025); F.aimTY = rr(-0.015, 0.012);
+  }
+
+  function stanceBody(P, F, m) {
+    const A = STANCES[F.from], B = STANCES[F.to], k = ease(F.mix), r = ease(F.rise);
+    const mix = (n, key, up) => {
+      const a = A[key], b = B[key], i = C[n];
+      // A man getting up or caught in a wide turn comes part way back to his feet.
+      const S = STANCES.stand[key];
+      for (let j = 0; j < 3; j++) P[i + j] = lerp(lerp(a[j], b[j], k), S[j], r);
+      if (up && F.mix < 1) {
+        const d = Math.hypot(a[0] - b[0], a[2] - b[2]);
+        P[i + 1] += Math.sin(Math.PI * ramp(F.mix, up > 0 ? 0.05 : 0.3, up > 0 ? 0.65 : 0.95)) * Math.min(0.07, d * 0.3);
+      }
+    };
+    mix('hip', 'hip'); mix('hipR', 'hipR'); mix('chestR', 'chestR');
+    mix('foot0', 'f0', 1); mix('foot1', 'f1', -1); mix('footR0', 'r0'); mix('footR1', 'r1'); mix('knee0', 'k0'); mix('knee1', 'k1');
+    F.down = lerp(lerp(A.down, B.down, k), 0, r);
+    F.knee = lerp(lerp(A.knee, B.knee, k), 0, r);
+    F.brace = lerp(lerp(A.brace, B.brace, k), 0, r);
+    const mid = F.mix < 1 ? Math.sin(Math.PI * F.mix) * Math.min(1, Math.abs(A.down - B.down) * 1.5 + 0.2) : 0;
+    add(P, 'chestR', 1, F.lean + mid * 0.18);
+    add(P, 'chestR', 0, F.twist);
+    add(P, 'hipR', 0, F.twist * 0.6);
+    add(P, 'foot0', 0, F.wide); add(P, 'foot1', 0, -F.wide);
+    // Turning on the spot, he lifts one foot and then the other.
+    const tread = F.tread * (1 - F.knee);
+    if (tread > 0.01) {
+      const a = Math.sin(F.trod);
+      for (let f = 0; f < 2; f++) {
+        const up = Math.max(0, f ? -a : a) * tread;
+        P[C.foot0 + f * 3 + 1] += up * 0.09;
+        P[C.footR0 + f * 3 + 1] += up * 0.2;
+        P[C.footR0 + f * 3] += F.trodWay * up * 0.3;
+      }
+      add(P, 'hip', 0, -a * 0.02 * tread);
+    }
+  }
+
+  /** Advance one fighting man. `runs` when he is on the move. */
+  function fightStep(m, dt, q, runs, dist, fresh) {
+    const hot = q.fight && !runs && m.low <= 0.05 && dist < 66;
+    if (!hot && (!m.fight || m.fight.w <= 0)) { if (m.fight) m.fight.on = m.fight.owed = false; return; }
+    const F = fighter(m);
+    if (hot && !F.on) {
+      F.on = true;
+      F.want = F.pin || pickStance(m, F, null);
+      F.stay = rr(6, 13);
+      if (F.w <= 0) {
+        F.act = F.next = null; F.since = 9; F.rise = 0; F.cut = 1;
+        if (fresh || F.pin) { takeStance(F, F.want, true); F.wait = 0; if (fresh) F.w = 1; }
+        else { takeStance(F, 'stand', true); F.wait = 0.1 + F.lag * 0.6 + rr(0, 0.4); }
+      }
+    }
+    if (!hot) F.on = false;
+    if (F.owed) { F.owed = false; if (hot) loosed(m); }
+
+    const far = 1 - ease((dist - 54) / 10);
+    if (hot) {
+      F.w = Math.min(1, F.w + dt / (0.3 + F.lag * 0.15));
+      // Swinging far round to a new target, a kneeling man comes up off his knee.
+      const miss = Math.abs(wrap(m.tyaw - m.yaw));
+      if (miss > 0.9) F.swing = 1; else if (miss < 0.12) F.swing = 0;
+      F.rise = toward(F.rise, F.swing ? 0.75 : 0, dt / (F.swing ? 0.35 : 0.7));
+      if ((F.wait -= dt) <= 0) {
+        if (F.pin) F.want = F.pin;
+        else if ((F.stay -= dt) < 0 && !F.act) { F.want = pickStance(m, F, F.want); F.stay = rr(7, 15); }
+        takeStance(F, F.want);
+      }
+    } else {
+      F.swing = 0;
+      if (F.act) F.cut = Math.min(F.cut, 0.999);
+      F.next = null;
+      if (runs) {
+        F.rise = toward(F.rise, 1, dt / 0.35);
+        F.w = Math.max(0, F.w - dt / (F.down > 0.3 ? 0.5 : 0.4));
+      } else {
+        // The fight is over: get up, then hand over to whatever comes next.
+        F.rise = toward(F.rise, 1, dt / 0.7);
+        if ((F.rise > 0.6 || F.down < 0.1) && (q.busy || m.w > 0.5)) F.w = Math.max(0, F.w - dt / 0.5);
+        else if (F.rise >= 1 && (F.idleFor = (F.idleFor || 0) + dt) > 1.5) F.w = Math.max(0, F.w - dt / 0.5);
+      }
+    }
+    if (hot) F.idleFor = 0;
+    F.k = ease(F.w) * far;
+    if (F.w <= 0) { dropFight(m); if (m.w <= 0) unmount(m); return; }
+    if (F.mix < 1) F.mix = Math.min(1, F.mix + dt / (0.75 / F.pace));
+    const spin = runs ? 0 : Math.abs(m.spin);
+    F.tread = toward(F.tread, ease((spin - 0.8) / 2), dt * 6);
+    if (F.tread > 0) { F.trod = (F.trod + dt * (9 + Math.min(spin, 6) * 1.5)) % TAU; if (spin > 0.5) F.trodWay += (Math.sign(m.spin) - F.trodWay) * Math.min(1, dt * 10); }
+
+    // Between shots.
+    F.since += dt;
+    if (F.next && F.since > 0.35 && !F.act) {
+      F.act = F.last = F.next; F.next = null; F.t = 0; F.dur = F.ndur; F.cut = 1;
+      F.side = rnd() < 0.5 ? -1 : 1; F.glance = rr(0.35, 0.65);
+    }
+    if (F.act) {
+      F.t += dt;
+      if (!m.i && q.due > 0 && q.due < 0.3 && F.dur - F.t > q.due) F.cut = Math.min(F.cut, 0.999);
+      if (F.cut < 1) F.cut = Math.max(0, F.cut - dt / 0.2);
+      if (F.t >= F.dur || F.cut <= 0) { F.act = null; F.cut = 1; }
+    }
+    if ((F.swayIn -= dt) < 0) { F.swayIn = rr(1.5, 4); F.swayTo = rr(-1, 1); }
+    const ks = 1 - Math.exp(-dt * 2.5);
+    F.sway += (F.swayTo - F.sway) * ks;
+    F.aimX += (F.aimTX - F.aimX) * ks; F.aimY += (F.aimTY - F.aimY) * ks;
+  }
+
+  /** Solve the fighting pose into K.P / K.Q, rifle at K.o / K.q4. */
+  function fightPose(m, F) {
+    const P = F.P, { Q, P: W } = K;
+    common(P);
+    stanceBody(P, F, m);
+    const u = F.act ? F.t / F.dur : 0, c = F.act ? ease(F.cut) : 0;
+    let off = 0, load = 0, hand = 0, glance = 0, nod = 0, cant = 0, lift = 0;
+    let hx = -0.06, hy = 0.07, hz = 0.0, pouch = 0;
+    if (F.act === 'bolt') {
+      // Off the cheek a little; up, back, home and down with the bolt.
+      off = 0.6 * bell(u, 0, 0.2, 0.75, 1) * c;
+      cant = 0.5 * bell(u, 0.05, 0.25, 0.7, 0.95) * c;
+      hand = bell(u, 0.08, 0.26, 0.74, 0.92) * c;
+      const up = bell(u, 0.26, 0.36, 0.64, 0.74), back = bell(u, 0.36, 0.48, 0.52, 0.64);
+      hx = -0.09 + up * 0.04; hy = 0.09 + up * 0.07; hz = 0.02 - back * 0.13;
+      nod = 0.12 * off;
+      // The body gives a little with each stroke.
+      add(P, 'chestR', 0, -0.1 * back * c);
+      add(P, 'chestR', 1, -0.04 * back * c);
+    } else if (F.act === 'peer') {
+      // Rifle down from the cheek to look over it along the line.
+      off = bell(u, 0, 0.25, 0.7, 1) * c;
+      glance = F.side * F.glance * bell(u, 0.15, 0.35, 0.6, 0.8) * c;
+      nod = -0.1 * off;
+      lift = off;
+    } else if (F.act === 'settle') {
+      // Takes a fresh seat in the shoulder.
+      off = 0.35 * bell(u, 0, 0.3, 0.45, 0.8) * c;
+      add(P, 'chestR', 2, 0.06 * F.side * bell(u, 0.1, 0.35, 0.5, 0.9) * c);
+      glance = F.side * 0.12 * off * 2;
+    } else if (F.act === 'reload') {
+      // Rifle across the chest, a clip from the belt pouch, thumbed home, bolt shut.
+      load = bell(u, 0, 0.18, 0.8, 1) * c;
+      hand = bell(u, 0.08, 0.2, 0.8, 0.92) * c;
+      pouch = bell(u, 0.2, 0.34, 0.4, 0.54);
+      const press = Math.max(0, Math.sin(ramp(u, 0.54, 0.7) * Math.PI * 2));
+      const shut = ramp(u, 0.7, 0.8);
+      hx = lerp(-0.02, -0.06, shut); hy = 0.13 - press * 0.05 - shut * 0.04; hz = lerp(0.06, -0.06, ramp(u, 0.12, 0.2)) + shut * 0.08 + ramp(u, 0.4, 0.54) * 0.1;
+      nod = 0.4 * load;
+    }
+    const breath = Math.sin(m.breath * 1.4) * (1 + m.wind);
+    const lead = m.lead;
+    add(P, 'hip', 0, F.sway * 0.025 * (1 - F.knee * 0.6));
+    add(P, 'hip', 1, -0.006 * breath + lift * 0.03 * (F.knee ? 0.5 : 1));
+    add(P, 'chestR', 0, lead * 0.4 + glance * 0.3 + load * 0.3);
+    add(P, 'chestR', 1, -breath * 0.015 - off * 0.08 + load * 0.06);
+    add(P, 'chestR', 2, -F.sway * 0.03);
+    const aimYaw = F.aimX + lead * 0.6;
+    const weld = 1 - Math.max(off, load);
+    put(P, 'headR', aimYaw + glance + load * 0.25 - 0.08 * weld, 0.06 + 0.1 * weld + nod + F.knee * 0.04, 0.16 * weld + m.style.tilt * 0.5);
+
+    const kn = G0.kneel;
+    G0.kneel = F.knee * G0.w;
+    pose(P, true);
+    G0.kneel = kn;
+
+    if (!K.fv) K.fv = [0, 1, 2, 3, 4, 5, 6, 7].map(() => new T.Vector3());
+    const [dir, upv, g, tgt, pole, alt, altD, side] = K.fv;
+    const ri = ARM[1], li = ARM[0];
+    place(ri); place(li);
+    const S = W[ri], H = W[HEAD], Ch = W[CHEST];
+
+    // Shouldered: butt in the pocket, sights under the right eye.
+    dir.set(Math.sin(aimYaw) + glance * 0.35, F.aimY + breath * 0.004 - off * 0.24, Math.cos(aimYaw)).normalize();
+    side.set(dir.z, 0, -dir.x).normalize();
+    g.copy(S).lerp(H, 0.45);
+    g.y = Math.max(S.y + 0.03, H.y - 0.1) - off * 0.17;
+    g.addScaledVector(dir, 0.31 - off * 0.03);
+    upv.set(0, 1, 0).addScaledVector(side, cant);
+    if (load > 0) {
+      altD.set(0.55, 0.3, 0.78).normalize();
+      alt.set(-0.06, -0.06, 0.27).applyQuaternion(rot(K.q, P[C.chestR] * 0.5, P[C.chestR + 1] * 0.5, 0)).add(Ch);
+      g.lerp(alt, load); dir.lerp(altD, load).normalize();
+      upv.lerp(tgt.set(-0.35, 1, 0.1), load);
+    }
+    gunFrame(K.q4, dir, upv);
+    // Keep the fore-end within the left hand's reach.
+    const L = K.limbs[li], most = (L.l1 + L.l2) * lerp(0.93, 0.86, F.brace);
+    const fore = lerp(0.25 - 0.04 * F.brace, 0.3, load);
+    tgt.set(0.03, 0.0, fore).applyQuaternion(K.q4).add(g).sub(W[li]);
+    const over = tgt.length() - most;
+    if (over > 0) g.addScaledVector(tgt.normalize(), -over);
+    K.o.copy(g);
+
+    // Right arm, on the grip or working the bolt.
+    K.q2.copy(K.q4).multiply(K.handQ);
+    const wrist = K.f.copy(K.gunP).applyQuaternion(K.q2).negate().add(g);
+    pole.set(-1, lerp(-0.8, -0.2, F.elbow) * weld - (1 - weld) * 0.9, -0.15);
+    if (hand > 0) {
+      alt.set(hx, hy, hz).applyQuaternion(K.q4).add(g);
+      if (pouch > 0) alt.lerp(tgt.set(-0.1, 0.1, 0.17).applyQuaternion(Q[HIPS]).add(W[HIPS]), pouch);
+      // The wrist trails the fingers.
+      tgt.subVectors(alt, S).normalize();
+      alt.addScaledVector(tgt, -0.08);
+      alt.y += 0.02;
+      wrist.lerp(alt, hand);
+      pole.lerp(tgt.set(-1, -0.1 - pouch * 0.5, -0.4), hand);
+    }
+    solve(ri, wrist, pole);
+    if (hand > 0) Q[ri + 2].slerpQuaternions(K.q2, K.q3.setFromAxisAngle(K.limbs[ri].axis, -0.6).premultiply(Q[ri + 1]), hand);
+    else Q[ri + 2].copy(K.q2);
+
+    // Left arm under the fore-end, elbow drawn down over a raised knee.
+    tgt.set(0.03, 0.0, fore).applyQuaternion(K.q4).add(g);
+    pole.set(0.4, -1, 0);
+    if (F.brace > 0) pole.lerp(alt.subVectors(W[LEG[0] + 1], W[li]).normalize(), 0.9 * F.brace * (1 - load));
+    solve(li, tgt, pole);
+    K.a.copy(K.limbs[li].axis).applyQuaternion(Q[li + 1]);
+    K.b.set(-0.6, 0.7, 0.3).normalize().applyQuaternion(K.q4);
+    K.a.lerp(K.b, 0.6).normalize();
+    K.b.copy(K.limbs[li].axis).applyQuaternion(Q[li + 1]);
+    Q[li + 2].premultiply(K.q.setFromUnitVectors(K.b, K.a));
+  }
+
+  function fightApply(m) {
+    const F = m.fight;
+    if (!F || F.w <= 0) return;
+    const s = m.s, w = F.k;
+    if (w <= 0) { if (F.held && m.w <= 0) unmount(m); F.held = false; return; }
+    F.held = true;
+    keepPose(m);
+    fightPose(m, F);
+    for (let i = 0; i < NB; i++) {
+      const q = i ? K.q.copy(K.Q[PARENT[i]]).invert().multiply(K.Q[i]) : K.Q[0];
+      if (w >= 1) m.bones[i].quaternion.copy(q); else m.bones[i].quaternion.slerp(q, w);
+    }
+    m.bones[0].position.lerp(K.P[0], w);
+    const ri = ARM[1] + 2, hq = K.q.copy(K.Q[ri]).invert();
+    K.a.subVectors(K.o, K.P[ri]).applyQuaternion(hq);
+    K.q2.multiplyQuaternions(hq, K.q4);
+    if (m.w <= 0) { s.rifle.position.lerpVectors(K.gunP, K.a, w); s.rifle.quaternion.slerpQuaternions(K.gunQ, K.q2, w); }
+    else { s.rifle.position.lerp(K.a, w); s.rifle.quaternion.slerp(K.q2, w); }
+    const low = Math.min(1, F.down) * w;
+    if (m.w <= 0 || low > 0) { s.shade.scale.set(1 + low * 0.12, 1, 1 + low * 0.25); s.shade.position.z = -0.06; }
+    F.tip.set(0, 0.07, F.len).applyQuaternion(K.q4).add(K.o);
+  }
+
+  /** Where the barrel ends in the pose finally shown, recoil and all. */
+  function barrelEnd(m, F) {
+    const { P, Q } = K, B = m.bones, ri = ARM[1] + 2;
+    P[0].copy(B[0].position); Q[0].copy(B[0].quaternion);
+    for (const i of SPINE_ARM) { place(i); Q[i].multiplyQuaternions(Q[PARENT[i]], B[i].quaternion); }
+    K.q.multiplyQuaternions(Q[ri], m.s.rifle.quaternion);
+    F.tip.set(0, 0.07, F.len).applyQuaternion(K.q).add(K.a.copy(m.s.rifle.position).applyQuaternion(Q[ri])).add(P[ri]);
+  }
+  const SPINE_ARM = [SPINE, CHEST, ARM[1], ARM[1] + 1, ARM[1] + 2];
+
+  /** Put the squad's flash on the end of the first man's barrel. */
+  function flashAt(q, lead) {
+    const m = lead.idle, F = m.fight, p = q.muzzle.position;
+    if (q.mzy === undefined) q.mzy = p.y;
+    if (!F || F.w <= 0 || !F.held) { p.x = m.x + q.mzx; p.y = q.mzy; p.z = m.z + q.mzz; return; }
+    const h = lead.holder, w = F.k;
+    if (m.posed) barrelEnd(m, F);
+    p.x = lerp(m.x + q.mzx, toRootX(m, F.tip.x, F.tip.z), w);
+    p.z = lerp(m.z + q.mzz, toRootZ(m, F.tip.x, F.tip.z), w);
+    p.y = lerp(q.mzy, h.position.y + F.tip.y * h.scale.y, w);
   }
 
   // ---------- keeping clear of hulls ----------
@@ -2087,6 +2477,8 @@
       if (dist > FAR + (lead.squadIdle && lead.squadIdle.on ? 6 : 0)) {
         if (lead.squadIdle && lead.squadIdle.on) {
           lead.squadIdle.on = lead.squadIdle.aside = false;
+          const q0 = lead.squadIdle;
+          if (q0.muzzle && q0.mzy !== undefined) q0.muzzle.position.y = q0.mzy;
           leaveNear(ss, lead.squadIdle, root);
         }
         holdAfar(ss, root, lead.afar && lead.afar.paced ? 0 : Math.min(dt, 0.25));
@@ -2103,6 +2495,7 @@
       }
       if (!q.on) { q.cd = undefined; q.yaw = root.rotation.y; q.px = root.position.x; q.pz = root.position.z; q.swung = 0; comeNear(ss, q, root); }
       q.on = true;
+      if (fresh) q.fought = q.fired = undefined;
       dt = Math.min(dt, 0.25);
       const swing = wrap(root.rotation.y - q.yaw);
       if (swing) holdGround(ss, q, swing);
@@ -2112,6 +2505,7 @@
       survey(game, q, dt);
       if ((q.scan -= dt) <= 0) { q.scan = rr(0.4, 0.6); danger(q, u, game, root); }
       if (u.hp < q.hp - 0.01 || aiming) q.alert = 8;
+      q.fight = engaged(q, u, game, aiming, dt);
       feel(ss, q, u, game, root, u.hp < q.hp - 0.01 ? q.hp - u.hp : 0, dt);
       q.hp = u.hp;
 
@@ -2129,7 +2523,7 @@
       const o = u.order;
       // Escorts waiting beside a parked leader may idle once they have settled.
       const ordered = !!o && !((o.type === 'follow' || u.stuck) && q.since > 4 && q.still > 3);
-      q.busy = moving || aiming || ordered || q.still < 0.6;
+      q.busy = moving || aiming || ordered || q.still < 0.6 || (q.fight && !moving);
 
       const near = dist < NEAR;
       q.c = c; q.sn = sn; q.dx = X; q.dz = Z;
@@ -2165,7 +2559,11 @@
         // The man whose muzzle flashes keeps his rifle up while he is firing.
         if (s === lead && aiming && q.clock - q.shotAt < 5 && s.cur !== 'rifle-reload' && (s.still + dt * m.rate) % 9 > 6.2) s.still = 0;
         const runs = aside ? m.dodge.go : moving;
-        D.FPSoldiers.update(s, runs ? dt : dt * m.rate, aside ? (runs ? Math.max(0.3, m.dodge.sp) : 0) : speed, aiming);
+        fightStep(m, dt, q, runs, dist, fresh);
+        const fights = !!m.fight && m.fight.w > 0;
+        // Under the fighting pose the clip stays on the aim.
+        if (fights && !runs && (s.still + dt * m.rate) % 9 > 6.2) s.still = 0;
+        D.FPSoldiers.update(s, runs ? dt : dt * m.rate, aside ? (runs ? Math.max(0.3, m.dodge.sp) : 0) : speed, aiming || (fights && !runs));
         // Mates setting off together do not march in step.
         if (s.cur !== was) { const a = s.actions[s.cur]; a.time = rnd() * a.getClip().duration; }
         standOn(m, q, terrain, dist);
@@ -2173,6 +2571,7 @@
         if (m.w > 0) apply(m);
         strideLife(m, dt, runs, q, aiming, dist);
         leadTurn(m, dt, q);
+        if (fights) fightApply(m);
         react(m, dt, q);
       }
       if (away && !q.marked) {
@@ -2184,7 +2583,7 @@
         q.muzzle = root.getObjectByName('muzzle') || null;
         if (q.muzzle) { q.mzx = q.muzzle.position.x - lead.idle.slotX; q.mzz = q.muzzle.position.z - lead.idle.slotZ; }
       }
-      if (q.muzzle) { q.muzzle.position.x = lead.idle.x + q.mzx; q.muzzle.position.z = lead.idle.z + q.mzz; }
+      if (q.muzzle) flashAt(q, lead);
       if (lead.at && lead.at.x === null) D.FPSoldiers.plant(ss, root, terrain, dist);
     },
 
@@ -2201,7 +2600,7 @@
         q.swung = (q.swung || 0) + swing;
         q.yaw = root.rotation.y;
         q.c = Math.cos(q.yaw); q.sn = Math.sin(q.yaw);
-        if (q.muzzle) { q.muzzle.position.x = lead.idle.x + q.mzx; q.muzzle.position.z = lead.idle.z + q.mzz; }
+        if (q.muzzle) flashAt(q, lead);
         return;
       }
       holdAfar(ss, root, Math.max(0, Math.min(dt, 0.25)));
@@ -2242,6 +2641,15 @@
       if (m.folk) folk.delete(m.folk);
       easeOut(m); restore(m); unmount(m); calm(m);
       m.w = 0; m.low = 0;
+      dropFight(m);
+    },
+
+    /** For inspection: hold a fighting man in one stance, and start what he does between shots. */
+    drill(s, kind, act) {
+      if (!s.idle) return;
+      const F = fighter(s.idle);
+      if (kind) { F.pin = kind === 'any' ? null : kind; if (F.pin) { F.want = F.pin; F.wait = 0; } }
+      if (act) { F.act = null; F.next = act; F.ndur = act === 'reload' ? 1.9 : act === 'bolt' ? 1.1 : 1.3; F.since = 1; F.stay = 99; }
     },
 
     /** For inspection: put a man straight into an action or resting posture. */
