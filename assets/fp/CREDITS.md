@@ -63,6 +63,7 @@ Smoke and fire flipbooks (smoke_wisps.jpg, fire_flames.jpg, blast_fire.jpg, plum
 - plume_smoke: billows composed from Explosion01-light-nofire, Explosion00 and Explosion02
 - plume_fire: Flame02, SmallFlame01, Flame03-hollow
 - dust_field: loose billows of dust composed from Explosion01-light-nofire, Explosion00 and Explosion02
+- dust_trail: upright billows of dust seen from the side, composed from the same sequences
 
 Desert scrub (scrub_diff.jpg, scrub_mask.jpg) is baked from [Poly Haven](https://polyhaven.com) models, CC0: searsia_burchellii, searsia_lucida, wild_rooibos_bush and grass_medium_02.
 

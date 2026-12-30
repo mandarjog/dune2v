@@ -1818,6 +1818,7 @@
     const dx = d.x * dirSign, dz = d.z * dirSign;
     const half = v.info.half * 0.75;
     if (cmd && cmd.air && D.AirDust) D.AirDust.feed(v, x, y, z, dx, dz, mps, speed01);
+    if (!cmd && !st.flight && fx.dustTrail) fx.dustTrail(v, x, y, z, dx, dz, mps, speed01, isMe);
     if (speed01 > 0.15 && dist < 160 && ground !== 'paved') {
       v.dust -= dt;
       if (v.dust <= 0) {

@@ -200,6 +200,7 @@
   const AIR = D.FPBlastFire && D.FPAirFire ? D.FPAirFire : null;
   const PLUME = FUEL && D.FPPlume ? D.FPPlume : null;
   const WAKE = PLUME && AIR && D.AirDust ? D.AirDust : null;
+  const TRAIL = FUEL && D.FPDustTrail ? D.FPDustTrail : null;
 
   const CLOUD_VERT = `
     attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iA; attribute vec4 iB; attribute vec4 iC; attribute vec4 iD;
@@ -207,7 +208,7 @@
     varying vec4 vCol; varying vec2 vUv; varying vec3 vSun; varying float vUp; varying float vH;
     varying vec4 vK; varying float vAhead; varying vec2 vQ; varying vec4 vC; varying vec4 vT;
     varying vec4 vD; varying vec2 vR;${D.FPBlastFire ? D.FPBlastFire.DECL_V : ''}
-    void main() {${WAKE ? WAKE.VERT : ''}${PLUME ? PLUME.VERT : ''}${AIR ? AIR.VERT : ''}${FUEL ? FUEL.VERT : ''}${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
+    void main() {${TRAIL ? TRAIL.VERT : ''}${WAKE ? WAKE.VERT : ''}${PLUME ? PLUME.VERT : ''}${AIR ? AIR.VERT : ''}${FUEL ? FUEL.VERT : ''}${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
       vCol = iCol;
       float size = iA.x, c = cos(iA.y), s = sin(iA.y);
       vec4 mv = viewMatrix * vec4(iPos.x, iPos.y + lift, iPos.z, 1.0);
@@ -280,7 +281,7 @@
       vec2 cell = vec2(mod(f, 8.0), 7.0 - floor(f / 8.0));
       return textureGrad(wisps, (clamp(q + 0.5, 0.02, 0.98) + cell) / 8.0, dx, dy).rgb;
     }
-${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS : ''}${FUEL ? FUEL.PARS : ''}${PLUME ? PLUME.PARS : ''}${WAKE ? WAKE.PARS : ''}
+${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS : ''}${FUEL ? FUEL.PARS : ''}${PLUME ? PLUME.PARS : ''}${WAKE ? WAKE.PARS : ''}${TRAIL ? TRAIL.PARS : ''}
     /** Cooled blast smoke: torn, drifting wisps that fray further as they age. */
     vec4 wispSmoke() {
       vec2 q = vR * 0.92;
@@ -305,7 +306,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       if (vK.y > 0.0) col += vec3(0.9, 0.16, 0.02) * smoothstep(0.15, 0.6, vK.y * (0.4 + den)) * 0.7;
       return vec4(col, min(a, 1.0));
     }
-    void main() {${WAKE ? WAKE.FRAG : ''}${PLUME ? PLUME.FRAG : ''}${AIR ? AIR.FRAG : ''}${FUEL ? FUEL.FRAG : ''}${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
+    void main() {${TRAIL ? TRAIL.FRAG : ''}${WAKE ? WAKE.FRAG : ''}${PLUME ? PLUME.FRAG : ''}${AIR ? AIR.FRAG : ''}${FUEL ? FUEL.FRAG : ''}${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
       if (vC.w < 0.0) {
         float r2 = dot(vQ, vQ);
         if (r2 >= 1.0) discard;
@@ -569,7 +570,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       blastOn: { value: 1 },
       fuelOn: { value: 1 },
       airOn: { value: 1 },
-      plumeTex: { value: null }, plumeFire: { value: null }, dustTex: { value: null },
+      plumeTex: { value: null }, plumeFire: { value: null }, dustTex: { value: null }, trailTex: { value: null },
     };
     meshOf(THREE, group, geo, new THREE.ShaderMaterial({ uniforms: U, vertexShader: CLOUD_VERT, fragmentShader: CLOUD_FRAG, transparent: true, depthWrite: false,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor }), 2);
@@ -667,6 +668,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
           const r = rank[i];
           if (r >= puffs) {
             const p = order[r];
+            if (p.trail) { TRAIL.put(p, m++, arr); continue; }
             if (p.dust) { WAKE.put(p, m++, arr); continue; }
             if (p.plume) { PLUME.put(p, m++, arr); continue; }
             if (p.fuel) { FUEL.put(p, m++, arr); continue; }
@@ -1835,6 +1837,12 @@ const DUST = [0.75, 0.52, 0.32];
       let airPlume = null; // js/fp/airhurt.js
       let airDust = null; // js/fp/airdust.js
       const plumeOn = () => !!plume && !PLUME.off && !!PLUME.tex && breachOn();
+      // js/fp/dusttrail.js: dust behind moving tanks.
+      let eye = null;
+      const trail = TRAIL && gunfire && fires ? TRAIL.create({ wind: windV, budget, out: smoke.flames, groundAt: (x, z) => groundAt(x, z, 0), kindAt: (x, z) => under(x, z), tint: groundCol, look: () => eye && eye.matrixWorld.elements }) : null;
+      const trailOn = () => !!trail && !TRAIL.off && !!TRAIL.tex && breachOn();
+      /** Keep the older dust for the inset; grains thrown with it stay in view. */
+      const oldDust = (fn) => { const n0 = smoke.list.length; forInset(fn); for (let i = n0; i < smoke.list.length; i++) { const p = smoke.list[i]; if (p.spray) p.lane = 0; else p.woke = true; } };
 
       // ---------- lights ----------
       const lights = [];
@@ -2604,6 +2612,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (under && D.FPBlastFire) D.FPBlastFire.load(THREE);
           if (under && gunfire) D.FPGunfire.load(THREE);
           if (under && plume) PLUME.load(THREE);
+          if (under && trail) { TRAIL.load(THREE); eye = camera; }
           ruts.on = marks.close(!!under);
         },
 
@@ -2637,6 +2646,7 @@ const DUST = [0.75, 0.52, 0.32];
          * travel; (x, z) the hull centre.
          */
         wake(x, y, z, dx, dz, len, half, speed, k, under) {
+          if (trail && !lane && trailOn()) { oldDust(() => plain.wake(x, y, z, dx, dz, len, half, speed, k, under)); return; }
           if (airDust && !lane && api.airDust()) { const n0 = smoke.list.length; forInset(() => plain.wake(x, y, z, dx, dz, len, half, speed, k, under)); for (let i = n0; i < smoke.list.length; i++) smoke.list[i].woke = true; return; }
           if (Math.random() > budget()) return;
           const side = Math.random() < 0.5 ? -1 : 1;
@@ -2720,6 +2730,8 @@ const DUST = [0.75, 0.52, 0.32];
 
         /** Keep a damaged tank's plume going in js/fp/plume.js. */
         plume(W, v, k) { return plumeOn() && plume.feed(W, v, k); },
+        /** Keep a moving tank's dust trail going in js/fp/dusttrail.js. */
+        dustTrail(v, x, y, z, dx, dz, speed, speed01, isMe) { return trailOn() && trail.feed(v, x, y, z, dx, dz, speed, speed01, isMe); },
         /** js/fp/airdust.js: dust trails seen from the ornithopter, drawn among the smoke. */
         airDust(host) {
           if (host === undefined) return !!airDust && airGunOn() && airDust.on();
@@ -2832,6 +2844,7 @@ const DUST = [0.75, 0.52, 0.32];
          * way the hull came, (ox, oz) away from its side; `speed` is the track's pace.
          */
         tread(x, y, z, bx, bz, ox, oz, speed, k, w, under) {
+          if (trail && !lane && trailOn()) { oldDust(() => plain.tread(x, y, z, bx, bz, ox, oz, speed, k, w, under)); trail.kick(x, y, z, bx * 2 + ox * 0.6, bz * 2 + oz * 0.6, k, under, false); return; }
           if (Math.random() > budget() + 0.4) return;
           const G = groundCol(under);
           const s = Math.min(1, 0.35 + k), size = 0.7 + w;
@@ -2855,6 +2868,7 @@ const DUST = [0.75, 0.52, 0.32];
 
         /** An occasional heavier spray of sand, or of spice, from behind a track. */
         sandKick(x, y, z, vx, vz, k, under) {
+          if (trail && !lane && trailOn()) { oldDust(() => plain.sandKick(x, y, z, vx, vz, k, under)); trail.kick(x, y, z, vx, vz, k, under, true); return; }
           const G = groundCol(under);
           const n = 3 + Math.floor(Math.random() * 2 * k + 1);
           for (let i = 0; i < n; i++) {
@@ -2868,6 +2882,7 @@ const DUST = [0.75, 0.52, 0.32];
 
         /** Crumbs of packed earth shaken off a track, with a little brown dust. */
         dirt(x, y, z, vx, vz, k) {
+          if (trail && !lane && trailOn()) { oldDust(() => plain.dirt(x, y, z, vx, vz, k)); trail.kick(x, y, z, vx, vz, k * 0.6, 'soil', true); return; }
           const G = GC.soil;
           cloud(x, y + 0.35, z, { vx, vy: 2.2, vz, drag: 1.2, life: 1.3, s0: 0.5, s1: 1.8 + k * 0.6, a: 0.35, c0: G.bright, c1: G.dust2, g: y - 0.2 });
           spray(x, y, z, vx, vz, 2, 3.5, 0.8, G);
@@ -2905,7 +2920,8 @@ const DUST = [0.75, 0.52, 0.32];
               b.onHit = onHit;
             }
           }
-          cloud(x, y + 0.4, z, { vx, vy: 2.5, vz, drag: 1, life: 0.8, s0: 0.5, s1: 1.6, a: 0.25, c0: GC.pebbles.dust, g: y - 0.2 });
+          const p = cloud(x, y + 0.4, z, { vx, vy: 2.5, vz, drag: 1, life: 0.8, s0: 0.5, s1: 1.6, a: 0.25, c0: GC.pebbles.dust, g: y - 0.2 });
+          if (trail && !lane && trailOn()) { p.lane = 1; p.woke = true; }
         },
 
         sparks(x, y, z, n, sp) {
@@ -3394,6 +3410,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (plume) { if (plumeOn()) { smoke.U.plumeTex.value = PLUME.tex; smoke.U.plumeFire.value = PLUME.fireTex; if (plume.busy) plume.update(dt, cam); } else if (plume.busy) plume.clear(); }
           if (airPlume && K.air && !K.on && api.airPlume()) { smoke.U.plumeTex.value = PLUME.tex; smoke.U.plumeFire.value = PLUME.fireTex; smoke.oldTank = !!airPlume.old; airPlume.update(dt, cam, smoke.flames); }
           if (airDust && K.air && !K.on && api.airDust()) { smoke.U.dustTex.value = WAKE.tex; airDust.update(dt, cam, smoke.flames); smoke.oldWake = !!airDust.old; }
+          if (trail) { if (trailOn()) { smoke.U.trailTex.value = TRAIL.tex; smoke.oldWake = !!TRAIL.plain; if (trail.busy) trail.update(dt, cam); if (TRAIL.plain) { let n = 0; for (const f of smoke.flames) if (!f.trail) smoke.flames[n++] = f; smoke.flames.length = n; } } else if (trail.busy) trail.clear(); }
           smoke.update(dt, cam);
           glow.update(dt);
 
@@ -3472,6 +3489,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (gunfire) gunfire.clear();
           if (breach) breach.clear();
           if (plume) plume.clear();
+          if (trail) trail.clear();
           if (airPlume) airPlume.clear();
           if (airDust) airDust.clear();
           if (arms) arms.clear();
@@ -3489,7 +3507,7 @@ const DUST = [0.75, 0.52, 0.32];
       };
       const shells = new Map();
       const plain = { muzzle: api.muzzle, impact: api.impact };
-      plain.wallHit = api.wallHit; plain.burn = api.burn; plain.fume = api.fume; plain.wake = api.wake;
+      plain.wallHit = api.wallHit; plain.burn = api.burn; plain.fume = api.fume; plain.wake = api.wake; plain.tread = api.tread; plain.sandKick = api.sandKick; plain.dirt = api.dirt;
       return api;
     },
   };
