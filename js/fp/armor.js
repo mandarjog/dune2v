@@ -745,6 +745,7 @@
       U.charSeed = { value: new THREE.Vector4(Math.random(), Math.random(), Math.random(), 0) };
       U.charTime = { value: 0 };
       m.userData.char = { vents: U.charVents.value, time: U.charTime, seed: U.charSeed.value };
+      if (D.FPScorch && D.FPScorch.on) return D.FPScorch.dress(THREE, m, U, NOISE, FINISH_ENV);
       m.onBeforeCompile = (sh) => {
         Object.assign(sh.uniforms, U);
         sh.vertexShader = sh.vertexShader

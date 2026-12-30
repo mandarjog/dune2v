@@ -1707,7 +1707,7 @@
       pos.y = r.y += 0.05;
     } else {
       if (cmd) D.CmdUnits.wreck(v);
-      else D.FPWW1.wreck(v.obj);
+      else { if (D.FPScorch) D.FPScorch.note(v.obj); D.FPWW1.wreck(v.obj); }
       v.obj.rotation.z += (Math.random() - 0.5) * 0.12;
       v.obj.rotation.x -= Math.random() * 0.05;
       r.y -= v.info.height * 0.12;
@@ -1743,6 +1743,7 @@
       }
       const dist = cmd ? (cmd.inView(pos.x, pos.z, 20) ? 50 : 1000) : Math.hypot(pos.x - camera.position.x, pos.z - camera.position.z);
       pos.y = r.y - r.sink * (r.man ? (cmd ? 3 : 0.6) : v.info.height * 1.2);
+      if (!cmd && !r.man && D.FPScorch) D.FPScorch.step(r, dist);
       if (cmd && cmd.air && !r.man) {
         // From the air, wrecks burn and bang by how far off they really are.
         const far = Math.hypot(pos.x - camera.position.x, pos.z - camera.position.z);

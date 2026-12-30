@@ -37,7 +37,8 @@
     constructor(cap) {
       this.d = new Float32Array(Math.max(64, cap || 4096) * STRIDE);
       this.n = 0;
-      this.m = { kind: 0, c: [0.1, 0.09, 0.05], wear: 0.3, occ: 1, lift: 0, uo: 0, vo: 0 };
+      this.m = { kind: 0, c: [0.1, 0.09, 0.05], wear: 0.3, occ: 1, lift: 0, uo: 0, vo: 0, tag: 0 };
+      this.pieces = [];
     }
     room(k) {
       if ((this.n + k) * STRIDE <= this.d.length) return;
@@ -52,7 +53,7 @@
       d[o + 3] = n[0]; d[o + 4] = n[1]; d[o + 5] = n[2];
       d[o + 6] = u; d[o + 7] = v;
       d[o + 8] = m.c[0]; d[o + 9] = m.c[1]; d[o + 10] = m.c[2];
-      d[o + 11] = m.kind; d[o + 12] = m.wear; d[o + 13] = p[1] + m.lift; d[o + 14] = 0;
+      d[o + 11] = m.kind; d[o + 12] = m.wear; d[o + 13] = p[1] + m.lift; d[o + 14] = m.tag;
       d[o + 15] = d[o + 16] = d[o + 17] = d[o + 18] = 9;
       d[o + 19] = m.occ;
     }
@@ -522,12 +523,20 @@
       G.push(row);
     }
     S.use({ kind: 0, c: col, wear: 0.3, occ: 1, uo: rnd(), vo: rnd() });
+    const a = S.n;
     S.slab(G, 0.035, TORN);
+    S.pieces.push({ a, b: S.n, fly: true, size });
   }
 
   function litter(B, U, g, rnd) {
     const S = new Soup(9000);
-    S.use({ lift: 0.5 });
+    S.use({ lift: 0.5, tag: -1.5 });
+    // Remember each run of links, so that it can be seen coming off.
+    const lay = (path, w, pitch, up, kind) => {
+      const a = S.n;
+      chain(S, path, w, pitch, up, rnd);
+      S.pieces.push({ a, b: S.n, kind, link: 36 });
+    };
     const half = Math.max(-B.box.min.x, B.box.max.x);
     for (const W of B.thrown) {
       const { T, sg, end, lo } = W, x = T.x;
@@ -539,7 +548,7 @@
         const gy = g(px, pz) + 0.06;
         path.push([px, i === 0 ? Math.max(gy, lo.y) : gy + Math.max(0, lo.y - gy) * Math.max(0, 1 - t * 4) * 0.6, pz]);
       }
-      chain(S, path, T.w, T.pitch, () => [0, -1, 0], rnd);
+      lay(path, T.w, T.pitch, () => [0, -1, 0], 'trail');
       // On a tall track the upper run has come away altogether, baring the frame.
       if (!W.tall) {
         // The upper run slips off over the end and hangs down to the sand.
@@ -551,7 +560,7 @@
           const t = i / 5, px = e[0] + sg * 0.35 * t, pz = e[2] + end * tail * t;
           fall.push([px, g(px, pz) + 0.15 - 0.03 * t, pz]);
         }
-        chain(S, fall, T.w, T.pitch, (t) => [0, 1 - t * 0.6, end * (0.2 + t * 1.5)], rnd);
+        lay(fall, T.w, T.pitch, (t) => [0, 1 - t * 0.6, end * (0.2 + t * 1.5)], 'fall');
       }
     }
     // Plates blown out of the breaches, lying close under them.
@@ -568,7 +577,9 @@
     if (W) for (let i = 0; i < 3; i++) {
       const a = rnd() * TAU, px = W.T.x + W.sg * rnd.r(1.1, 1.7), pz = W.tip + W.end * rnd.r(-0.2, 1.4), l = W.T.pitch * (1 + Math.floor(rnd() * 3)) + 0.01;
       const q = (t) => { const X = px + Math.cos(a) * l * t, Z = pz + Math.sin(a) * l * t; return [X, g(X, Z) + 0.03, Z]; };
+      const a0 = S.n;
       chain(S, [q(0), q(0.5), q(1)], W.T.w, W.T.pitch, () => [0, 1, 0], rnd);
+      S.pieces.push({ a: a0, b: S.n, fly: true, size: 0.4 });
     }
     return S;
   }
@@ -614,11 +625,12 @@
     };
     // One mesh with the hull, so the wreck costs no extra draw calls.
     const from = B.geo.attributes.position.count;
-    const geo = litter(B, U, g, rnd).geo(THREE, B.geo, [0, from]);
+    const L = litter(B, U, g, rnd), geo = L.geo(THREE, B.geo, [0, from]);
     hull.geometry = geo;
     live.push({ obj, geo });
     if (obj.addEventListener) obj.addEventListener('removed', () => geo.dispose());
-    obj.broken = { holes: B.holes.length, thrown: B.thrown.length, from };
+    obj.broken = { holes: B.holes.length, thrown: B.thrown.length, from, sg: B.sg,
+      at: B.holes.map((H) => [H.x, H.y, H.z, H.R]), pieces: L.pieces.map((q) => Object.assign(q, { a: q.a + from, b: q.b + from })) };
     return obj.broken;
   }
 

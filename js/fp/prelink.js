@@ -233,6 +233,7 @@
               v.running = null;
               first.add(stand(hull, kept.run));
             }
+            if (D.FPScorch && D.FPWreckFire) first.add(stand(hull, kept.hulk || (kept.hulk = D.FPArmor.material({ char: true }))));
           }
         }
         yield first;
