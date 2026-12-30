@@ -46,6 +46,7 @@
   Kit.prototype.begin = function (mat, kind) {
     this.seed = (this.seed + 0.6180339887) % 1;
     this.cur = { mat, kind: kind || 'plain', t: [], seed: this.seed, fine: !!this.fine };
+    if (this.traits) Object.assign(this.cur, this.traits);
     return this;
   };
   /** A triangle facing along its normals. */
@@ -68,6 +69,7 @@
     const sc = 1 / (m.userData.uvScale || 1), wrap = m.userData.wrap;
     const turns = kind === 'drum' && hx > 0.5 ? Math.max(1, Math.round(2 * Math.PI * hx * sc)) : 0;
     const bx = kind === 'box' ? hx : kind === 'drum' ? -hx : -Math.min(0.4, hx), bz = kind === 'box' || kind === 'drum' ? hz : 0.6;
+    const { frame: F, shade, wear } = this.cur, plate = !!m.userData.aux;
     for (let i = 0; i < t.length; i += 6) {
       const fx = Math.abs(t[i + 1][0] + t[i + 3][0] + t[i + 5][0]) / 3, fy = Math.abs(t[i + 1][1] + t[i + 3][1] + t[i + 5][1]) / 3, fz = Math.abs(t[i + 1][2] + t[i + 3][2] + t[i + 5][2]) / 3;
       let a0 = 0;
@@ -82,10 +84,23 @@
           if (a - a0 > Math.PI) a -= 2 * Math.PI; else if (a0 - a > Math.PI) a += 2 * Math.PI;
           u = (-a / (2 * Math.PI)) * turns; v = q[1] * sc;
         }
+        let fu = 0, fo = 0;
+        if (F) {
+          // Laid out along a face that may stand askew to the axes.
+          const r = sub(q, F.o);
+          fu = dot(r, F.t); fo = dot(r, F.n);
+          if (fy < 0.7) { u = (fu + (F.off || 0)) * sc; v = (F.up ? dot(r, F.up) : q[1]) * sc; }
+        }
         if (!wrap) { u += seed * 3.1; v += seed * 1.7; }
-        B.p.push(q[0], q[1], q[2]); B.nr.push(n[0], n[1], n[2]); B.uv.push(u, v); B.c.push(col.r, col.g, col.b);
+        const k2 = shade ? shade(q, n) : 1;
+        B.p.push(q[0], q[1], q[2]); B.nr.push(n[0], n[1], n[2]); B.uv.push(u, v); B.c.push(col.r * k2, col.g * k2, col.b * k2);
+        if (plate) { B.aux.push(wear ? wear(q, n) : mat.wear != null ? mat.wear : 0.12, q[1] + this.lift, seed, mat.camo || 0); this.n++; continue; }
         B.part.push(lo[1], hi[1], seed, this.lift);
-        B.box.push(q[0] - cx, q[2] - cz, bx, bz);
+        if (F && F.hw) {
+          // The shader reads the span across whichever axis the face leans to.
+          const hd = F.hd || 1.5, oo = Math.max(-hd, Math.min(hd, fo));
+          if (Math.abs(F.n[0]) > Math.abs(F.n[2])) B.box.push(oo, fu, hd, F.hw); else B.box.push(fu, oo, F.hw, hd);
+        } else B.box.push(q[0] - cx, q[2] - cz, bx, bz);
         if (this.cur.pane) {
           const P = this.cur.pane, front = dot(n, P.n) > 0.9;
           if (front) B.aux.push(dot(sub(q, P.c), P.t), q[1] - P.c[1], P.hw, P.hh); else B.aux.push(0, 0, 0, 0);
@@ -199,22 +214,22 @@
 
   const ATTR = [['position', 'p', 3], ['normal', 'nr', 3], ['uv', 'uv', 2], ['color', 'c', 3], ['bPart', 'part', 4], ['bBox', 'box', 4], ['bPlan', null, 4], ['bAux', 'aux', 4]];
   /** The source geometry without its crude parts, followed by what the kit made. */
-  function merge(K, m, src) {
+  function merge(K, m, src, cut) {
     const B = K.out.get(m), nc = B ? B.p.length / 3 : 0, n1 = B ? nc + B.fine.p.length / 3 : 0;
-    const n0 = src ? src.attributes.position.count : 0, drop = (src && src.userData.crude) || [];
+    const n0 = src ? src.attributes.position.count : 0, drop = cut || (src && src.userData.crude) || [];
     const keep = [];
     let at = 0, kept = 0;
     for (const [s, c] of drop) { if (s > at) keep.push([at, s]), (kept += s - at); at = s + c; }
     if (n0 > at) keep.push([at, n0]), (kept += n0 - at);
     const g = new THREE.BufferGeometry(), glass = m === K.L.mats.bglass, plan = K.L.plan;
-    const names = src ? Object.keys(src.attributes) : ATTR.map((a) => a[0]).filter((a) => (glass ? !/^b[PBl]/.test(a) || a === 'bAux' : a !== 'bAux'));
+    const names = src ? Object.keys(src.attributes) : m.userData.aux ? ['position', 'normal', 'uv', 'color', 'aux'] : ATTR.map((a) => a[0]).filter((a) => (glass ? !/^b[PBl]/.test(a) || a === 'bAux' : a !== 'bAux'));
     for (const name of names) {
-      const spec = ATTR.find((a) => a[0] === name), w = src ? src.attributes[name].itemSize : spec[2];
+      const spec = name === 'aux' ? ['aux', 'aux', 4] : ATTR.find((a) => a[0] === name), w = src ? src.attributes[name].itemSize : spec[2];
       const out = new Float32Array((kept + n1) * w);
       let o = 0;
       for (const [s, e] of keep) { out.set(src.attributes[name].array.subarray(s * w, e * w), o); o += (e - s) * w; }
       if (n1 && spec && spec[1]) { out.set(B[spec[1]], o); out.set(B.fine[spec[1]], o + nc * w); }
-      else if (n1 && name === 'bPlan' && plan && !K.lift) {
+      else if (n1 && name === 'bPlan' && plan && !K.lift && !K.noPlan) {
         for (let i = 0; i < n1; i++) {
           const P = i < nc ? B.p : B.fine.p, q = (i < nc ? i : i - nc) * 3;
           out[o + i * 4] = (plan.ox + (P[q] / plan.ext + 0.5) * 64) / 1024;
@@ -815,6 +830,12 @@
 
   // ---------- assembly ----------
 
+  let shared = null;
+  /** What js/fp/works.js builds with. */
+  function worksKit() {
+    return shared || (shared = { THREE, BASE, Kit, sub, add, cross, dot, unit, UP, wallFrame, louvre, cabinet, valve, manifold, bottles, stores, ladder, window_, rng });
+  }
+
   function build(L, variant, spots) {
     const t0 = performance.now();
     const C = paints(L), K = new Kit(L);
@@ -828,13 +849,41 @@
     for (const S of L.stacks) dressStack(K, L, C, S);
     for (const F of L.funnels) dressFunnel(K, L, C, F);
     for (const H of L.huts) dressHut(K, L, C, H, R, marks);
+    const W = D.FPWorks && D.FPWorks.has(L.type) ? D.FPWorks.dress(worksKit(), K, L, C, R, variant, marks) : null;
     const V = { swap: [], extra: [], jib: null, verts: K.n };
+    let K2 = null, W2 = null;
+    if (W) {
+      V.works = true;
+      V.gear = [];
+      if (W.lod) {
+        V.lod = W.lod;
+        K2 = new Kit(L);
+        W2 = D.FPWorks.dress(worksKit(), K2, L, C, rng(hsh * 13 + variant * 101 + 1), variant, marks, true);
+      }
+      (W.gear || []).forEach((G, i) => {
+        const J = new Kit(L, G.lift);
+        G.make(J);
+        const g = merge(J, G.m, null);
+        if (W2) { const J2 = new Kit(L, G.lift); W2.gear[i].make(J2); g.userData.far = merge(J2, G.m, null); }
+        V.gear.push({ path: G.path, g, m: G.m });
+        V.verts += J.n;
+      });
+      if (W.jib) {
+        const J = new Kit(L, W.jib.lift);
+        W.jib.make(J);
+        V.jib = [...J.out.keys()].map((m) => ({ m, g: merge(J, m, null) }));
+        V.verts += J.n;
+      }
+    }
     if (K.n) {
       const have = new Set();
       L.body.children.forEach((o, i) => {
         have.add(o.material);
+        const cut = W && W.cut ? W.cut(o) : null;
         // The first geometry names the model to js/fp/ruins.js, so each variant needs its own.
-        V.swap.push(i === 0 || K.out.has(o.material) || o.geometry.userData.crude ? merge(K, o.material, o.geometry) : null);
+        const g = i === 0 || K.out.has(o.material) || o.geometry.userData.crude || cut ? merge(K, o.material, o.geometry, cut) : null;
+        if (g && K2 && K2.out.has(o.material)) g.userData.far = merge(K2, o.material, o.geometry, cut);
+        V.swap.push(g);
       });
       for (const m of K.out.keys()) if (!have.has(m)) V.extra.push({ m, g: merge(K, m, null) });
       if (L.crane) {
@@ -877,8 +926,15 @@
       for (const e of V.jib) { const o = meshOf(e); o.castShadow = v.shadow !== false; S.jib.add(o); }
       piv.add(S.jib);
     }
+    // Moving parts keep their meshes and materials and take other geometry.
+    for (const G of V.gear || []) {
+      let o = obj;
+      for (const i of G.path) o = o && o.children[i];
+      if (o && o.isMesh && o.material === G.m) S.swap.push([o, o.geometry, G.g]);
+    }
+    S.works = !!V.works; S.lod = V.lod || FINE;
     // Whoever borrows the model for another view gets the shared one.
-    obj.addEventListener('added', () => wear(S, obj.parent === S.home && !api.off));
+    obj.addEventListener('added', () => wear(S, obj.parent === S.home && !api.off && !S.held));
     v.dress = S;
     wear(S, true);
   }
@@ -889,7 +945,7 @@
     sync(three, b, v, dist, game) {
       const S = v.dress;
       if (S) {
-        const far = dist > (S.far ? FINE - 10 : FINE);
+        const far = dist > (S.far ? S.lod - 10 : S.lod);
         if (far !== S.far) { S.far = far; if (S.on) for (const [o, , b] of S.swap) if (b.userData.far) o.geometry = far ? b.userData.far : b; }
         return;
       }
@@ -916,8 +972,11 @@
       if (!list[k].verts) { v.dress = null; return; }
       attach(b, v, list[k]);
     },
-    /** Show or hide every fitting, for comparison. */
-    toggle(views, on) { api.off = !on; for (const v of views.values()) if (v.dress) wear(v.dress, on); },
+    /** Show or hide every fitting, or only those of js/fp/works.js, for comparison. */
+    toggle(views, on, works) {
+      if (!works) api.off = !on;
+      for (const v of views.values()) if (v.dress && (!works || v.dress.works)) { if (works) v.dress.held = !on; wear(v.dress, on); }
+    },
   };
   D.FPDress = api;
 })(typeof window !== 'undefined' ? window : globalThis);
