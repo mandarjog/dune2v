@@ -607,6 +607,7 @@
 
   const PER = 9;
   function lay(v, R) {
+    if (v.rubble && v.rubble.spall) return; // js/fp/spall.js lays its own
     if (v.rubbleRev === R.rev) return;
     v.rubbleRev = R.rev;
     const piles = R.scars.filter((s) => s.type > 0 && s.n[1] < 0.6);
@@ -647,7 +648,7 @@
   // ---------- API ----------
 
   const api = {
-    PARS, PAINT, DAMAGE, init, uniforms, worn, guard,
+    PARS, PAINT, DAMAGE, TRIM, init, uniforms, worn, guard,
 
     /** Tie a building's view to its record and bring the damage up to date. */
     sync(game, b, v, dt) {

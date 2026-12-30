@@ -2116,6 +2116,7 @@
         v.parts.turret.rotation.y = F().yaw(v.aim);
       }
       if (close && D.FPScars) D.FPScars.number(v, v.marks, b.id);
+      if (!cmd && !st.flight && D.FPSpall) D.FPSpall.sync(THREE, b, v, dist);
       if (!cmd && !st.flight && D.FPDress) D.FPDress.sync(THREE, b, v, dist, game);
     }
     if (!cmd) numbers.end();

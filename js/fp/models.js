@@ -418,7 +418,7 @@
         return mix(mix(bh(i), bh(i + vec2(1,0)), f.x), mix(bh(i + vec2(0,1)), bh(i + vec2(1,1)), f.x), f.y); }
       float bf(vec2 x){ return bn(x) * 0.55 + bn(x * 2.13 + 7.1) * 0.3 + bn(x * 4.37 + 3.3) * 0.15; }
       float bSand; float bAO; float bWear; float bRust;${W ? W.PARS : 'float wFlat = 0.0; float wPaint = 0.0;'}
-      ${G_PARS}
+      ${G_PARS}${W && D.FPSpall ? D.FPSpall.PARS : ''}
       float bsR = 0.8; float bsM = 0.0; float bsSun = 1.0; float bsOcc = 1.0; float bsSpec = 1.0; vec3 bsTilt = vec3(0.0);
       // Profile of a ribbed sheet: 1 on the crest, 0 in the trough.
       float bsRib(float x){ float t = abs(fract(x) - 0.5) * 2.0; return 1.0 - smoothstep(0.2, 0.9, t); }`;
@@ -711,7 +711,7 @@
       bSand = clamp(max(max(heap, lie * mix(0.6, 0.85, onSlab)), film) * ${f(o.dust)}, 0.0, 0.9);
       vec3 sandC = vec3(0.46, 0.335, 0.21) * (0.92 + (meso - 0.5) * 0.35 + gr * 0.5) * clamp(1.0 + (gl - 0.23) * 2.0, 0.75, 1.25);
       col = mix(col, sandC, bSand);
-      ${W ? W.DAMAGE(kind) : ''}
+      ${W ? (D.FPSpall || W).DAMAGE(kind) : ''}
 
       bAO = 1.0 - smoothstep(0.0, 0.45, plan.r) * 0.65 * onSlab * bTop - plan.g * 0.3 * onSlab * bTop;
       bAO *= mix(0.7, 1.0, smoothstep(-0.1, 1.8, h) + (1.0 - bSide) * (1.0 - smoothstep(-0.1, 1.8, h)));
@@ -744,7 +744,7 @@
           reflectedLight.directDiffuse *= bsSun;
           reflectedLight.directSpecular *= bsSun * ${kind === 0 ? '0.6' : kind === 1 ? '0.7' : '0.8'} * (1.0 - bSand * 0.6);
           reflectedLight.directSpecular = min(reflectedLight.directSpecular, vec3(2.5));
-          ${W ? 'reflectedLight.indirectDiffuse *= wShade; reflectedLight.indirectSpecular *= wShade * (1.0 - wFlat * 0.7); reflectedLight.directSpecular *= 1.0 - wFlat * 0.7;' : ''}`,
+          ${W ? 'reflectedLight.indirectDiffuse *= wShade; reflectedLight.indirectSpecular *= wShade * (1.0 - wFlat * 0.7); reflectedLight.directSpecular *= 1.0 - wFlat * 0.7;' : ''}${W && D.FPSpall ? D.FPSpall.AFTER : ''}`,
       },
     };
   }
@@ -839,6 +839,7 @@
                 bsGlass = 1.0 - sash; bsR = mix(bsR, 0.5, sash);
               }
             }
+            ${D.FPSpall ? D.FPSpall.GLASS : ''}
             bsGlass *= 1.0 - gone;
             bsIn *= 1.0 - gone * 0.5;
             diffuseColor.rgb *= 1.0 - gone;
@@ -866,7 +867,7 @@
       uniforms: { tWear: U.tWear }, vpars: '', vbody: '',
       frag: {
         common: (was) => was + '\nuniform sampler2D tWear;',
-        roughnessmap_fragment: (was) => was + `
+        roughnessmap_fragment: (was) => (D.FPSpall && D.FPScars.TRIM ? was.replace(D.FPScars.TRIM, () => D.FPSpall.TRIM) : was) + `
           vec3 tw = texture2D(tWear, vMapUv * 0.8 + vAux.z).rgb;
           roughnessFactor = clamp(0.4 + (tw.b - 0.5) * 0.6 + tw.r * 0.15, 0.28, 0.7);
           roughnessFactor = mix(roughnessFactor, 0.35, aWear);
