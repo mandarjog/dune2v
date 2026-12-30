@@ -202,6 +202,7 @@
   const WAKE = PLUME && AIR && D.AirDust ? D.AirDust : null;
   const TRAIL = FUEL && D.FPDustTrail ? D.FPDustTrail : null;
   const STACK = PLUME && D.FPStacks ? D.FPStacks : null; // js/fp/stacks.js
+  const COLUMN = FUEL && D.FPColumn ? D.FPColumn : null; // js/fp/column.js
 
   const CLOUD_VERT = `
     attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iA; attribute vec4 iB; attribute vec4 iC; attribute vec4 iD;
@@ -209,7 +210,7 @@
     varying vec4 vCol; varying vec2 vUv; varying vec3 vSun; varying float vUp; varying float vH;
     varying vec4 vK; varying float vAhead; varying vec2 vQ; varying vec4 vC; varying vec4 vT;
     varying vec4 vD; varying vec2 vR;${D.FPBlastFire ? D.FPBlastFire.DECL_V : ''}
-    void main() {${STACK ? STACK.VERT : ''}${TRAIL ? TRAIL.VERT : ''}${WAKE ? WAKE.VERT : ''}${PLUME ? PLUME.VERT : ''}${AIR ? AIR.VERT : ''}${FUEL ? FUEL.VERT : ''}${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
+    void main() {${COLUMN ? COLUMN.VERT : ''}${STACK ? STACK.VERT : ''}${TRAIL ? TRAIL.VERT : ''}${WAKE ? WAKE.VERT : ''}${PLUME ? PLUME.VERT : ''}${AIR ? AIR.VERT : ''}${FUEL ? FUEL.VERT : ''}${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
       vCol = iCol;
       float size = iA.x, c = cos(iA.y), s = sin(iA.y);
       vec4 mv = viewMatrix * vec4(iPos.x, iPos.y + lift, iPos.z, 1.0);
@@ -307,7 +308,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       if (vK.y > 0.0) col += vec3(0.9, 0.16, 0.02) * smoothstep(0.15, 0.6, vK.y * (0.4 + den)) * 0.7;
       return vec4(col, min(a, 1.0));
     }
-    void main() {${STACK ? STACK.FRAG : ''}${TRAIL ? TRAIL.FRAG : ''}${WAKE ? WAKE.FRAG : ''}${PLUME ? PLUME.FRAG : ''}${AIR ? AIR.FRAG : ''}${FUEL ? FUEL.FRAG : ''}${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
+    void main() {${COLUMN ? COLUMN.FRAG : ''}${STACK ? STACK.FRAG : ''}${TRAIL ? TRAIL.FRAG : ''}${WAKE ? WAKE.FRAG : ''}${PLUME ? PLUME.FRAG : ''}${AIR ? AIR.FRAG : ''}${FUEL ? FUEL.FRAG : ''}${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
       if (vC.w < 0.0) {
         float r2 = dot(vQ, vQ);
         if (r2 >= 1.0) discard;
@@ -669,6 +670,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
           const r = rank[i];
           if (r >= puffs) {
             const p = order[r];
+            if (p.column) { COLUMN.put(p, m++, arr); continue; }
             if (p.stack) { STACK.put(p, m++, arr); continue; }
             if (p.trail) { TRAIL.put(p, m++, arr); continue; }
             if (p.dust) { WAKE.put(p, m++, arr); continue; }
@@ -686,7 +688,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
           }
           const p = order[r];
           if (aloft && AIR.takes(p)) { if ((p.air && p.air.put ? p.air.put : AIR.put)(p, m, arr)) m++; continue; }
-          if (p.only && rich) continue;
+          if (p.only && rich && !(p.only === 2 && COLUMN.plain)) continue;
           const t = p.age / p.life;
           // How far a burning lobe has played out; it hands over to wisps near the end.
           let play = 2;
@@ -1840,6 +1842,8 @@ const DUST = [0.75, 0.52, 0.32];
       let airDust = null; // js/fp/airdust.js
       const plumeOn = () => !!plume && !PLUME.off && !!PLUME.tex && breachOn();
       const stacks = plume && D.FPStacks ? D.FPStacks.create({ wind: windV, budget, out: smoke.flames, sun: smoke.U.sunCol.value }) : null; // js/fp/stacks.js
+      const columns = COLUMN && fires ? COLUMN.create({ wind: windV, budget, out: smoke.flames, clock: () => clock }) : null; // js/fp/column.js
+      const columnOn = () => !!columns && !COLUMN.off && closeUp() && fuel.on() && smoke.U.fuelOn.value > 0;
       // js/fp/dusttrail.js: dust behind moving tanks.
       let eye = null;
       const trail = TRAIL && gunfire && fires ? TRAIL.create({ wind: windV, budget, out: smoke.flames, groundAt: (x, z) => groundAt(x, z, 0), kindAt: (x, z) => under(x, z), tint: groundCol, look: () => eye && eye.matrixWorld.elements }) : null;
@@ -3256,6 +3260,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (fire) (x = fire.src.x), (y = fire.src.y), (z = fire.src.z);
           const g = groundAt(x, z, y - 2);
           const far = distTo(x, z);
+          const joined = wreck && !lane && columnOn() && columns.feed(wreck, x, y, z, k, g, far, fire);
           if (Math.random() < budget() * 1.2 + 0.1) {
             const big = k > 0.5;
             const col = cloud(x + rnd(0.5 * k + 0.2), y + (big ? (fire ? 1.15 : 0.9) : 0), z + rnd(0.5 * k + 0.2), {
@@ -3264,6 +3269,7 @@ const DUST = [0.75, 0.52, 0.32];
               c0: big ? SOOT : [0.09, 0.085, 0.08], c1: big ? SOOT2 : GREY, heat: big ? (fire ? 0.5 : 0.75) : 0, burn: fire ? 0.8 : 0.9, spin: 0.3, fin: big ? 0.45 : 0.35, g,
             });
             if (fire && big) col.lit = fire;
+            if (joined) col.only = 2;
             if (AIR && K.air && !K.on && (big || fire)) AIR.mark(col, 1, x, z);
           }
           if (fire) {
@@ -3413,6 +3419,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (fires) fires.update(dt, cam);
           if (breach) { if (breachOn()) breach.update(dt, cam); else if (breach.busy) breach.clear(); }
           if (plume) { if (plumeOn()) { smoke.U.plumeTex.value = PLUME.tex; smoke.U.plumeFire.value = PLUME.fireTex; if (plume.busy) plume.update(dt, cam); } else if (plume.busy) plume.clear(); }
+          if (columns && columns.busy) { if (columnOn()) columns.update(dt, cam); else columns.clear(); }
           if (stacks && stacks.busy) { if (plumeOn() && !D.FPStacks.off) stacks.update(dt, cam); else stacks.clear(); }
           if (airPlume && K.air && !K.on && api.airPlume()) { smoke.U.plumeTex.value = PLUME.tex; smoke.U.plumeFire.value = PLUME.fireTex; smoke.oldTank = !!airPlume.old; airPlume.update(dt, cam, smoke.flames); }
           if (airDust && K.air && !K.on && api.airDust()) { smoke.U.dustTex.value = WAKE.tex; airDust.update(dt, cam, smoke.flames); smoke.oldWake = !!airDust.old; }
@@ -3496,6 +3503,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (breach) breach.clear();
           if (plume) plume.clear();
           if (stacks) stacks.clear();
+          if (columns) columns.clear();
           if (trail) trail.clear();
           if (airPlume) airPlume.clear();
           if (airDust) airDust.clear();
