@@ -778,11 +778,12 @@
       return Math.hypot(x - c.x, z - c.z) < 560;
     },
     gone(v) { D.CmdWorms.swallow(game, v); },
-    fall: (v) => !!D.AirWreck && D.AirWreck.fall(v),
+    fall: (v) => (D.AirSite && v.airSite !== undefined ? D.AirSite.fall(v, (w) => !!D.AirWreck && D.AirWreck.fall(w)) : !!D.AirWreck && D.AirWreck.fall(v)),
     blast: (e) => !!D.AirWreck && D.AirWreck.blast(e),
     pace: () => 1,
     building(b, v, d) {
       const c = S.camera.position, p = v.obj.position;
+      if (D.AirSite) D.AirSite.sync(b, v, d);
       if (D.AirRoofs) D.AirRoofs.sync(THREE, b, v, game);
       if (D.AirWreck) D.AirWreck.sync(THREE, b, v);
       if (Math.abs(p.x - c.x) + Math.abs(p.z - c.z) < 600) (D.AirWreck || D.Command).smoke(game, S.fx, b, v, d);
@@ -1008,6 +1009,7 @@
       owner.light(D.Weather.forGame(game));
       cullIn = 0;
       if (D.AirWorks) D.AirWorks.enter(THREE, S.scene, game);
+      if (D.AirSite) D.AirSite.enter(THREE, { game, scene: S.scene, camera: S.camera, state: S.state, views: S.buildings });
       if (D.AirWreck) D.AirWreck.enter(THREE, { game, scene: S.scene, camera: S.camera, ground: W.ground.heightAt, fx: S.fx, sun: S.sun, hemi: S.hemi, dir });
       if (D.AirField) D.AirField.enter(THREE, { game, scene: S.scene, camera: S.camera, terrain: W.ground, fx: S.fx, sun: S.sun, dir, units: S.units, remains: D.FP.command.handles().remains });
       if (D.AirHurt) D.AirHurt.enter(THREE, { game, scene: S.scene, camera: S.camera, fx: S.fx, sun: S.sun, dir, units: S.units });
@@ -1022,6 +1024,7 @@
       cam.updateMatrixWorld();
       frustum.setFromProjectionMatrix(m4.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
       world.U.uClock.value = (world.U.uClock.value + dt) % 2000;
+      if (D.AirSite) D.AirSite.begin(dt);
       if (D.AirMen) D.AirMen.begin(THREE, D.CmdUnits.group(), cam, world.ground.heightAt);
       veilStep(dt, false);
     },
@@ -1081,6 +1084,7 @@
       if (D.AirDust) D.AirDust.leave();
       if (D.AirRuts) D.AirRuts.leave();
       if (D.AirField) D.AirField.leave();
+      if (D.AirSite) D.AirSite.leave();
       if (D.AirRoofs) D.AirRoofs.leave();
       if (D.AirWorks) D.AirWorks.leave();
       D.CmdUnits.setAir(null);

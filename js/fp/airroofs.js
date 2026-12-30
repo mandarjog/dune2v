@@ -295,6 +295,7 @@
       D.FPScars.guard(m);
     }
     skins.set(src, m);
+    skins.set(m, m); // already a flight copy, as on a site (js/fp/airsite.js)
     return m;
   }
 
@@ -1057,7 +1058,7 @@
     skin(three, src) { THREE = three; return skin(src); },
     /** Dress a building seen in flight. Call after its scars are bound. */
     sync(three, b, v, game) {
-      if (v.airRoof !== undefined) return;
+      if (v.airRoof !== undefined || v.airSite) return;
       THREE = three;
       if (b.type === 'concrete') { attach(v, null); return; }
       if (b.buildProgress < 1 || v.site || (D.FPScars && !v.worn)) return;
@@ -1093,6 +1094,15 @@
         next = 0;
         return;
       }
+    },
+    /** What a building still going up will wear (js/fp/airsite.js). */
+    ahead(three, b, obj) {
+      THREE = three;
+      const L = D.FPModels.layout && D.FPModels.layout(obj);
+      if (!L) return null;
+      const list = listOf(L), k = variantOf(b);
+      if (list[k] === undefined) list[k] = make(L, obj, k);
+      return list[k];
     },
     /** Give every building back its shared look. */
     leave() {

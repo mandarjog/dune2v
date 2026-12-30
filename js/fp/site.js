@@ -1016,5 +1016,7 @@
     },
     drop(v) { if (v.site) close(v.site); },
     stats: () => ({ count: sites.size, cutMs: cuts ? spent / cuts : 0, cuts }),
+    /** What js/fp/airsite.js builds on. */
+    kit: { planOf: (three, obj, type) => ((THREE = three), planOf(obj, type)), partsOf, whenAt, send },
   };
 })(typeof window !== 'undefined' ? window : globalThis);
