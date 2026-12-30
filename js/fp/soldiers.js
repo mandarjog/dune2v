@@ -730,7 +730,7 @@
           reflectedLight.directDiffuse *= 1.0 + nap * nap * 0.35 * wool;`);
     };
     m.customProgramCacheKey = () => 'ww1-soldier';
-    return m;
+    return D.FPSoldierKit ? D.FPSoldierKit.body(m, Object.keys(UNIFORM).find((k) => UNIFORM[k] === U), look || 0, L) : m;
   }
 
   /** Painted steel and wood: mottled, scuffed and dusty. */
@@ -1125,6 +1125,7 @@
     srcMat = mesh.material;
     geo = prepareBody(mesh.geometry);
     bakeOcclusion(geo);
+    if (D.FPSoldierKit) D.FPSoldierKit.init(THREE, geo, bones);
     shared.wear = wearTexture();
     mesh.geometry = geo;
     mesh.name = 'soldierBody';
@@ -1157,6 +1158,7 @@
 
     shared.kit = kitMaterial(false);
     shared.helm = kitMaterial(true);
+    if (D.FPSoldierKit) (shared.kit = D.FPSoldierKit.kit(shared.kit, false)), (shared.helm = D.FPSoldierKit.kit(shared.helm, true));
   }
 
   /** Standing lower body with the arms carrying the rifle across the chest. */
@@ -1168,6 +1170,7 @@
   }
 
   function attach(model, bone, geometry, name) {
+    if (D.FPSoldierKit) D.FPSoldierKit.tag(geometry);
     const m = new THREE.Mesh(geometry, name === 'helmet' ? shared.helm : shared.kit);
     m.name = name;
     m.castShadow = true;
@@ -1280,6 +1283,7 @@
       const body = model.getObjectByName('soldierBody');
       body.material = lookMaterial(owner, look);
       body.computeBoundingSphere = boundBody;
+      if (D.FPSoldierKit) { const id = D.FPWW1.nationOf(owner); D.FPSoldierKit.dress(model, id, UNIFORM[id], kind || 'infantry', look); }
       const tall = 0.96 + Math.random() * 0.08, wide = tall * LOOKS[look][5];
       holder.scale.set(wide, tall, wide);
       holder.rotation.y = (Math.random() - 0.5) * 0.16;

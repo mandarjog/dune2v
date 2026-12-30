@@ -50,3 +50,5 @@ Smoke and fire flipbooks (smoke_wisps.jpg, fire_flames.jpg) are repacked from th
 - fire_flames: SmallFlame01, Flame03-hollow, FireBall04
 
 Desert scrub (scrub_diff.jpg, scrub_mask.jpg) is baked from [Poly Haven](https://polyhaven.com) models, CC0: searsia_burchellii, searsia_lucida, wild_rooibos_bush and grass_medium_02.
+
+Soldier surfaces (kitcloth_arm.jpg, kitwear_arm.jpg) are baked from [Poly Haven](https://polyhaven.com) textures, CC0: caban, poly_wool_herringbone, fabric_leather_02, brown_leather and walnut_veneer. The cloth folds in kitfold_nor.jpg are generated.

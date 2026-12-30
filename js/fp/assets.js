@@ -22,6 +22,7 @@
     ww1detail: ['nor'],
     ww1wear: ['nor', 'arm'],
     ww1mud: ['nor'],
+    kitfold: ['nor'], kitcloth: ['arm'], kitwear: ['arm'],
   };
 
   function url(p) {
