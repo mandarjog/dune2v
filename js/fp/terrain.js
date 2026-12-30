@@ -122,6 +122,9 @@
     const mat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 });
     const W = D.FPRain;
     loadBedRelief(THREE, T.rock.nor);
+    // Ground pressed flat under tank ruts. The grain's brightness moves into the spare
+    // channel of its normal map, which frees a sampler for the mask.
+    const R = D.FPRuts && D.FPRuts.ground ? D.FPRuts.ground(THREE, T.sand) : null;
     mat.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, W.wetU, pits, D.FPDownpour && D.FPDownpour.soakU, D.FPShadows && D.FPShadows.hullU, {
         tSand: { value: T.dsand.diff },
@@ -137,7 +140,7 @@
         uBedH: bedRelief.on,
         tCliff: { value: T.cliffwall.diff },
         nCliff: { value: T.cliffwall.nor },
-      });
+      }, R && R.U);
       sh.vertexShader = sh.vertexShader
         .replace(
           '#include <common>',
@@ -197,6 +200,7 @@
           }
           ${W.wetGLSL}
           float wetCloud = 1.0;${D.FPDownpour ? D.FPDownpour.soakHead : ''}
+          ${R ? R.GLSL : 'float rutAt(vec2 p, float d) { return 0.0; }'}
           uniform vec4 uPits[${PITS}]; uniform vec4 uPitBox;
           float pitAt(vec2 p) {
             float k = 0.0;
@@ -263,7 +267,8 @@
            vec2 uvF = wp / 2.2;
            float near = 1.0 - smoothstep(6.0, 30.0, length(vViewPosition) * vApron.w);
            float grain = 1.0;
-           if (near > 0.0 || wG > 0.0) grain = dot(textureGrad(tGrain, uvF, gWx / 2.2, gWy / 2.2).rgb, vec3(0.333)) / 0.213;
+           ${R ? 'vec3 grn = vec3(0.5); if (near > 0.0 || wG > 0.0) { grn = textureGrad(nGrain, uvF, gWx / 2.2, gWy / 2.2).rgb; grain = grn.b * 2.0; }'
+    : 'if (near > 0.0 || wG > 0.0) grain = dot(textureGrad(tGrain, uvF, gWx / 2.2, gWy / 2.2).rgb, vec3(0.333)) / 0.213;'}
            // Loose sand sliding off a cliff holds only faint ripples and a few soft runnels.
            float runnel = 0.0;
            if (apronK > 0.0) {
@@ -272,14 +277,16 @@
            }
            float pit = pitAt(vWPos.xz);
            if (pit > 0.0) sand = mix(sand, vec3(0.51, 0.409, 0.271), 0.85 * pit);
+           float rutK = rutAt(vWPos.xz, rDist);
+           if (rutK > 0.0) sand = mix(sand, vec3(0.512, 0.409, 0.271), 0.94 * rutK);
            sand *= mix(1.0, clamp(grain, 0.6, 1.4), 0.5 * near);
            float sl = dot(sand, vec3(0.333));
            vec3 sandCol = sand * mix(vec3(0.95, 0.78, 0.62), vec3(1.12, 0.95, 0.78), macro);
            vec3 nS = mixT(nSand, uvS, gWx / 24.0, gWy / 24.0, uvS2, MS * gWx / 29.0, MS * gWy / 29.0, mixS) * 2.0 - 1.0;
-           nS.xy *= 0.5 * (1.0 - 0.7 * apronK) * (1.0 - 0.92 * pit);
+           nS.xy *= 0.5 * (1.0 - 0.7 * apronK) * (1.0 - 0.92 * pit) * (1.0 - 0.95 * rutK);
            float sDirect = 1.0, sAmb = 1.0;
            #ifdef RELIEF
-           float sK = rNear * (1.0 - apronK) * (1.0 - pit);
+           float sK = rNear * (1.0 - apronK) * (1.0 - pit) * (1.0 - rutK);
            if (sK > 0.0 && cover < 1.0) {
              float mixK = smoothstep(0.0, 0.8, abs(mixS * 2.0 - 1.0)) * (1.0 - smoothstep(0.5, 0.75, cover));
              // Low forms the wind has heaped up, a few meters across.
@@ -314,7 +321,8 @@
              gSheen = sK * mix(0.3, 1.4, flank);
            }
            #endif
-           if (near > 0.0) nS.xy += tng(nGrain, uvF, gWx / 2.2, gWy / 2.2).xy * 0.8 * near;
+           sH *= 1.0 - rutK;
+           if (near > 0.0) nS.xy += ${R ? '(grn.xy * 2.0 - 1.0)' : 'tng(nGrain, uvF, gWx / 2.2, gWy / 2.2).xy'} * 0.8 * near * (1.0 - 0.4 * rutK);
 
            float pA = 0.5, pB = 0.5, mottle = 0.5, gl = 0.0, bl = 0.0, wSoil = 0.0, wBed = 0.0, wDrift = 0.0;
            float rDirect = 1.0, rAmb = 1.0;
@@ -587,7 +595,7 @@
              float spOn = smoothstep(0.0, 0.08, spS);
              float spNear = 1.0 - smoothstep(22.0, 70.0, rDist);
              float spMid = 1.0 - smoothstep(45.0, 170.0, rDist);
-             float spStill = (1.0 - pit) * (1.0 - 0.8 * apronK);
+             float spStill = (1.0 - max(pit, rutK)) * (1.0 - 0.8 * apronK);
              float spHeavy = smoothstep(0.55, 0.95, spS);
              // Drifts drawn out along the wind, bent so they never run straight.
              vec2 spQ = MW * wp;
@@ -621,7 +629,7 @@
              float spVar = mix(0.4, 1.0, spMid) * mix(1.0, sqrt(spN1 / spN0), 0.85);
              // The spread is centred on the old strength, so the average colour of a field holds.
              float spSpan = min(mix(0.62, 0.3, spHeavy), min(spK * 0.75 / spM, (1.0 - spK) / (1.0 - spM))) * spVar;
-             float spD = (spCov - spM) * spSpan * (1.0 - 0.7 * pit);
+             float spD = (spCov - spM) * spSpan * (1.0 - 0.7 * max(pit, rutK));
              float spR = spK + spD;
              // Body of the deposit carries the ripples' own light and shade.
              float spBody = 1.0 + (sl / 0.397 - 1.0) * 0.62;

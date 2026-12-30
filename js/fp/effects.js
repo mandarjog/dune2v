@@ -1531,6 +1531,8 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
     }), 0);
+    const deep = D.FPRuts && D.FPRuts.attach(THREE, group, U, MAX);
+    if (deep) attrs.push(geo.attributes.rutx);
     let laid = 0, dirty = [];
     geo.setDrawRange(0, 0);
     let lamps = null, field = null, fading = [];
@@ -1579,6 +1581,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
     }
     return {
       U,
+      deep,
       sandAt,
       /** Draw ruts for the eye on the ground, or as before. */
       close(on) {
@@ -1587,6 +1590,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
         if (U.close.value) { U.tSand.value = T.diff; U.nSand.value = T.nor; }
         else { U.shade0.value = U.shade1.value = null; U.shadeK.value.set(0, 0, 0, 0); }
         field = lamps = null;
+        if (deep && U.close.value) deep.prepare(); else if (deep) deep.mask.off();
         return !!U.close.value;
       },
       /** Lay one stretch on the ground between ends whose corners `c` are already placed. */
@@ -1603,6 +1607,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
           }
         }
         goal[head * 2] = goal[head * 2 + 1] = 9;
+        if (deep) deep.put(laid, a, b);
         touch(head);
         return laid++;
       },
@@ -1664,6 +1669,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
           }
         });
         goal[head * 2] = goal[head * 2 + 1] = 9;
+        if (deep) deep.none(laid);
         const last = dirty[dirty.length - 1];
         if (last && last[1] === head) last[1]++;
         else dirty.push([head, head + 1]);
@@ -1682,6 +1688,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
         const back = MAX / 2;
         const rush = laid > back ? 1 + 5 * clamp01(1 - (U.time.value - uv[((laid - back) % MAX) * 16 + 2]) / (LIFE * 0.6)) : 1;
         U.time.value += dt * erode * rush;
+        if (deep && U.close.value) deep.tick();
         if (fading.length) {
           const go = dt / 0.8;
           let w = 0;
@@ -1714,6 +1721,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
         fading = [];
         geo.setDrawRange(0, 0);
         mesh.visible = false;
+        if (deep) deep.mask.off();
       },
     };
   }
@@ -2434,7 +2442,9 @@ const DUST = [0.75, 0.52, 0.32];
             const S = marks.sandAt(B.x, B.z, ruts.at);
             B.nx = S.nx; B.nz = S.nz;
             const reach = half * (1.5 + 1.0 * B.scrub);
-            B.press = S.k * (1 - trodden(B.x, B.z, R, reach, B.scrub > 0.3 ? 0.5 * B.scrub : 0.2));
+            const wear = B.scrub > 0.3 ? 0.5 * B.scrub : 0.2;
+            B.press = S.k * (1 - trodden(B.x, B.z, R, reach, marks.deep ? marks.deep.cross(ruts.cells, B.x, B.z, R, reach, wear, marks.shows, B, half) : wear));
+            if (marks.deep) marks.deep.end(R, A, B, half);
             // The inside of the bend lies to the right when turning right going forward.
             const bend = Math.abs(dt) > 0.01 ? Math.sign(dt) * way : 0;
             edges(B, A, half, bend ? step / Math.abs(dt) : 0, bend, ex / step, ez / step);
@@ -2505,6 +2515,7 @@ const DUST = [0.75, 0.52, 0.32];
           }
           K.on = true; K.air = null; K.smoke = 1.45;
           marks.U.overhead.value = 1;
+          if (marks.deep) marks.deep.mask.hold(true);
           U.pull.value = 0.5;
           U.fogDen.value = marks.U.fogDen.value = fog;
           U.lift.value = lift;
@@ -2525,6 +2536,7 @@ const DUST = [0.75, 0.52, 0.32];
               glow.scale(1 / spark[0], 1 / spark[1]);
               glow.U.scale.value = was.scale;
               marks.U.overhead.value = was.over; marks.U.sunK.value = was.sunK;
+              if (marks.deep) marks.deep.mask.hold(false);
               U.pull.value = was.pull;
               U.fogDen.value = marks.U.fogDen.value = was.fog;
               U.lift.value = 0;
