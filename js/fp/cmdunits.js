@@ -583,7 +583,12 @@
       const sh = v.shift;
       if (sh) {
         o.position.x += sh[0]; o.position.y += sh[1]; o.position.z += sh[2];
-        place(v, o, C, dt);
+        if (v.tip) {
+          const r = o.rotation, rx = r.x, ry = r.y, rz = r.z;
+          o.quaternion.copy(v.tip);
+          place(v, o, C, dt);
+          r.set(rx, ry, rz);
+        } else place(v, o, C, dt);
         o.position.x -= sh[0]; o.position.y -= sh[1]; o.position.z -= sh[2];
         o.updateMatrixWorld(true);
       } else place(v, o, C, dt);

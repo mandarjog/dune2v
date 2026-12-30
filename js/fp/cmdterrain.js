@@ -265,11 +265,13 @@
   /** Offset in meters at o = (dx, dz) from a pit's centre, before the sand mask. */
   function churn(P, dx, dz) {
     const R = P.r, r = Math.hypot(dx, dz), a = Math.atan2(dz, dx + 1e-4);
-    const q = (r / R) * (1 + (0.09 * Math.sin(a * 3 + P.seed) + 0.04 * Math.sin(a * 5 - P.seed * 1.7)) * sstep(0.6, 1.4, r / R));
+    const q = (r / R) * (1 + (0.1 * Math.sin(a * 2 + P.seed * 2.3) + 0.08 * Math.sin(a * 3 + P.seed) + 0.05 * Math.sin(a * 5 - P.seed * 1.7) + 0.025 * Math.sin(a * 8 + P.seed)) * sstep(0.8, 1.7, r / R));
     // Hollow: a rounded bowl.
     let h = -P.depth * (1 - sstep(P.floor, P.lip, q));
     const e = (q - P.rimAt) / P.rimW;
-    h += P.rim * Math.exp(-e * e);
+    // Sand is thrown up unevenly around the hole.
+    const heap = 1 + 0.3 * Math.sin(a * 2 - P.seed) + 0.22 * Math.sin(a * 3 + P.seed * 3.1) + 0.12 * Math.sin(a * 7 + P.seed * 0.7);
+    h += P.rim * heap * Math.exp(-e * e);
     const dm = 1 - sstep(0, PIT.domeW, q);
     h += P.dome * dm;
     if (P.tail > 0) {
@@ -280,12 +282,12 @@
     return h * (1 - sstep(PIT.reach - 0.8, PIT.reach, r / R));
   }
   const CHURN_GLSL = `
-    uniform vec4 uPA[${PITS}]; uniform vec4 uPB[${PITS}]; uniform vec4 uPC[${PITS}]; uniform vec4 uPD[${PITS}]; uniform vec4 uPE[${PITS}]; uniform vec4 uPF[${PITS}];
+    uniform vec4 uPA[${PITS}]; uniform vec4 uPB[${PITS}]; uniform vec4 uPC[${PITS}]; uniform vec4 uPD[${PITS}]; uniform vec4 uPE[${PITS}]; uniform vec4 uPF[${PITS}]; uniform vec4 uPG[${PITS}];
     uniform float uPits;
     vec2 churnUv(vec2 p, vec4 f){ return ((p / f.z + f.w) * ${S}.0) / f.xy; }
     float churnQ(int i, vec2 o){
       float r = length(o) / uPA[i].z, a = atan(o.y, o.x + 1e-4), sd = uPA[i].w;
-      return r * (1.0 + (0.09 * sin(a * 3.0 + sd) + 0.04 * sin(a * 5.0 - sd * 1.7)) * smoothstep(0.6, 1.4, r));
+      return r * (1.0 + (0.1 * sin(a * 2.0 + sd * 2.3) + 0.08 * sin(a * 3.0 + sd) + 0.05 * sin(a * 5.0 - sd * 1.7) + 0.025 * sin(a * 8.0 + sd)) * smoothstep(0.8, 1.7, r));
     }
     float churnH(int i, vec2 o){
       float R = uPA[i].z, r = length(o) / R;
@@ -294,7 +296,9 @@
       vec4 B = uPB[i], C = uPC[i], E = uPD[i];
       float h = -B.x * (1.0 - smoothstep(B.y, B.z, q));
       float e = (q - C.y) / C.z;
-      h += C.x * exp(-e * e);
+      float a = atan(o.y, o.x + 1e-4), sd = uPA[i].w;
+      float heap = 1.0 + 0.3 * sin(a * 2.0 - sd) + 0.22 * sin(a * 3.0 + sd * 3.1) + 0.12 * sin(a * 7.0 + sd * 0.7);
+      h += C.x * heap * exp(-e * e);
       h += B.w * (1.0 - smoothstep(0.0, ${f1(PIT.domeW)}, q));
       if (E.z > 0.0) {
         vec2 t = vec2(dot(o, E.xy), dot(o, vec2(-E.y, E.x))) / R;
@@ -560,7 +564,14 @@
         if (r > R * ${f1(PIT.reach)}) continue;
         vec4 E = uPE[i];    // churn, flow, tremor, time
         vec4 Fc = uPF[i];   // cut centre, cut radius, fissures
-        if (Fc.z > 0.0 && length(p - Fc.xy) < Fc.z) discard;
+        // Clear the sand out of the trunk, following its lean.
+        if (Fc.z > 0.0) {
+          vec4 K = uPG[i];
+          vec3 ax = normalize(vec3(K.y, 1.0, K.z)), rel = vec3(p.x - Fc.x, vW.y - K.x, p.y - Fc.y);
+          float al = dot(rel, ax);
+          // Only inside the wall of the trunk and beneath the lip.
+          if (al < K.w && al > -60.0 && length(rel - ax * al) < Fc.z) discard;
+        }
         vec2 rd = o / max(r, 0.01);
         float q = churnQ(i, o);
         float h0 = churnH(i, o) * softM;
@@ -577,8 +588,8 @@
         float flw = mix(texture2D(tN, (p + go * ph0) / 26.0).g, texture2D(tN, (p + go * ph1) / 26.0 + 0.37).g, bl);
         float grit = mix(texture2D(tN, (p + go * ph0 * 1.3) / 40.0).b, texture2D(tN, (p + go * ph1 * 1.3) / 40.0 + 0.5).b, bl);
         // Slide marks run straight downhill, fading out toward the middle.
-        float gully = texture2D(tN, rd * 0.9 + vec2(q * 0.12 + uPA[i].w, ph0 * 0.0) + n3.r * 0.05).g;
-        gully = mix(0.5, gully, smoothstep(0.2, 0.9, q));
+        float gully = texture2D(tN, rd * 0.7 + vec2(q * 0.35 + uPA[i].w, ph0 * 0.0) + n3.r * 0.08 + n2.g * 0.3).g;
+        gully = mix(0.5, gully, smoothstep(0.3, 1.1, q) * smoothstep(0.3, 0.7, n2.r + 0.1));
         vec4 cl = textureGrad(tA, vec3(p / 14.0 + 0.2, 3.0), gdx / 14.0, gdy / 14.0);
         vec2 cln = (textureGrad(tB, vec3(p / 14.0 + 0.2, 3.0), gdx / 14.0, gdy / 14.0).xy * 2.0 - 1.0) * vec2(1.0, -1.0);
         // Soft clods: slope of a noise heightfield.
@@ -587,12 +598,12 @@
         // Fresh, loose sand turned up from below.
         vec3 lc = uSand * (0.88 + 0.22 * n1.r) * 0.95;
         lc = mix(lc, col, 0.35 * (1.0 - gmask));
-        float stream = wall * (0.55 + 0.45 * min(E.y, 1.0));
-        lc *= 1.0 + ((cl.r - 0.5) * 0.22 + (l0 - 0.5) * 0.12) * (1.0 - stream * 0.7);
+        float stream = wall * (0.3 + 0.6 * min(E.y, 1.0));
+        lc *= 1.0 + ((cl.r - 0.5) * 0.26 + (l0 - 0.5) * 0.16) * (1.0 - stream * 0.6);
         lc *= mix(1.0, 1.0 + 0.22 * (gully - 0.5) + (flw - 0.5) * (0.1 + 0.25 * min(E.y, 1.0)) + (grit - 0.5) * 0.15, stream);
         vec2 tng = vec2(-rd.y, rd.x);
-        vec2 heaped = cln * 0.3 + vec2(l0 - l1, l0 - l2) * 1.3;
-        vec2 ln = mix(heaped, tng * (gully - 0.5) * 0.45 + rd * (flw - 0.5) * 0.25 + heaped * 0.2, stream);
+        vec2 heaped = cln * 0.38 + vec2(l0 - l1, l0 - l2) * 1.8;
+        vec2 ln = mix(heaped, tng * (gully - 0.5) * 0.4 + rd * (flw - 0.5) * 0.25 + heaped * 0.4, stream);
         col = mix(col, lc, amt);
         dn = mix(dn, ln, amt);
         gE *= 1.0 - amt;
@@ -1266,7 +1277,7 @@
       uSun: { value: new THREE.Vector3(0, 1, 0) },
       uPits: { value: 0 },
     };
-    for (const k of 'ABCDEF') U['uP' + k] = { value: Array.from({ length: PITS }, () => new THREE.Vector4()) };
+    for (const k of 'ABCDEFG') U['uP' + k] = { value: Array.from({ length: PITS }, () => new THREE.Vector4()) };
     const ground = patch(new THREE.MeshStandardMaterial({ roughness: 1 }), 'cmd-ground', U, '', '', TERRAIN_HEAD, TERRAIN_BODY, GROUND_LIFT);
 
     const stone = patch(new THREE.MeshStandardMaterial({ roughness: 1 }), 'cmd-stone', U, 'attribute vec4 st; varying vec4 vSt;', 'vSt = st;', STONE_HEAD, STONE_BODY, STONE_LIFT);
@@ -1409,6 +1420,7 @@
           U.uPD.value[i].set(P.tx, P.tz, P.tail, P.len);
           U.uPE.value[i].set(P.churn, P.flow, P.tremor, P.t);
           U.uPF.value[i].set(P.cx, P.cz, P.cut, P.crack);
+          U.uPG.value[i].set(P.cy || 0, P.kx || 0, P.kz || 0, P.top || 0);
         }
       }
     }
