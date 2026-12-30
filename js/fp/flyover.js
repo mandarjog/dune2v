@@ -38,6 +38,7 @@
       float w = max(dot(h, hs), 0.0);
       return uAirGlow * uAirK.z * (pow(w, 3.0) * 0.35 + pow(s, 8.0) * 0.5);
     }
+    uniform vec4 uFar; // x: share of the far air cleared in fair weather, y: where the ranges stand, z: how much the air thins with height
     float airDepth(float d){
       float k = uAirK.x * d;
       return 1.0 - exp(-(k * k + uAirK.y * d));
@@ -55,10 +56,10 @@
       return smoothstep(32.0, 90.0, e + n * 50.0 * (1.0 - smoothstep(70.0, 96.0, e)) * smoothstep(18.0, 40.0, e));
     }`;
 
-  const HEAD = AIR_GLSL + FIELD_GLSL + `
+  const HEAD = AIR_GLSL + FIELD_GLSL + (D.AirLand ? D.AirLand.LAND_GLSL : '') + `
     uniform sampler2D tVeil; uniform float uVeil; uniform float uClock;
     const vec2 OWD = vec2(0.86, 0.51);
-    float gFoot; vec2 odx, ody;
+    float gFoot; vec2 odx, ody; float gLand = 1.0;
     vec4 tap(float L, vec2 uv, vec2 dx, vec2 dy){ return textureGrad(tA, vec3(uv, L), dx, dy); }
     vec2 tapN(float L, vec2 uv, vec2 dx, vec2 dy){ return textureGrad(tB, vec3(uv, L), dx, dy).xy * 2.0 - 1.0; }
     // Rock face projected from both sides, so walls seen side-on keep their grain.
@@ -122,6 +123,12 @@
       N = n + vec3(dn.x, 0.0, dn.y);
       rough = 1.0;
       float m = rock + (n2.r - 0.5) * 0.5 + (n1.g - 0.5) * 0.4;
+      ${D.AirLand ? `// Fans of gravel wash out from the foot of the masses, and their shade falls on the sand.
+      vec4 LD = landAt(p);
+      float fan = smoothstep(0.1, 0.7, LD.g + (n2.r - 0.5) * 0.4 + (n1.g - 0.5) * 0.3) * step(0.01, LD.g);
+      col = mix(col, mix(uSand * 0.78, uRock * 1.1, 0.35) * (0.9 + 0.2 * n2.g), fan * 0.4);
+      gLand = mix(1.0, LD.r, uLandLow);
+      col *= 1.0 - 0.18 * (1.0 - gLand);` : ''}
       if (m > 0.15) {
         float up = smoothstep(0.72, 0.95, n.y);
         vec4 a = vec4(0.5); vec3 fn = vec3(0.0);
@@ -164,8 +171,22 @@
       float edge = max(max(-vW.x, vW.x - uMap.x), max(-vW.z, vW.z - uMap.y));
       // The air thins with height, so a high view stays clear.
       float thinAir = mix(1.0, 0.6, smoothstep(40.0, 260.0, cameraPosition.y) * (1.0 - smoothstep(0.0012, 0.003, uAirK.x)));
-      float f = max(airDepth(d * mix(thinAir, 1.0, smoothstep(300.0, 1500.0, d))), smoothstep(uAirK.w * 0.5, uAirK.w, max(d * 0.8, edge)));
-      gl_FragColor.rgb = mix(c, uAir + airGlow(ray), f);
+      float dd = d * mix(thinAir, 1.0, smoothstep(300.0, 1500.0, d));
+      vec3 fs;
+      if (edge > 0.0) {
+        // Beyond the field the far air stays clearer, so the country keeps its form out to the ranges.
+        // The field itself, where the armies are, keeps the air it had.
+        float out_ = smoothstep(0.0, 500.0, edge) * uFar.x;
+        // Dust lies low: mesa tops stand out above it.
+        float f = airDepth(dd * (1.0 - out_ * 0.36) * (1.0 - uFar.z * out_ * smoothstep(15.0, 160.0, vW.y)));
+        // What the cleared air no longer brightens, the sunlit country gives back.
+        c *= 1.0 + out_ * (0.03 + 0.42 * f);
+        float end = smoothstep(uFar.y * 0.6, uFar.y * 0.97, length(vW.xz - cameraPosition.xz));
+        f = 1.0 - (1.0 - f) * (1.0 - max(end * end, smoothstep(uAirK.w * 0.8, uAirK.w, edge)));
+        // Air scatters blue more than red on the way out.
+        fs = f * mix(vec3(1.0), vec3(0.92, 1.0, 1.08), out_ * (1.0 - f));
+      } else fs = vec3(airDepth(dd));
+      gl_FragColor.rgb = mix(c, uAir + airGlow(ray), fs);
     }`;
 
   function sub(src, pairs) {
@@ -195,12 +216,14 @@
     return m;
   }
 
-  const LIFT_V = FIELD_GLSL.replace('uniform vec2 uEdge;', 'uniform vec2 uEdge; uniform sampler2D tN;') + `
+  const LIFT_V = FIELD_GLSL.replace('uniform vec2 uEdge;', 'uniform vec2 uEdge; uniform sampler2D tN;') + (D.AirLand ? D.AirLand.TAME_V : 'vec3 dropAt(vec2 p){ return vec3(0.0); } float held(vec2 p, float y){ return y; }') + `
     float gWay = 0.0; varying float vWay;`;
   const GROUND_V = `
+    transformed.y = held(position.xz, transformed.y);
     gWay = giveWay(position.xz); vWay = gWay;
     if (gWay > 0.0) transformed.y = mix(transformed.y, outAt(position.xz).r, gWay);`;
   const STONE_V = `
+    if (dropAt(position.xz).z > 0.01) transformed.y = -60.0;
     gWay = giveWay(position.xz); vWay = gWay;
     if (gWay > 0.0) {
       float under = textureLod(tRel0, churnUv(position.xz, uField), 0.0).r;
@@ -281,7 +304,7 @@
       diffuseColor.rgb = mix(diffuseColor.rgb, oc, k);
       gN = normalize(mix(gN, normalize(on), k));
       gR = mix(gR, orr, k);
-      gSh = mix(gSh, 1.0, k);
+      gSh = mix(gSh, gLand, k);
       gE *= 1.0 - k;
     }`],
     ]);
@@ -315,17 +338,18 @@
     sunkStone.customProgramCacheKey = () => 'fly-sunk-stone';
 
     // ---- the desert beyond ----
-    const outer = make('fly-outer', '', '', HEAD + OUTER, setup + `
+    const outer = make('fly-outer', D.AirLand ? D.AirLand.SINK_V : '', '', HEAD + OUTER, setup + `
     vec4 O = texture2D(tOut, (vW.xz - uOut.xy) * uOut.zw);
     vec3 on = normalize(vec3(O.b, sqrt(max(0.05, 1.0 - dot(O.ba, O.ba))), O.a));
     vec3 oc; outerSurf(vW, on, O.g, wdx, wdy, oc, gN, gR);
-    diffuseColor.rgb = oc; gE = vec3(0.0);`);
+    diffuseColor.rgb = oc; gE = vec3(0.0); gSh = gLand;`, D.AirLand ? D.AirLand.SINK : '');
     const loose = make('fly-loose', 'attribute vec4 st; varying vec4 vSt;', 'vSt = st;', HEAD + S.stoneHead, sb, '');
-    return { ground, stone, loose, sunk, sunkStone, outer };
+    const land = (key, vh, vb, fh, fb) => make(key, vh, vb, AIR_GLSL + 'uniform sampler2D tVeil; uniform float uVeil; uniform float uClock;' + fh, fb);
+    return { ground, stone, loose, sunk, sunkStone, outer, land };
   }
 
   // ---------- the desert beyond the map ----------
-  function outerWorld(THREE, ground, map, mat, loose) {
+  function outerWorld(THREE, ground, map, mat, loose, land) {
     const { gn, fbm, blur, WX, WZ } = D.CmdTerrain.util;
     const kit = ground.kit;
     const W = map.width * T, H = map.height * T;
@@ -371,7 +395,7 @@
           const m = 0.62 - o / 700 + big * 1.7 * sstep(5, 130, o) + (cl - 1) * 1.2;
           if (m > -0.25) {
             const rise = sstep(40, 700, o);
-            const tall = 8 + rise * (14 + 50 * sat(0.45 + gn(x / 500 + 3, z / 500) * 2.5));
+            const tall = 8 + rise * (14 + 50 * sat(0.45 + gn(x / 500 + 3, z / 500) * 2.5)) * (land ? 0.25 : 1);
             const t1 = sstep(0.0, 0.1, m), t2 = sstep(0.28, 0.4, m);
             // Gullies cut back into the edge.
             const gully = 1 - Math.min(1, Math.abs(gn(qx / 70 + 5, qz / 70)) * 4);
@@ -381,7 +405,7 @@
           }
         }
         // Mesas and buttes stand out in the open desert.
-        const away = sstep(500, 1000, o);
+        const away = land ? 0 : sstep(500, 1000, o);
         if (away > 0) {
           const wx = x + gn(x / 200, z / 200 + 5) * 90 + gn(x / 50, z / 50) * 16, wz = z + gn(x / 200 + 31, z / 200) * 90 + gn(x / 50 + 9, z / 50) * 16;
           const m = fbm(wx / 700 + 50, wz / 480 + 13, 3) - 0.36 + (away - 1) * 0.5;
@@ -506,7 +530,17 @@
       group.add(m);
     }
     group.add(boulders(THREE, loose, heightAt, (x, z) => ROCK[Math.min(N - 1, Math.max(0, ((z - oz) / cell) | 0)) * N + Math.min(N - 1, Math.max(0, ((x - ox) / cell) | 0))], W, H));
-    return { group, tex, rect: new THREE.Vector4(ox, oz, 1 / span, 1 / span), heightAt };
+    let L = null;
+    if (land) {
+      const under = (x, z) => {
+        const e = Math.max(-x, x - W, -z, z - H);
+        if (e <= 0) return ground.heightAt(Math.max(0, Math.min(W, x)), Math.max(0, Math.min(H, z)));
+        return e < 90 ? mix(ground.heightAt(x, z), heightAt(x, z), sstep(32, 90, e)) : heightAt(x, z);
+      };
+      L = D.AirLand.build(THREE, W, H, under, rim, land, blur);
+      group.add(L.group);
+    }
+    return { group, tex, rect: new THREE.Vector4(ox, oz, 1 / span, 1 / span), heightAt, land: L };
   }
 
   /** Fallen blocks strewn over the rock just beyond the map. */
@@ -568,6 +602,13 @@
       ]), 'fly-horizon'),
     };
     sky.hor.uniforms.haze = { value: 0.4 };
+    if (D.AirLand) {
+      sky.hor.uniforms.uRange = { value: new THREE.Vector4(0, 0, 0, 1) };
+      sky.hor.fragmentShader = sub(sky.hor.fragmentShader, [
+        // The layered ranges take the place of the single band.
+        ['void main(){', D.AirLand.RANGE_GLSL + 'void main(){\n      gl_FragColor = rRange(normalize(vW - cameraPosition));\n      #include <tonemapping_fragment>\n      #include <colorspace_fragment>\n    }\n    void band(){'],
+      ]);
+    }
     return sky;
   }
 
@@ -577,7 +618,7 @@
   let dir = null;
 
   function airUniforms() {
-    return air || (air = { uAir: { value: new THREE.Vector3() }, uAirGlow: { value: new THREE.Vector3() }, uAirSun: { value: new THREE.Vector3(0, 1, 0) }, uAirK: { value: new THREE.Vector4(0.0006, 0.0002, 0.2, REACH) } });
+    return air || (air = { uAir: { value: new THREE.Vector3() }, uAirGlow: { value: new THREE.Vector3() }, uAirSun: { value: new THREE.Vector3(0, 1, 0) }, uAirK: { value: new THREE.Vector4(0.0006, 0.0002, 0.2, REACH) }, uFar: { value: new THREE.Vector4(1, D.AirLand ? D.AirLand.FOOT : 3400, 0.15, 0) } });
   }
 
   function mipped(src) {
@@ -594,7 +635,8 @@
     if (!world) return;
     world.outer.group.traverse((o) => o.geometry && o.geometry.dispose());
     world.outer.tex.dispose();
-    for (const m of Object.values(world.mats)) m.dispose();
+    if (world.outer.land) world.outer.land.mat.dispose();
+    for (const m of Object.values(world.mats)) if (m.dispose) m.dispose();
     for (const t of world.tex) t.dispose();
     world = null;
   }
@@ -610,22 +652,27 @@
     tVeil.magFilter = tVeil.minFilter = THREE.LinearFilter;
     tVeil.needsUpdate = true;
     const halfMips = D.FP.debug().renderer.extensions.has('EXT_color_buffer_float');
-    const tF = mipped(G.tF.value), tG = mipped(G.tG.value), tRel = halfMips ? mipped(G.tRel.value) : G.tRel.value;
+    const tamed = D.AirLand ? D.AirLand.tame(THREE, ground, D.CmdTerrain.util) : null;
+    const rel = tamed ? tamed.rel : G.tRel.value;
+    const tF = mipped(G.tF.value), tG = mipped(G.tG.value), tRel = halfMips || tamed ? mipped(rel) : G.tRel.value;
+    if (tamed && !halfMips) { tRel.generateMipmaps = false; tRel.minFilter = THREE.LinearFilter; }
     const U = Object.assign({}, G, airUniforms(), {
-      tF: { value: tF }, tG: { value: tG }, tRel: { value: tRel }, tRel0: G.tRel,
+      tF: { value: tF }, tG: { value: tG }, tRel: { value: tRel }, tRel0: tamed ? { value: tRel } : G.tRel,
+      tDrop: { value: tamed ? tamed.drop : null }, uDrop: { value: tamed ? 1 : 0 },
       uSun: { value: new THREE.Vector3(0, 1, 0) },
       uOut: { value: new THREE.Vector4() }, tOut: { value: null }, uEdge: G.uMap,
       tVeil: { value: tVeil }, uVeil: { value: 0 }, uClock: { value: 0 },
     });
     const mats = materials(THREE, U);
-    const outer = outerWorld(THREE, ground, map, mats.outer, mats.loose);
+    const outer = outerWorld(THREE, tamed ? Object.assign({}, ground, { heightAt: tamed.heightAt }) : ground, map, mats.outer, mats.loose, D.AirLand ? mats.land : null);
+    if (outer.land) Object.assign(U, outer.land.U);
     U.tOut.value = outer.tex;
     U.uOut.value.copy(outer.rect);
     const parts = ground.group.children.filter((o) => o !== ground.kit.far).map((o) => {
       o.geometry.computeBoundingBox();
       return { o, box: o.geometry.boundingBox.clone(), mat: o.material, depth: o.customDepthMaterial, cast: o.castShadow, stone: o.material === ground.kit.stone };
     });
-    world = { ground, map, U, mats, outer, parts, veil, veilNow: new Float32Array(map.width * map.height), tex: [tVeil, tF, tG].concat(tRel !== G.tRel.value ? [tRel] : []), ms: performance.now() - t0 };
+    world = { ground, map, U, mats, outer, parts, veil, tamed, veilNow: new Float32Array(map.width * map.height), tex: [tVeil, tF, tG].concat(tRel !== G.tRel.value ? [tRel] : [], outer.land ? [outer.land.tex] : [], tamed ? [tamed.drop] : []), ms: performance.now() - t0 };
     return world;
   }
 
@@ -700,6 +747,10 @@
       S.fx.setLight(dir, sunC, S.sun.intensity, m.hemiSky);
       S.weather.setLight(dir, m.glowStrength * (1 - st * 0.7), S.sun.color, m.glowStrength);
       world.U.uSun.value.copy(dir);
+      const veil = Math.min(1, st + s.wind * 0.08 + smog * 0.1 + wet * 0.6);
+      air.uFar.value.x = 1 - Math.min(1, st * 1.5 + wet * 0.6);
+      if (world.outer.land) world.outer.land.U.uLandLow.value = (1 - sstep(0, 0.5, k)) * (1 - st * 0.8) * (1 - wet * 0.8);
+      if (sky.hor.uniforms.uRange) { const R = sky.hor.uniforms.uRange.value; R.y = veil; R.z = k; }
     },
     placeSun() {
       const c = S.camera.position;
@@ -719,6 +770,13 @@
       // The mountains stand at the rim of the outer desert whichever way the craft has flown.
       const hor = S.backdrop.horizon;
       hor.position.set(mix(world.map.width * 5, c.x, 0.5), c.y * 0.75 - 40, mix(world.map.height * 5, c.z, 0.5));
+      if (sky.hor.uniforms.uRange) {
+        // The ranges stand where the desert ends, so they sink below the eye as the craft climbs.
+        const dip = D.AirLand.dip(c.y), R = sky.hor.uniforms.uRange.value;
+        R.x = dip;
+        R.w = 1 + 4.5 * -dip;
+        hor.position.y = c.y + dip * 3750 - 60;
+      }
     },
   };
 
@@ -795,6 +853,7 @@
           const st = W.parts.find((P) => P.stone);
           if (st) add(st.o.geometry, W.mats.stone);
           for (const o of [W.outer.group.children[0], W.outer.group.children[W.outer.group.children.length - 1]]) add(o.geometry, o.material);
+          if (W.outer.land && W.outer.land.group.children[0]) probe.add(new THREE.Mesh(W.outer.land.group.children[0].geometry, W.outer.land.mat));
           add(handles.backdrop.sky.geometry, B.sky);
           add(handles.backdrop.horizon.geometry, B.hor);
           if (D.FPCraft) probe.add(D.FPCraft.get(THREE, D.Game.me(g)).clone());
@@ -819,7 +878,7 @@
         const ground = D.Command.lend(g.map);
         setup(D.FP.debug().THREE);
         worldFor(ground, g.map);
-        const ride = Object.assign({}, ground, { heightAt: ground.rideAt });
+        const ride = Object.assign({}, ground, { heightAt: world.tamed ? world.tamed.rideAt : ground.rideAt });
         S = D.FP.command.take(owner, ride);
       } catch (e) {
         failed = true;
@@ -844,6 +903,7 @@
       S.backdrop.sky.material = B.sky;
       S.backdrop.horizon.material = B.hor;
       S.backdrop.horizon.scale.setScalar(1.25);
+      if (B.hor.uniforms.uRange) S.backdrop.horizon.scale.y = 1.8;
       S.fx.setView(S.camera, W.ground.heightAt);
       S.fx.setAir(true);
       S.ao.enabled = false;
