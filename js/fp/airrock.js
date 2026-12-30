@@ -660,6 +660,14 @@
   const live = new WeakMap();
 
   function build(THREE, W) {
+    const job = steps(THREE, W);
+    let s;
+    do s = job.next(); while (!s.done);
+    return s.value;
+  }
+  const pending = new Map(); // stones cleared while their rocks were being built
+  /** The same build a little at a time; each next() does a slice and the last returns the result. */
+  function* steps(THREE, W) {
     const ground = W.ground;
     if (!ground.props || !ground.props.length || !W.mats || !W.mats.stone) return null;
     const t0 = performance.now();
@@ -688,8 +696,11 @@
       return C;
     };
     const stats = { plates: 0, stones: 0, small: 0, kept: 0, tris: 0, shadeTris: 0, meshes: 0, ms: 0 };
-    const recs = new Map();
+    const recs = new Map(), late = [];
+    pending.set(ground.kit, late);
+    let seen = 0;
     for (const P of ground.props) {
+      if ((++seen & 31) === 0) yield;
       if (P.gone || !P.arr || !P.shape) continue;
       const out = Math.max(-P.x, P.x - M.x, -P.z, P.z - M.y);
       let o = null, S = null, C = null;
@@ -721,6 +732,7 @@
       return o;
     };
     for (const C of cells.values()) {
+      yield;
       for (const S of [C.big, C.small]) {
         if (!S.n) continue;
         const g = new THREE.BufferGeometry();
@@ -762,6 +774,7 @@
       let o = 0;
       for (const P of L) { recs.set(P, { attr: g.attributes.position, v0: o, n: P.n }); o += P.n; }
       add(g, W.mats.stone, part.cast, part.cast ? 0 : 260);
+      yield;
     }
     // One mesh of each kind is drawn in the first frames wherever the camera looks, so that
     // every program is linked at takeoff.
@@ -770,6 +783,8 @@
     stats.ms = performance.now() - t0;
     const R = { W, group, parts, first, early: 0, mat, smat, U, gtex, recs, stats, on: false, hidden: W.parts.filter((P) => P.stone) };
     live.set(ground.kit, R);
+    if (pending.get(ground.kit) === late) pending.delete(ground.kit);
+    for (const P of late) clear(ground.kit, P);
     return R;
   }
 
@@ -780,6 +795,8 @@
   }
   /** A stone of the shared ground was cleared away. */
   function clear(kit, P) {
+    const late = pending.get(kit);
+    if (late) late.push(P);
     const R = live.get(kit), rec = R && R.recs.get(P);
     if (!rec) return;
     wipe(rec.attr || rec.S.attr, rec.v0, rec.n);
@@ -855,7 +872,7 @@
     if (live.get(R.W.ground.kit) === R) live.delete(R.W.ground.kit);
   }
 
-  const api = (D.AirRock = { build, enter, leave, light, update, probe, dispose, clear, show, off: false, debug: () => cur,
+  const api = (D.AirRock = { build, steps, enter, leave, light, update, probe, dispose, clear, show, off: false, debug: () => cur,
     ready: () => !!(shared && shared.uRkOn.value.x && shared.uRkOn.value.y),
     util: { readPlate, wornOutline, plate, stone, store, template, fitOf, splice } });
 })(typeof window !== 'undefined' ? window : globalThis);

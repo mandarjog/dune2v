@@ -107,3 +107,19 @@ describe('the rim of the map seen from the ornithopter', () => {
     assert.ok(D.AirRim.TAME_V.includes('clamp(q.x'));
     });
 });
+
+describe('wearing the rim a little at a time', () => {
+  it('gives the same fields as wearing it at once', () => {
+    const { ground, map } = walled();
+    const U = D.CmdTerrain.util, whole = D.AirRim.wear(THREE, ground, map, U, null);
+    let n = 0;
+    while (!D.AirRim.prepare(THREE, ground, map, U, null, -1)) n++;
+    assert.ok(n > 20, `${n} slices`);
+    const part = D.AirRim.wear(THREE, ground, map, U, null);
+    assert.notEqual(part, whole);
+    for (const k of ['rel', 'f', 'g', 'drop']) assert.deepEqual(part[k].image.data, whole[k].image.data, k);
+    // Wanted early, it is finished on the spot.
+    assert.equal(D.AirRim.prepare(THREE, ground, map, U, null, -1), false);
+    assert.deepEqual(D.AirRim.wear(THREE, ground, map, U, null).rel.image.data, whole.rel.image.data);
+  });
+});

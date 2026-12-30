@@ -1115,6 +1115,21 @@
       if (list[k] === undefined) list[k] = make(L, obj, k);
       return list[k];
     },
+    /** Work ahead of a flight on the walls a building will wear (js/fp/airahead.js). True once nothing is left to do. */
+    prepare(three, b, obj, ms) {
+      THREE = three;
+      const L = obj && D.FPModels.layout && D.FPModels.layout(obj);
+      if (!L) return true;
+      const k = variantOf(b);
+      if (listOf(L)[k] !== undefined) return true;
+      if (works(L)) {
+        const T = D.FPFrame ? D.FPFrame.TILE : 10;
+        return !D.FPModels.prepareNumbers || !D.FPNumbers || D.FPModels.prepareNumbers(L.type, 'player', Math.round(L.w / T), Math.round(L.d / T), ms);
+      }
+      if (!D.AirFacade || D.AirFacade.off || !D.AirFacade.has(L.type)) return true;
+      D.AirFacade.host(THREE, walls);
+      return D.AirFacade.prepare(L, k, ms);
+    },
     /** Give every building back its shared look. */
     leave() {
       for (const v of live) { wear(v.airRoof, false); v.obj.removeEventListener('added', v.airRoof.hook); delete v.airRoof; }

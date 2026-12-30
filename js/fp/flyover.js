@@ -347,7 +347,7 @@
   }
 
   // ---------- the desert beyond the map ----------
-  function outerWorld(THREE, ground, map, mat, loose, land) {
+  function* outerWorld(THREE, ground, map, mat, loose, land) {
     const { gn, fbm, blur, WX, WZ } = D.CmdTerrain.util;
     const kit = ground.kit;
     const W = map.width * T, H = map.height * T;
@@ -366,7 +366,7 @@
       const b = blur(blur(g, rw, rh, 3), rw, rh, 3);
       return (x, z) => Math.min(1, b[Math.round(z / 20) * rw + Math.round(x / 20)] * 1.25);
     })();
-    for (let j = 0; j < N; j++) {
+    const fill = (j) => {
       const z = oz + (j + 0.5) * cell;
       for (let i = 0; i < N; i++) {
         const x = ox + (i + 0.5) * cell;
@@ -421,7 +421,8 @@
         HGT[k] = Math.max(sand, rock);
         ROCK[k] = sstep(-4, 4, rock - sand) * mix(1, 0.6 + 0.4 * sstep(-0.3, 0.1, wb + gn(along / 80, across / 30) * 0.6), sstep(40, 140, o));
       }
-    }
+    };
+    for (let j = 0; j < N; j++) { fill(j); if ((j & 7) === 7) yield; }
     const soft = blur(HGT, N, N, 1);
     const data = new Uint16Array(N * N * 4);
     const half = THREE.DataUtils.toHalfFloat;
@@ -432,7 +433,7 @@
       Q[k] = h;
     }
     const Hs = blur(Q, N, N, 1);
-    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const pack = (j) => { for (let i = 0; i < N; i++) {
       const k = j * N + i, F = ROCK[k] > 0.3 ? Q : Hs;
       const l = F[i > 0 ? k - 1 : k], r = F[i < N - 1 ? k + 1 : k], u = F[j > 0 ? k - N : k], d = F[j < N - 1 ? k + N : k];
       const ex = mix(1.25, 1.1, ROCK[k]);
@@ -443,7 +444,8 @@
       data[k * 4 + 1] = half(ROCK[k]);
       data[k * 4 + 2] = half(nx / len);
       data[k * 4 + 3] = half(nz / len);
-    }
+    } };
+    for (let j = 0; j < N; j++) { pack(j); if ((j & 63) === 63) yield; }
     const tex = new THREE.DataTexture(data, N, N, THREE.RGBAFormat, THREE.HalfFloatType);
     tex.magFilter = tex.minFilter = THREE.LinearFilter;
     tex.needsUpdate = true;
@@ -495,6 +497,7 @@
     for (const [i0, i1] of [[0, X.i0], [X.i0, X.i1], [X.i1, xl]]) for (const [j0, j1] of [[0, Z.i0], [Z.i0, Z.i1], [Z.i1, zl]]) {
       if (i0 === X.i0 && j0 === Z.i0) continue;
       strip(i0, i1, j0, j1);
+      yield;
     }
     // Stitch every vertex along the edge of the mapped ground to the coarser grid.
     {
@@ -694,8 +697,28 @@
     world = null;
   }
 
+  // The flight world being built a little each frame while the command view runs.
+  let making = null, idling = null;
+  const MAKE_MS = 3;
+
   function worldFor(ground, map) {
-    if (world && world.ground === ground) return world;
+    if (world && world.ground === ground && !making) return world;
+    if (!making || making.ground !== ground) making = { ground, job: makeWorld(ground, map), ms: 0 };
+    advance(Infinity);
+    return world;
+  }
+  /** Carry on building the world for about `ms` milliseconds. True once it stands. */
+  function advance(ms) {
+    const J = making, t0 = performance.now();
+    try {
+      for (;;) {
+        const s = J.job.next(), t = performance.now() - t0;
+        if (s.done) { making = null; s.value.ms = J.ms + t; return true; }
+        if (t > ms || (s.value && ms < Infinity)) { J.ms += t; return false; }
+      }
+    } catch (e) { making = null; throw e; }
+  }
+  function* makeWorld(ground, map) {
     drop();
     THREE = D.FP.debug().THREE;
     const t0 = performance.now();
@@ -706,6 +729,7 @@
     tVeil.needsUpdate = true;
     const halfMips = D.FP.debug().renderer.extensions.has('EXT_color_buffer_float');
     let tamed = D.AirLand ? D.AirLand.tame(THREE, ground, D.CmdTerrain.util) : null;
+    if (D.AirLand && D.AirRim && D.AirRim.prepare) while (!D.AirRim.prepare(THREE, ground, map, D.CmdTerrain.util, tamed, 0)) yield;
     if (D.AirLand && D.AirRim) tamed = D.AirRim.wear(THREE, ground, map, D.CmdTerrain.util, tamed);
     const rel = tamed ? tamed.rel : G.tRel.value;
     const tF = mipped((tamed && tamed.f) || G.tF.value), tG = mipped((tamed && tamed.g) || G.tG.value), tRel = halfMips || tamed ? mipped(rel) : G.tRel.value;
@@ -718,7 +742,8 @@
       tVeil: { value: tVeil }, uVeil: { value: 0 }, uClock: { value: 0 },
     });
     const mats = materials(THREE, U);
-    const outer = outerWorld(THREE, tamed ? Object.assign({}, ground, { heightAt: tamed.heightAt, rimOuter: tamed.outer }) : ground, map, mats.outer, mats.loose, D.AirLand ? mats.land : null);
+    yield;
+    const outer = yield* outerWorld(THREE, tamed ? Object.assign({}, ground, { heightAt: tamed.heightAt, rimOuter: tamed.outer }) : ground, map, mats.outer, mats.loose, D.AirLand ? mats.land : null);
     U.tOut.value = outer.tex;
     U.uOut.value.copy(outer.rect);
     const parts = ground.group.children.filter((o) => o !== ground.kit.far).map((o) => {
@@ -726,8 +751,11 @@
       return { o, box: o.geometry.boundingBox.clone(), mat: o.material, depth: o.customDepthMaterial, cast: o.castShadow, stone: o.material === ground.kit.stone };
     });
     world = { ground, map, U, mats, outer, parts, veil, tamed, veilNow: new Float32Array(map.width * map.height), tex: [tVeil, tF, tG].concat(tRel !== G.tRel.value ? [tRel] : [], tamed ? [tamed.drop] : []), ms: performance.now() - t0 };
-    if (D.AirRock) world.rock = D.AirRock.build(THREE, world);
+    yield true;
+    if (D.AirRock) world.rock = D.AirRock.steps ? yield* D.AirRock.steps(THREE, world) : D.AirRock.build(THREE, world);
+    yield true;
     if (tamed && tamed.seat) tamed.seat(world.rock);
+    yield true;
     if (D.AirScrub) world.scrub = D.AirScrub.build(THREE, world);
     return world;
   }
@@ -899,6 +927,34 @@
     layer.name = 'fly-layer';
   }
 
+  function warmNow(handles, g, ground, later) {
+    own(() => {
+      setup(handles.THREE);
+      const W = worldFor(ground, g.map);
+      const B = backdropFor(THREE, handles.backdrop, airUniforms());
+      const probe = new THREE.Group();
+      const add = (geo, m) => { const o = new THREE.Mesh(geo, m); o.receiveShadow = true; probe.add(o); };
+      add(W.parts.find((P) => !P.stone).o.geometry, W.mats.ground);
+      if (D.FPAirRain) D.FPAirRain.probe(W).forEach(([g, m]) => add(g, m));
+      if (D.AirYard) D.AirYard.probe(W).forEach(([g, m]) => add(g, m));
+      const st = W.parts.find((P) => P.stone);
+      if (st) add(st.o.geometry, W.mats.stone);
+      if (W.rock) D.AirRock.probe(W.rock).forEach(([g, m]) => add(g, m));
+      if (W.scrub) D.AirScrub.probe(W.scrub).forEach(([g, m]) => add(g, m));
+      for (const o of [W.outer.group.children[0], W.outer.group.children[W.outer.group.children.length - 1]]) add(o.geometry, o.material);
+      add(handles.backdrop.sky.geometry, B.sky);
+      add(handles.backdrop.horizon.geometry, B.hor);
+      if (D.AirGust) probe.add(D.AirGust.probe(THREE));
+      if (D.FPCraft) probe.add(D.FPCraft.get(THREE, D.Game.me(g)).clone());
+      const r = handles.renderer, prev = r.getRenderTarget();
+      r.setRenderTarget(handles.composer.readBuffer);
+      try { r.compileAsync(probe, handles.camera, handles.scene).catch(() => {}); } finally { r.setRenderTarget(prev); }
+      const tex = W.tex.concat(W.outer.tex);
+      if (later) later.push(...tex.map((t) => () => r.initTexture(t)));
+      else for (const t of tex) r.initTexture(t);
+    });
+  }
+
   D.Flyover = {
     /** True once the textures the terrain needs are in hand. */
     loaded: () => ready,
@@ -910,45 +966,52 @@
 
     /** Get the flight's materials ready in the background while the command view runs. */
     warm(handles, g) {
+      idling = null;
       if (!handles || !D.Pilot.available(g) || failed) return;
       ready = true;
+      idling = { handles, g };
       try {
         const ground = D.Command.lend(g.map);
-        if (world && world.ground === ground) return;
-        own(() => {
-          setup(handles.THREE);
-          const W = worldFor(ground, g.map);
-          const B = backdropFor(THREE, handles.backdrop, airUniforms());
-          const probe = new THREE.Group();
-          const add = (geo, m) => { const o = new THREE.Mesh(geo, m); o.receiveShadow = true; probe.add(o); };
-          add(W.parts.find((P) => !P.stone).o.geometry, W.mats.ground);
-          if (D.FPAirRain) D.FPAirRain.probe(W).forEach(([g, m]) => add(g, m));
-          if (D.AirYard) D.AirYard.probe(W).forEach(([g, m]) => add(g, m));
-          const st = W.parts.find((P) => P.stone);
-          if (st) add(st.o.geometry, W.mats.stone);
-          if (W.rock) D.AirRock.probe(W.rock).forEach(([g, m]) => add(g, m));
-          if (W.scrub) D.AirScrub.probe(W.scrub).forEach(([g, m]) => add(g, m));
-          for (const o of [W.outer.group.children[0], W.outer.group.children[W.outer.group.children.length - 1]]) add(o.geometry, o.material);
-          add(handles.backdrop.sky.geometry, B.sky);
-          add(handles.backdrop.horizon.geometry, B.hor);
-          if (D.AirGust) probe.add(D.AirGust.probe(THREE));
-          if (D.FPCraft) probe.add(D.FPCraft.get(THREE, D.Game.me(g)).clone());
-          const r = handles.renderer, prev = r.getRenderTarget();
-          r.setRenderTarget(handles.composer.readBuffer);
-          try { r.compileAsync(probe, handles.camera, handles.scene).catch(() => {}); } finally { r.setRenderTarget(prev); }
-          for (const t of W.tex) r.initTexture(t);
-          r.initTexture(W.outer.tex);
-        });
+        if (world && world.ground === ground && !making) return;
+        if (!making || making.ground !== ground) making = { ground, job: makeWorld(ground, g.map), ms: 0 };
+        idling.ground = ground;
+        // The craft's model is made here, as it always was.
+        if (D.FPCraft) own(() => D.FPCraft.get(handles.THREE, D.Game.me(g)));
       } catch (e) {
         failed = true;
         console.warn('flyover terrain unavailable', e);
       }
     },
 
+    /** A few milliseconds of preparation for the next flight, once a frame of the command view. */
+    tend(handles, g) {
+      if (!idling || idling.g !== g || failed || S) return;
+      handles = idling.handles;
+      try {
+        const I = idling;
+        if (I.ground) {
+          const C = D.Command.debug && D.Command.debug();
+          if (!C || C.ground !== I.ground || !making || making.ground !== I.ground) { I.ground = null; return; }
+          if (own(() => { setup(handles.THREE); return advance(MAKE_MS); })) {
+            const ground = I.ground;
+            I.ground = null;
+            I.later = [() => warmNow(handles, g, ground, I.later)];
+          }
+          return;
+        }
+        if (I.later && I.later.length) { own(I.later.shift()); return; }
+      } catch (e) {
+        failed = true;
+        console.warn('flyover terrain unavailable', e);
+        return;
+      }
+      if (D.AirAhead && D.AirAhead.prepareBefore) D.AirAhead.prepareBefore(handles.THREE, idling.ctx || (idling.ctx = { game: g, units: handles.units, buildings: handles.buildings }));
+    },
     /** Take over the scene for a flight. Returns the handle or null to fall back. */
     enter(g) {
       if (!ready || !D.Flyover.usable()) return null;
       game = g;
+      idling = null;
       try {
         D.FP.command.init();
         const ground = D.Command.lend(g.map);

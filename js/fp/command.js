@@ -354,6 +354,7 @@
     S.composer.render(d);
     frames++;
     if (frames === 2 && D.Flyover) D.Flyover.warm(S, game);
+    else if (frames > 2 && D.Flyover && D.Flyover.tend) D.Flyover.tend(S, game);
     if (frames === 3 && D.FP.command.later) D.FP.command.later({ over: ground, extra: rings });
     if (!loadMs) loadMs = performance.now() - started;
     // Trade resolution for frame rate if the machine struggles.

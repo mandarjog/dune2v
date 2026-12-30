@@ -150,3 +150,23 @@ describe('work done ahead during flight', () => {
     assert.equal(b.heap, a.heap);
   });
 });
+
+describe('work done ahead of takeoff', () => {
+  it('prepares hulls and walls a little each frame, own base first, and rests in flight', () => {
+    const keepF = D.AirForm, keepR = D.AirRoofs, seen = [];
+    let left = 3;
+    D.AirForm = { prepare(K) { seen.push('hull'); if (--left > 0) return false; K.airFormAhead = true; return true; } };
+    D.AirRoofs = { prepare(t, b) { seen.push(b.id); return true; } };
+    try {
+      const game = { buildings: [{ id: 1, type: 'silo', owner: 'enemy', buildProgress: 1 }, { id: 2, type: 'silo', owner: 'player', buildProgress: 1 }, { id: 3, type: 'silo', owner: 'player', buildProgress: 0.5 }] };
+      const ctx = { game, units: new Map([[1, { obj: { crowd: { K: {} } } }]]), buildings: new Map(game.buildings.map((b) => [b.id, { obj: {} }])) };
+      for (let i = 0; i < 200; i++) D.AirAhead.prepareBefore(THREE, ctx);
+      assert.deepEqual(seen, ['hull', 'hull', 'hull', 2, 1]);
+      seen.length = 0;
+      D.AirAhead.enter(THREE, { game, camera: camera(), units: new Map(), buildings: new Map() });
+      D.AirAhead.prepareBefore(THREE, Object.assign({}, ctx, { game: { buildings: game.buildings } }));
+      assert.equal(seen.length, 0);
+    } finally { D.AirForm = keepF; D.AirRoofs = keepR; }
+    assert.ok(read('js/fp/command.js').includes('D.Flyover.tend('));
+  });
+});

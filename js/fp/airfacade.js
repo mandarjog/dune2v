@@ -676,28 +676,45 @@
       }
     }
     const RX = Math.max(3, Math.round(1.1 / cw)), RY = Math.round(1.1 / ch);
-    const dirs = [[1, 0, 1, RX], [-1, 0, 1, RX], [0, 1, 1.3, RY], [0, -1, 0.5, RY], [1, 1, 0.8, RX], [-1, 1, 0.8, RX]];
+    const dirs = [[1, 0, 1, RX], [-1, 0, 1, RX], [0, 1, 1.3, RY], [0, -1, 0.5, RY], [1, 1, 0.8, RX], [-1, 1, 0.8, RX]].map(([di, dj, wt, R]) => {
+      const fade = new Float64Array(R + 1);
+      for (let t = 1; t <= R; t++) fade[t] = 1 - (t - 1) / R;
+      return { di, dj, wt, R, fade, step: dj * EW + di };
+    });
     yield;
-    for (let j = 0; j < EH; j++) for (let i = 0; i < EW; i++) {
-      if (i === 0 && j === EH >> 1) yield;
+    occlude(D0, occ, dirs, 0, EH >> 1);
+    yield;
+    occlude(D0, occ, dirs, EH >> 1, EH);
+    yield;
+    store(D0, fall, shed, occ, ch, data, ox, oy, S);
+  }
+
+  function occlude(D0, occ, dirs, j0, j1) {
+    for (let j = j0; j < j1; j++) for (let i = 0; i < EW; i++) {
       const k = j * EW + i, o = D0[k];
-      if (o === NONE) continue;
+      if (o === -1e3) continue;
       let s = 0;
       for (let q0 = 0; q0 < 6; q0++) {
-        const dr = dirs[q0], di = dr[0], dj = dr[1], R = dr[3];
+        const dr = dirs[q0], di = dr.di, dj = dr.dj, fade = dr.fade, st = dr.step;
+        // Steps left before the ray leaves the elevation.
+        let R = dr.R;
+        if (di > 0) R = Math.min(R, EW - 1 - i); else if (di < 0) R = Math.min(R, i);
+        if (dj > 0) R = Math.min(R, EH - 1 - j); else if (dj < 0) R = Math.min(R, j);
         let best = 0;
-        for (let t = 1; t <= R; t++) {
-          const a = i + di * t, b = j + dj * t, fade = 1 - (t - 1) / R;
-          if (fade <= best || a < 0 || a >= EW || b < 0 || b >= EH) break;
-          const q = D0[b * EW + a] - o;
-          if (q > 0.2 && q < 3) { const v = fade * Math.min(1, (q - 0.1) * 1.6); if (v > best) best = v; }
+        for (let t = 1, c = k + st; t <= R; t++, c += st) {
+          const fd = fade[t];
+          if (fd <= best) break;
+          const q = D0[c] - o;
+          if (q > 0.2 && q < 3) { const v = fd * Math.min(1, (q - 0.1) * 1.6); if (v > best) best = v; }
         }
-        s += best * dr[2];
+        s += best * dr.wt;
       }
       occ[k] = Math.min(1, s * 0.55);
     }
-    yield;
-    const nb = new Int32Array(4);
+  }
+
+  function store(D0, fall, shed, occ, ch, data, ox, oy, S) {
+    const n = EW * EH, NONE = -1e3, nb = new Int32Array(4);
     for (let j = 0; j < EH; j++) for (let i = 0; i < EW; i++) {
       const k = j * EW + i, t = ((oy + j) * S + ox + i) * 4;
       nb[0] = k - 1; nb[1] = k + 1; nb[2] = k - EW; nb[3] = k + EW;

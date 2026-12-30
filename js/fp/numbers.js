@@ -284,7 +284,7 @@
     wsum /= K;
     if (wsum < o.least) return null;
     const a = sum / K;
-    if (room + wsum * 2.5 - (G.front - a) * G.fall < 0) return null;
+    if (room + wsum * 2.5 - Math.min(G.cap, (G.front - a) * G.fall) < 0) return null;
     let b = 0, e = 0, f = 0, g = 0;
     for (let k = 0; k < K; k++) {
       const d = buf[k] - a;
@@ -314,7 +314,7 @@
     for (const d of G.dep) if (d > front) front = d;
     const step = o.step ? Math.max(1, Math.round(o.step / G.c)) : Math.max(1, Math.round(Math.max(G.nu, G.nv) / 60));
     const deep = Math.max(o.deep, 1e-3), deepest = o.deepest || Infinity;
-    G.front = front; G.fall = deepest === Infinity ? 0.8 / deep : 0;
+    G.front = front; G.fall = 0.8 / deep; G.cap = deepest;
     for (const k of o.sizes) for (const asp of [ASPECT, 1.35]) {
       const hh = (o.size * k) / 2, hw = hh * asp;
       // Offsets from a whole cell round the same wherever the patch sits.
@@ -410,6 +410,7 @@
   const finding = new Map(); // searches under way, a little at a time
   function* search(key, make) {
     const spec = make();
+    yield;
     const S = soup(spec.parts);
     const out = [];
     let twin = null;

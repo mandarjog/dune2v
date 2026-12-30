@@ -77,3 +77,21 @@ describe('form shading of hulls in flight', () => {
     assert.match(read('js/fp/cmdunits.js'), /setAir\(eye\) \{\s*air = eye \|\| null;\s*if \(D\.AirForm\) D\.AirForm\.set\(air\);/);
   });
 });
+
+describe('form shading baked ahead of takeoff', () => {
+  it('bakes one projection at a time and takes its place only when wanted', () => {
+    const m = armor.material({ side: {} });
+    const K = { type: 'siegeTank', info: { nation: 'ahead' }, parts: [{ path: [], geo: { attributes: { position: { array: hull() } } }, batch: { mesh: { material: m } } }] };
+    const had = A.stats.baked;
+    let n = 1;
+    while (!A.prepare(K, -1)) n++;
+    assert.ok(n >= A.VIEWS.length);
+    assert.equal(A.stats.baked, had);
+    assert.equal(m.userData.airForm.hi.value[3], 0);
+    A.bake(K, THREE);
+    assert.equal(A.stats.baked, had + 1);
+    const F = m.userData.airForm, x = F.lo.value[3], y = F.hi.value[3] - 1, atlas = A.U.afMap.value.image.data;
+    const { out } = A.bakeTile(hull(), null, true);
+    for (let j = 0; j < 64; j++) assert.deepEqual(atlas.subarray(((y + j) * 1024 + x) * 4, ((y + j) * 1024 + x + 128) * 4), out.subarray(j * 512, (j + 1) * 512));
+  });
+});

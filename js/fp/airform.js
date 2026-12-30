@@ -65,98 +65,106 @@
   /** Outermost depth over one projection, in meters along its outward axis. */
   function depths(P, B, V) {
     const w = V[2] - 2 * PAD, h = V[3] - 2 * PAD, ua = V[4], va = V[5], da = V[6], sg = V[7];
-    const su = w / (B.hi[ua] - B.lo[ua]), sv = h / (B.hi[va] - B.lo[va]);
+    const lu = B.lo[ua], lv = B.lo[va];
+    const su = w / (B.hi[ua] - lu), sv = h / (B.hi[va] - lv);
     const Z = new Float32Array(w * h).fill(-1e9);
-    const put = (i, j, d) => { if (i >= 0 && j >= 0 && i < w && j < h && d > Z[j * w + i]) Z[j * w + i] = d; };
     for (let t = 0; t < P.length; t += 9) {
-      const ax = (P[t + ua] - B.lo[ua]) * su, ay = (P[t + va] - B.lo[va]) * sv, ad = P[t + da] * sg;
-      const bx = (P[t + 3 + ua] - B.lo[ua]) * su - ax, by = (P[t + 3 + va] - B.lo[va]) * sv - ay, bd = P[t + 3 + da] * sg - ad;
-      const cx = (P[t + 6 + ua] - B.lo[ua]) * su - ax, cy = (P[t + 6 + va] - B.lo[va]) * sv - ay, cd = P[t + 6 + da] * sg - ad;
+      const ax = (P[t + ua] - lu) * su, ay = (P[t + va] - lv) * sv, ad = P[t + da] * sg;
+      const bx = (P[t + 3 + ua] - lu) * su - ax, by = (P[t + 3 + va] - lv) * sv - ay, bd = P[t + 3 + da] * sg - ad;
+      const cx = (P[t + 6 + ua] - lu) * su - ax, cy = (P[t + 6 + va] - lv) * sv - ay, cd = P[t + 6 + da] * sg - ad;
       const det = bx * cy - cx * by;
-      put(Math.min(w - 1, ax | 0), Math.min(h - 1, ay | 0), ad);
+      const pi = Math.min(w - 1, ax | 0), pj = Math.min(h - 1, ay | 0);
+      if (pi >= 0 && pj >= 0 && ad > Z[pj * w + pi]) Z[pj * w + pi] = ad;
       if (Math.abs(det) < 1e-6) continue;
       const i0 = Math.max(0, Math.floor(ax + Math.min(0, bx, cx))), i1 = Math.min(w - 1, Math.floor(ax + Math.max(0, bx, cx)));
       const j0 = Math.max(0, Math.floor(ay + Math.min(0, by, cy))), j1 = Math.min(h - 1, Math.floor(ay + Math.max(0, by, cy)));
-      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-        const px = i + 0.5 - ax, py = j + 0.5 - ay;
-        const s = (px * cy - cx * py) / det, r = (bx * py - px * by) / det;
-        if (s < -0.01 || r < -0.01 || s + r > 1.01) continue;
-        put(i, j, ad + s * bd + r * cd);
+      for (let j = j0; j <= j1; j++) {
+        const py = j + 0.5 - ay;
+        for (let i = i0; i <= i1; i++) {
+          const px = i + 0.5 - ax;
+          const s = (px * cy - cx * py) / det;
+          if (s < -0.01) continue;
+          const r = (bx * py - px * by) / det;
+          if (r < -0.01 || s + r > 1.01) continue;
+          const d = ad + s * bd + r * cd, c = j * w + i;
+          if (d > Z[c]) Z[c] = d;
+        }
       }
     }
     return { Z, w, h, mu: 1 / su, mv: 1 / sv };
   }
 
-  function blur(A, Z, w, h) {
-    const O = new Float32Array(A.length);
+  /** Soften three fields at once along each surface. */
+  function blur(A, B, C, Z, w, h) {
+    const OA = new Float32Array(A.length), OB = new Float32Array(A.length), OC = new Float32Array(A.length);
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
-      const c = j * w + i;
-      if (Z[c] < -1e8) continue;
-      let s = 0, n = 0;
-      for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) {
-        const x = i + a, y = j + b;
-        if (x < 0 || y < 0 || x >= w || y >= h) continue;
-        const q = y * w + x;
-        if (Z[q] < -1e8 || Math.abs(Z[q] - Z[c]) > 0.35) continue;
+      const c = j * w + i, z = Z[c];
+      if (z < -1e8) continue;
+      let sa = 0, sb = 0, sc = 0, n = 0;
+      const b0 = j > 0 ? -1 : 0, b1 = j < h - 1 ? 1 : 0, a0 = i > 0 ? -1 : 0, a1 = i < w - 1 ? 1 : 0;
+      for (let b = b0; b <= b1; b++) for (let a = a0; a <= a1; a++) {
+        const q = c + b * w + a, zq = Z[q];
+        if (zq < -1e8 || Math.abs(zq - z) > 0.35) continue;
         const k = a || b ? 1 : 2;
-        s += A[q] * k; n += k;
+        sa += A[q] * k; sb += B[q] * k; sc += C[q] * k; n += k;
       }
-      O[c] = s / n;
+      OA[c] = sa / n; OB[c] = sb / n; OC[c] = sc / n;
     }
-    return O;
+    return { open: OA, fall: OB, edge: OC };
+  }
+
+  // Walk up or down this face while it stays one surface.
+  function walk(Z, w, h, i, j, z, dir, jump) {
+    let prev = z, k = 0, y = j + dir;
+    for (; y >= 0 && y < h; y += dir) {
+      const q = Z[y * w + i];
+      if (q < -1e8 || Math.abs(q - prev) > jump || Math.abs(q - z) > 0.9) return k;
+      prev = q; k++;
+    }
+    return k;
   }
 
   /** Openness, place on the face and shoulder for one projection. */
   function field(F, side, grounded) {
     const { Z, w, h, mu, mv } = F, n = w * h;
-    let open = new Float32Array(n), fall = new Float32Array(n), edge = new Float32Array(n);
+    const open = new Float32Array(n), edge = new Float32Array(n);
+    let fall = new Float32Array(n);
     const REACH = 1.6, STEPS = 6, DIRS = 8;
-    const at = (i, j) => (i < 0 || j < 0 || i >= w || j >= h ? -1e9 : Z[j * w + i]);
-    const rays = [];
+    const DX = new Int32Array(DIRS * STEPS), DY = new Int32Array(DIRS * STEPS), RR = new Float64Array(DIRS * STEPS), FD = new Float64Array(DIRS * STEPS);
+    const WT = new Float64Array(DIRS), RIM = new Float64Array(DIRS);
     let tot = 0;
     for (let d = 0; d < DIRS; d++) {
       const a = (d / DIRS) * Math.PI * 2, dx = Math.cos(a), dy = Math.sin(a);
       // On a flank the sky is overhead, so what juts out above hides the most.
-      const wt = side ? 0.35 + 1.65 * Math.max(0, dy) + 0.3 * Math.abs(dx) : 1;
-      const rim = !side ? 0.5 : dy > -0.1 ? Math.max(0, dy) + 0.3 : 0;
-      const st = [];
+      WT[d] = side ? 0.35 + 1.65 * Math.max(0, dy) + 0.3 * Math.abs(dx) : 1;
+      RIM[d] = !side ? 0.5 : dy > -0.1 ? Math.max(0, dy) + 0.3 : 0;
       for (let s = 1; s <= STEPS; s++) {
-        const r = (REACH * s * s) / (STEPS * STEPS) + 0.12;
-        st.push(Math.round((dx * r) / mu), Math.round((dy * r) / mv), r * r, 1 - (0.5 * r) / (REACH + 0.2));
+        const r = (REACH * s * s) / (STEPS * STEPS) + 0.12, o = d * STEPS + s - 1;
+        DX[o] = Math.round((dx * r) / mu); DY[o] = Math.round((dy * r) / mv); RR[o] = r * r; FD[o] = 1 - (0.5 * r) / (REACH + 0.2);
       }
-      rays.push({ wt, rim, st }); tot += wt;
+      tot += WT[d];
     }
-    const jump = Math.max(0.22, mv * 1.6);
-    // Walk up or down this face while it stays one surface.
-    const walk = (i, j, z, dir) => {
-      let prev = z, k = 0;
-      for (;;) {
-        const q = at(i, j + dir * (k + 1));
-        if (q < -1e8 || Math.abs(q - prev) > jump || Math.abs(q - z) > 0.9) return k;
-        prev = q; k++;
-      }
-    };
+    const jump = Math.max(0.22, mv * 1.6), floor = side && grounded;
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
       const c = j * w + i, z = Z[c];
       if (z < -1e8) continue;
       let hid = 0, drop = 0;
-      for (let d = 0; d < DIRS; d++) {
-        const R = rays[d], st = R.st;
+      for (let d = 0, o = 0; d < DIRS; d++) {
+        const rim = RIM[d], o2 = o + 2, o1 = o + STEPS;
         let m = 0;
-        for (let s = 0; s < st.length; s += 4) {
-          const y = j + st[s + 1];
-          let q = at(i + st[s], y);
-          if (side && grounded && y < 0) q = z + 1.5;
+        for (; o < o1; o++) {
+          const x = i + DX[o], y = j + DY[o];
+          const q = floor && y < 0 ? z + 1.5 : x < 0 || y < 0 || x >= w || y >= h ? -1e9 : Z[y * w + x];
           const up = q - z - 0.06;
-          if (up > 0) { const k = (up / Math.sqrt(up * up + st[s + 2])) * st[s + 3]; if (k > m) m = k; }
-          if (s < 8 && R.rim) { const dn = z - Math.max(q, z - 1); if (dn > 0.2) drop += Math.min(1, dn / 0.6) * R.rim; }
+          if (up > 0) { const k = (up / Math.sqrt(up * up + RR[o])) * FD[o]; if (k > m) m = k; }
+          if (o < o2 && rim) { const dn = z - Math.max(q, z - 1); if (dn > 0.2) drop += Math.min(1, dn / 0.6) * rim; }
         }
-        hid += m * R.wt;
+        hid += m * WT[d];
       }
       open[c] = clamp(1 - (1.9 * hid) / tot, 0, 1);
       edge[c] = clamp(drop / (side ? 2.2 : 3), 0, 1);
       if (side) {
-        const up = (walk(i, j, z, 1) + 0.5) * mv, dn = (walk(i, j, z, -1) + 0.5) * mv;
+        const up = (walk(Z, w, h, i, j, z, 1, jump) + 0.5) * mv, dn = (walk(Z, w, h, i, j, z, -1, jump) + 0.5) * mv;
         const rel = dn / (up + dn), met = Math.exp(-up / 1.3);
         fall[c] = clamp(0.55 * rel + 0.45 * met, 0, 1);
       } else fall[c] = 0.5;
@@ -177,46 +185,72 @@
       }
       fall = O;
     }
-    open = blur(open, Z, w, h); fall = blur(fall, Z, w, h); edge = blur(edge, Z, w, h);
-    return { open, fall, edge };
+    return blur(open, fall, edge, Z, w, h);
+  }
+
+  /** Spread into the empty texels so filtering at the outline stays clean. */
+  function spread(val, has, w, h) {
+    const was = new Uint8Array(has.length);
+    for (let pass = 0; pass < 3; pass++) {
+      was.set(has);
+      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+        const c = j * w + i;
+        if (was[c]) continue;
+        const r = i < w - 1 && was[c + 1] ? c + 1 : -1, l = i > 0 && was[c - 1] ? c - 1 : -1;
+        const u = j < h - 1 && was[c + w] ? c + w : -1, d = j > 0 && was[c - w] ? c - w : -1;
+        const n = (r >= 0) + (l >= 0) + (u >= 0) + (d >= 0);
+        if (!n) continue;
+        for (let k = 0; k < 4; k++) {
+          let s = 0;
+          if (r >= 0) s += val[r * 4 + k];
+          if (l >= 0) s += val[l * 4 + k];
+          if (u >= 0) s += val[u * 4 + k];
+          if (d >= 0) s += val[d * 4 + k];
+          val[c * 4 + k] = s / n;
+        }
+        has[c] = 1;
+      }
+    }
+  }
+
+  /** Bake one projection of a model into an RGBA tile. */
+  function bakeView(P, B, V, grounded, out) {
+    const F = depths(P, B, V), side = V[6] !== 1, S = field(F, side, grounded);
+    const da = V[6], sg = V[7], span = B.hi[da] - B.lo[da], d0 = sg > 0 ? B.lo[da] : -B.hi[da];
+    const { Z, w, h } = F;
+    const val = new Float32Array(w * h * 4), has = new Uint8Array(w * h);
+    for (let c = 0; c < w * h; c++) if (Z[c] > -1e8) {
+      has[c] = 1;
+      val[c * 4] = clamp((Z[c] - d0) / span, 0, 1); val[c * 4 + 1] = S.open[c]; val[c * 4 + 2] = S.fall[c]; val[c * 4 + 3] = S.edge[c];
+    }
+    spread(val, has, w, h);
+    for (let j = 0; j < V[3]; j++) for (let i = 0; i < V[2]; i++) {
+      const c = clamp(j - PAD, 0, h - 1) * w + clamp(i - PAD, 0, w - 1), o = ((V[1] + j) * TW + V[0] + i) * 4;
+      if (has[c]) for (let k = 0; k < 4; k++) out[o + k] = Math.round(val[c * 4 + k] * 255);
+      else { out[o] = 0; out[o + 1] = 255; out[o + 2] = 128; out[o + 3] = 0; }
+    }
   }
 
   /** Bake the five projections of a model into an RGBA tile. */
   function bakeTile(own, others, grounded) {
     const B = bounds(own), P = others && others.length ? tris([{ P: own }, { P: others }]) : own;
     const out = new Uint8Array(TW * TH * 4);
-    for (const V of VIEWS) {
-      const F = depths(P, B, V), side = V[6] !== 1, S = field(F, side, grounded);
-      const da = V[6], sg = V[7], span = B.hi[da] - B.lo[da], d0 = sg > 0 ? B.lo[da] : -B.hi[da];
-      const { Z, w, h } = F;
-      const val = new Float32Array(w * h * 4), has = new Uint8Array(w * h);
-      for (let c = 0; c < w * h; c++) if (Z[c] > -1e8) {
-        has[c] = 1;
-        val[c * 4] = clamp((Z[c] - d0) / span, 0, 1); val[c * 4 + 1] = S.open[c]; val[c * 4 + 2] = S.fall[c]; val[c * 4 + 3] = S.edge[c];
-      }
-      // Spread into the empty texels so filtering at the outline stays clean.
-      for (let pass = 0; pass < 3; pass++) {
-        const was = has.slice();
-        for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
-          const c = j * w + i;
-          if (was[c]) continue;
-          let n = 0; const acc = [0, 0, 0, 0];
-          for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-            const x = i + a, y = j + b;
-            if (x < 0 || y < 0 || x >= w || y >= h || !was[y * w + x]) continue;
-            for (let k = 0; k < 4; k++) acc[k] += val[(y * w + x) * 4 + k];
-            n++;
-          }
-          if (n) { for (let k = 0; k < 4; k++) val[c * 4 + k] = acc[k] / n; has[c] = 1; }
-        }
-      }
-      for (let j = 0; j < V[3]; j++) for (let i = 0; i < V[2]; i++) {
-        const c = clamp(j - PAD, 0, h - 1) * w + clamp(i - PAD, 0, w - 1), o = ((V[1] + j) * TW + V[0] + i) * 4;
-        if (has[c]) for (let k = 0; k < 4; k++) out[o + k] = Math.round(val[c * 4 + k] * 255);
-        else { out[o] = 0; out[o + 1] = 255; out[o + 2] = 128; out[o + 3] = 0; }
-      }
-    }
+    for (const V of VIEWS) bakeView(P, B, V, grounded, out);
     return { B, out };
+  }
+
+  // Tiles baked ahead of need, one projection at a time. They take their place in the atlas only when wanted.
+  const early = new Map();
+  function earlyFor(key, own, others, grounded) {
+    let E = early.get(key);
+    if (!E) early.set(key, (E = { B: bounds(own), P: others && others.length ? tris([{ P: own }, { P: others }]) : own, grounded, out: new Uint8Array(TW * TH * 4), v: 0, ms: 0 }));
+    return E;
+  }
+  function advance(E) {
+    const t0 = performance.now();
+    bakeView(E.P, E.B, VIEWS[E.v++], E.grounded, E.out);
+    E.ms += performance.now() - t0;
+    return E.v >= VIEWS.length;
   }
 
   const posOf = (g) => (g && !g.index && g.attributes && g.attributes.position ? g.attributes.position.array : null);
@@ -232,9 +266,10 @@
       t.generateMipmaps = false;
       U.afMap.value = t;
     }
-    const t0 = performance.now();
-    const { B, out } = bakeTile(own, others, grounded);
-    const ms = performance.now() - t0;
+    const t0 = performance.now(), E = early.get(key);
+    if (E) { early.delete(key); while (E.v < VIEWS.length) advance(E); }
+    const { B, out } = E || bakeTile(own, others, grounded);
+    const ms = performance.now() - t0 + (E ? E.ms : 0);
     stats.baked++; stats.ms += ms; stats.worst = Math.max(stats.worst, ms);
     const tx = (used % COLS) * TW, ty = Math.floor(used / COLS) * TH;
     used++;
@@ -245,16 +280,40 @@
     return T;
   }
 
+  const keyOf = (K) => ((K.info && K.info.nation) || K.owner) + ':' + K.type;
+  const partsOf = (K) => K.parts.map((p) => {
+    const c = p.path.length && K.tree ? K.tree.children[p.path[0]] : null;
+    return { P: posOf(p.geo), o: c ? [c.position.x, c.position.y, c.position.z] : [0, 0, 0] };
+  });
+  const formOf = (p) => { const m = p.batch && p.batch.mesh && p.batch.mesh.material; return m && m.userData && m.userData.airForm; };
+
+  /** Bake what bake() will want for about `ms` milliseconds. True once all of it is in hand. */
+  function prepare(K, ms) {
+    if (K.airForm || K.airFormAhead) return true;
+    try {
+      const end = performance.now() + ms;
+      const list = K.parts && K.parts.length ? partsOf(K) : null, key = keyOf(K);
+      if (list && list[0].P) for (let i = 0; i < list.length; i++) {
+        const id = key + ':' + i;
+        if (!formOf(K.parts[i]) || !list[i].P || tiles.has(id)) continue;
+        if (!early.has(id) && used + early.size >= COLS * ROWS) break;
+        const E = early.get(id) || earlyFor(id, list[i].P, i ? null : tris(list.slice(1).filter((q) => q.P)), !i);
+        while (E.v < VIEWS.length) {
+          advance(E);
+          if (performance.now() > end) return false;
+        }
+      }
+    } catch (e) { /* bake() reports it */ }
+    K.airFormAhead = true;
+    return true;
+  }
+
   /** Give the parts of one kind of vehicle their baked field. */
   function bake(K, THREE) {
     K.airForm = true;
     try {
       if (!THREE || !K.parts || !K.parts.length) return;
-      const key = ((K.info && K.info.nation) || K.owner) + ':' + K.type;
-      const list = K.parts.map((p) => {
-        const c = p.path.length && K.tree ? K.tree.children[p.path[0]] : null;
-        return { P: posOf(p.geo), o: c ? [c.position.x, c.position.y, c.position.z] : [0, 0, 0] };
-      });
+      const key = keyOf(K), list = partsOf(K);
       if (!list[0].P) return;
       K.parts.forEach((p, i) => {
         const m = p.batch && p.batch.mesh && p.batch.mesh.material, F = m && m.userData && m.userData.airForm;
@@ -400,7 +459,7 @@ if (afA.x > 0.0) {
   }
 
   const api = {
-    U, stats, broken: false, off: false, bake, bakeTile, install, VIEWS,
+    U, stats, broken: false, off: false, bake, prepare, bakeTile, install, VIEWS,
     /** On only while the flight view draws. */
     set(v) { on = !!v; U.afA.value[0] = on && !api.off ? 1 : 0; },
     /** Wrecks of js/fp/airfield.js: the hull keeps its field, loose turrets do without. */
