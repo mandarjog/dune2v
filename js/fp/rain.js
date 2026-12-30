@@ -155,6 +155,235 @@
     };
   }
 
+  // ---------- rain seen from the ground ----------
+  const GROUND_N = 64, GROUND_STEP = 1.25;
+  /** Heights and hardness of the ground around the eye, kept in a small wrapped texture. */
+  function groundMap(THREE) {
+    const N = GROUND_N, data = new Float32Array(N * N * 2);
+    const tex = new THREE.DataTexture(data, N, N, THREE.RGFormat, THREE.FloatType);
+    tex.magFilter = tex.minFilter = THREE.NearestFilter;
+    tex.needsUpdate = true;
+    let of = null, ci = 0, cj = 0;
+    const put = (i, j) => {
+      const x = i * GROUND_STEP, z = j * GROUND_STEP, o = ((((j % N) + N) % N) * N + (((i % N) + N) % N)) * 2;
+      data[o] = of.heightAt(x, z);
+      const s = of.surfaceAt ? of.surfaceAt(x, z) : 'sand';
+      data[o + 1] = s === 'sand' ? 0 : s === 'bedrock' ? 1 : 0.6;
+    };
+    return {
+      tex,
+      follow(terrain, x, z) {
+        const i0 = Math.floor(x / GROUND_STEP) - N / 2, j0 = Math.floor(z / GROUND_STEP) - N / 2;
+        const all = terrain !== of || Math.abs(i0 - ci) >= N || Math.abs(j0 - cj) >= N;
+        if (!all && i0 === ci && j0 === cj) return;
+        of = terrain;
+        for (let j = j0; j < j0 + N; j++) {
+          const row = all || j < cj || j >= cj + N;
+          if (row) for (let i = i0; i < i0 + N; i++) put(i, j);
+          else if (i0 > ci) for (let i = ci + N; i < i0 + N; i++) put(i, j);
+          else for (let i = i0; i < ci; i++) put(i, j);
+        }
+        ci = i0; cj = j0;
+        tex.needsUpdate = true;
+      },
+    };
+  }
+  const GROUND_GLSL = `uniform highp sampler2D ground;
+    vec2 groundAt(vec2 p){
+      vec2 g = p / ${GROUND_STEP.toFixed(2)}; ivec2 i = ivec2(floor(g)); vec2 f = fract(g);
+      vec2 a = texelFetch(ground, i & ${GROUND_N - 1}, 0).rg, b = texelFetch(ground, (i + ivec2(1, 0)) & ${GROUND_N - 1}, 0).rg;
+      vec2 c = texelFetch(ground, (i + ivec2(0, 1)) & ${GROUND_N - 1}, 0).rg, d = texelFetch(ground, (i + ivec2(1, 1)) & ${GROUND_N - 1}, 0).rg;
+      return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    }`;
+  const H2 = `vec2 h2(vec2 p){ vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973)); q += dot(q, q.yzx + 33.33); return fract((q.xx + q.yz) * q.zy); }`;
+
+  function instanced(THREE, n, fill) {
+    const base = new THREE.PlaneGeometry(1, 1), geo = new THREE.InstancedBufferGeometry();
+    geo.index = base.index;
+    geo.setAttribute('position', base.attributes.position);
+    let sd = 4241;
+    const rnd = () => ((sd = (sd * 1664525 + 1013904223) >>> 0) / 4294967296);
+    const seed = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) seed.set([rnd(), rnd(), rnd(), fill(i, rnd)], i * 4);
+    geo.setAttribute('seed', new THREE.InstancedBufferAttribute(seed, 4));
+    geo.instanceCount = n;
+    return geo;
+  }
+
+  // Three nested volumes of drops: a few soft ones near the eye, the body of the shower, and a fine far veil.
+  const FALL_VERT = `attribute vec4 seed; uniform vec3 vel; uniform vec3 move; uniform vec3 fell; uniform vec4 gust; uniform float rain; uniform float px;
+    varying vec2 vUv; varying vec2 vA;
+    ${H2}
+    void main(){
+      float L = floor(seed.w), r = fract(seed.w);
+      vec2 r2 = h2(seed.xy * 91.7 + r * 13.0), r3 = h2(seed.yz * 57.3 + 4.1);
+      // Mostly small drops, a few heavy ones.
+      float size = r2.x * r2.x;
+      vec3 box = L < 0.5 ? vec3(14.0, 12.0, 14.0) : L < 1.5 ? vec3(34.0, 22.0, 34.0) : vec3(84.0, 40.0, 84.0);
+      vec3 fwd = -vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]);
+      vec2 ahead = fwd.xz / max(length(fwd.xz), 0.3);
+      vec3 mid = cameraPosition + vec3(ahead.x, 0.0, ahead.y) * box.x * (L < 0.5 ? 0.25 : 0.32) + vec3(0.0, box.y * (L < 0.5 ? 0.1 : 0.22), 0.0);
+      float k = 0.82 + 0.36 * size + 0.1 * (r3.x - 0.5);
+      // Each drop leans a little its own way.
+      vec3 lean = vec3(r3.x - 0.5, 0.0, r3.y - 0.5) * 1.1;
+      vec3 v = vel * k + lean;
+      vec3 q = mod(seed.xyz * box + fell * k + lean * gust.w - mid, box) - box * 0.5;
+      vec3 p = mid + q;
+      // Sheets of heavier rain sweep across the field.
+      float along = dot(p.xz, gust.xy), across = dot(p.xz, vec2(-gust.y, gust.x));
+      float wave = 0.5 + 0.5 * sin(along * 0.16 - gust.z + 1.6 * sin(across * 0.09 + gust.z * 0.3));
+      vec3 sway = vec3(gust.x, 0.0, gust.y) * (wave - 0.5) * 1.2;
+      // Through the gun sight streaks are kept shorter and lighter so targets stay clear.
+      float sight = smoothstep(1.8, 4.0, projectionMatrix[1][1]);
+      float expo = (L < 0.5 ? 0.06 : L < 1.5 ? 0.06 : 0.085) * (0.65 + 0.8 * size) * (1.0 - 0.45 * sight);
+      vec3 tail = p - (v + sway - move) * expo;
+      vec4 a = viewMatrix * vec4(p, 1.0), c = viewMatrix * vec4(tail, 1.0);
+      vec4 b = mix(a, c, position.y + 0.5);
+      vec2 ax = c.xy / max(-c.z, 0.05) - a.xy / max(-a.z, 0.05);
+      ax = length(ax) > 1e-5 ? normalize(ax) : vec2(0.0, 1.0);
+      float d = max(-b.z, 0.05);
+      float pix = d * px / projectionMatrix[1][1];
+      float real = (L < 0.5 ? 0.012 : 0.007) * (0.6 + 1.0 * size);
+      float w = max(real, pix * (L < 0.5 ? 3.4 : L < 1.5 ? 2.3 : 2.0));
+      b.xy += vec2(-ax.y, ax.x) * position.x * w;
+      vec3 e = 0.5 - abs(q / box);
+      float dist = length(p - cameraPosition);
+      float A = smoothstep(0.0, 0.15, min(e.x, min(e.y, e.z))) * smoothstep(r - 0.08, r, rain * 1.08);
+      A *= (0.45 + 0.9 * size) * (0.55 + 0.75 * wave);
+      if (L < 0.5) A *= 0.3 * smoothstep(1.0, 3.0, dist);
+      else if (L < 1.5) A *= 0.5 * smoothstep(2.5, 6.0, dist);
+      else A *= 0.27 * smoothstep(10.0, 22.0, dist);
+      // Drops show best against dark ground and less against the sky they mirror.
+      A *= mix(1.0, 0.6, smoothstep(0.0, 0.25, (p.y - cameraPosition.y) / max(dist, 0.1)));
+      A *= 1.0 - 0.35 * sight;
+      vA = vec2(A, r2.y * 40.0);
+      vUv = position.xy + 0.5;
+      gl_Position = A > 0.003 && c.z < -0.1 && a.z < -0.1 ? projectionMatrix * b : vec4(2.0, 2.0, 2.0, 1.0);
+    }`;
+  const FALL_FRAG = `uniform vec3 color; varying vec2 vUv; varying vec2 vA;
+    void main(){
+      float x = abs(vUv.x - 0.5) * 2.0;
+      float across = 1.0 - x * x; across *= across;
+      // A motion-blurred drop: an even body with soft ends, beaded where the drop wobbles.
+      float along = smoothstep(0.0, 0.22, vUv.y) * (1.0 - smoothstep(0.45, 1.0, vUv.y));
+      float bead = 0.82 + 0.18 * sin(vUv.y * 14.0 + vA.y);
+      gl_FragColor = vec4(color, clamp(vA.x * across * along * bead, 0.0, 1.0));
+    }`;
+
+  // Where drops strike: a short crown of spray thrown up and outward.
+  const SPLASH_VERT = `attribute vec4 seed; uniform float time; uniform float rain; uniform float px;
+    varying vec2 vUv; varying vec4 vS; varying float vPx;
+    ${H2}
+    ${GROUND_GLSL}
+    void main(){
+      float L = floor(seed.w), r = fract(seed.w);
+      float span = L < 0.5 ? 22.0 : 56.0;
+      float period = 0.5 + 0.5 * seed.z, life = 0.3;
+      float t = time / period + r * 7.0, gen = mod(floor(t), 251.0), age = fract(t) * period / life;
+      vec2 j = h2(seed.xy * 311.0 + gen * 1.618), j2 = h2(seed.zx * 173.0 + gen * 2.71);
+      vec2 home = (seed.xy * span) + j * 3.0;
+      vec2 rel = mod(home - cameraPosition.xz, span) - span * 0.5;
+      vec2 at = cameraPosition.xz + rel;
+      float dist = length(rel);
+      float A = (1.0 - smoothstep(span * 0.36, span * 0.5, dist)) * smoothstep(j2.x - 0.1, j2.x, rain * 1.1);
+      if (L > 0.5) A *= smoothstep(7.0, 12.0, dist);
+      A *= smoothstep(2.0, 4.5, dist);
+      if (age >= 1.0 || A < 0.01) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vUv = vec2(0.0); vS = vec4(0.0); vPx = 1.0; return; }
+      vec2 g = groundAt(at);
+      vec3 p = vec3(at.x, g.x, at.y);
+      vec3 to = cameraPosition - p; float d = length(to); to /= d;
+      vec3 right = normalize(vec3(to.z, 0.0, -to.x) + vec3(1e-5, 0.0, 0.0));
+      float pix = d * px / projectionMatrix[1][1];
+      float real = (0.16 + 0.16 * j2.y * j2.y) * mix(0.85, 1.15, g.y);
+      float s = max(real, pix * 7.0);
+      // Enlarged far splashes are thinned to keep the same light.
+      A *= mix(1.0, real / s, 0.75) * mix(0.5, 0.85, g.y) * (0.6 + 0.6 * j.y);
+      vec2 uv = position.xy + 0.5;
+      // Lean back a little toward the eye so the spray reads from above.
+      vec3 up = normalize(vec3(0.0, 1.0, 0.0) - to * to.y * 0.5);
+      vec3 w = p + right * (uv.x - 0.5) * s * 1.3 + up * (uv.y - 0.12) * s;
+      vec4 mv = viewMatrix * vec4(w, 1.0);
+      mv.xyz *= 1.0 - min(0.5, 0.25 + s) / d;
+      vUv = vec2((uv.x - 0.5) * 2.6, (uv.y - 0.12) * 2.0);
+      vS = vec4(age, A, j.x * 50.0 + j2.y * 7.0, g.y);
+      vPx = pix / (s * 0.5);
+      gl_Position = projectionMatrix * mv;
+    }`;
+  const SPLASH_FRAG = `uniform vec3 color; varying vec2 vUv; varying vec4 vS; varying float vPx;
+    ${H2}
+    void main(){
+      float t = vS.x;
+      float rad = max(0.06, vPx * 0.8);
+      float thin = min(1.0, 0.09 / rad + 0.3);
+      float a = 0.0;
+      // Jets fan out from the point of impact and break into droplets.
+      for (int i = 0; i < 6; i++) {
+        vec2 h = h2(vec2(vS.z, float(i) * 3.1));
+        float side = ((float(i) + h.x) / 6.0) * 2.0 - 1.0;
+        vec2 v = vec2(side * (0.9 + 0.5 * h.y), (1.3 + 1.8 * fract(h.y * 5.7 + h.x)) * (1.0 - 0.45 * abs(side)));
+        float tt = t + 0.06, tb = max(0.0, tt - mix(0.16, 0.07, smoothstep(0.05, 0.4, t)));
+        vec2 c = vec2(side * 0.06, 0.04) + v * tt - vec2(0.0, 4.0 * tt * tt);
+        vec2 c0 = vec2(side * 0.06, 0.04) + v * tb - vec2(0.0, 4.0 * tb * tb);
+        vec2 seg = c - c0, o = vUv - c0;
+        float u = clamp(dot(o, seg) / max(dot(seg, seg), 1e-4), 0.0, 1.0);
+        float dd = length(o - seg * u);
+        a = max(a, (1.0 - smoothstep(rad * 0.2, rad * 1.3, dd)) * smoothstep(-0.05, 0.08, c.y) * (0.5 + 0.5 * h.y) * (0.55 + 0.45 * u));
+      }
+      a *= thin * (1.0 - smoothstep(0.35, 0.95, t));
+      // Fine spray hanging over the spot, and a low rim spreading along the ground.
+      vec2 o = (vUv - vec2(0.0, 0.1 + 0.15 * t)) / vec2(0.45 + 0.6 * sqrt(t), 0.16 + 0.16 * t + vPx);
+      float mist = exp(-dot(o, o) * 2.0) * (1.0 - smoothstep(0.05, 0.75, t)) * 0.3;
+      vec2 q = (vUv - vec2(0.0, 0.03)) / vec2(0.25 + 0.75 * sqrt(t), max(0.07, vPx * 0.8));
+      float rim = exp(-dot(q, q) * 1.5) * (1.0 - smoothstep(0.0, 0.6, t)) * 0.6;
+      a = max(a, max(mist, rim)) * smoothstep(0.0, 0.1, t);
+      vec2 e = vec2(abs(vUv.x) / 1.3, vUv.y);
+      a *= (1.0 - smoothstep(0.75, 1.0, e.x)) * (1.0 - smoothstep(1.4, 1.75, e.y)) * smoothstep(-0.24, -0.05, e.y);
+      gl_FragColor = vec4(color * 0.95, clamp(a * vS.y * 0.85, 0.0, 1.0));
+    }`;
+
+  function downpour(THREE, group) {
+    const ground = groundMap(THREE);
+    const U = { vel: { value: new THREE.Vector3(0, -12, 0) }, move: { value: new THREE.Vector3() }, fell: { value: new THREE.Vector3() }, gust: { value: new THREE.Vector4(1, 0, 0, 0) },
+      rain: { value: 0 }, time: { value: 0 }, px: { value: 2 / 900 }, color: { value: new THREE.Color() }, ground: { value: ground.tex } };
+    const buf = new THREE.Vector2();
+    const make = (name, geo, vs, fs, order) => {
+      const m = new THREE.Mesh(geo, new THREE.ShaderMaterial({ uniforms: U, vertexShader: vs, fragmentShader: fs, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true }));
+      m.name = name; m.frustumCulled = false; m.renderOrder = order; m.visible = false;
+      m.onBeforeRender = (renderer) => { const rt = renderer.getRenderTarget(); U.px.value = 2 / ((rt ? rt.height : renderer.getDrawingBufferSize(buf).y) || 900); };
+      group.add(m);
+      return m;
+    };
+    const NEAR = 450, MID = 4000, FAR = 5500, S0 = 2200, S1 = 4000;
+    const parts = [
+      make('rain-splash', instanced(THREE, S0 + S1, (i, rnd) => (i < S0 ? 0 : 1) + rnd() * 0.999), SPLASH_VERT, SPLASH_FRAG, 2.9),
+      make('rain-fall', instanced(THREE, NEAR + MID + FAR, (i, rnd) => (i < FAR ? 2 : i < FAR + MID ? 1 : 0) + rnd() * 0.999), FALL_VERT, FALL_FRAG, 3),
+    ];
+    const last = new THREE.Vector3(), v = new THREE.Vector3();
+    let had = false;
+    return {
+      update(s, cam, terrain, on, dt) {
+        const r = s.rain || 0, show = on && r > 0.01;
+        for (const m of parts) m.visible = show;
+        if (!show) return void (had = false);
+        dt = dt || 0;
+        ground.follow(terrain, cam.x, cam.z);
+        const wind = 2.5 + 1.5 * r;
+        U.vel.value.set(s.dir.x * wind, -11, s.dir.y * wind);
+        U.fell.value.addScaledVector(U.vel.value, dt);
+        U.time.value += dt;
+        U.gust.value.set(s.dir.x, s.dir.y, (U.gust.value.z + dt * 1.1) % (Math.PI * 20), U.gust.value.w + dt);
+        U.rain.value = r;
+        if (had && dt > 0) {
+          v.subVectors(cam, last).divideScalar(dt);
+          if (v.length() < 200) U.move.value.lerp(v, 1 - Math.exp(-dt * 6));
+        } else if (!had) U.move.value.set(0, 0, 0);
+        if (dt > 0 || !had) last.set(cam.x, cam.y, cam.z), (had = true);
+        const f = s.flash || 0;
+        U.color.value.setRGB(0.42 + f * 0.6, 0.46 + f * 0.65, 0.54 + f * 0.8);
+      },
+    };
+  }
+
   // ---------- lightning ----------
   /** Jagged path from a to b. */
   function jag(a, b, depth, rough) {
@@ -445,9 +674,10 @@
     };
   }
 
+  const DRY = { rain: 0 };
   /** `group` and `tex` come from the weather layer that owns this. */
   function create(THREE, group, tex) {
-    const drops = rainfall(THREE, group), bolts = lightning(THREE, group), glass = windshield(THREE, group, tex);
+    const drops = rainfall(THREE, group), shower = downpour(THREE, group), bolts = lightning(THREE, group), glass = windshield(THREE, group, tex);
     const api = {
       tex, GLOOM, flash: 0, wet: false, drift: { x: 0, y: 0 },
       glass: glass.G,
@@ -459,7 +689,8 @@
         api.wet = s.rain > 0.01;
         api.drift.x += s.dir.x * 0.006 * (dt || 0);
         api.drift.y += s.dir.y * 0.006 * (dt || 0);
-        drops.update(s, cam, terrain.heightAt(cam.x, cam.z), mode, R, dt);
+        drops.update(mode === 0 ? DRY : s, cam, terrain.heightAt(cam.x, cam.z), mode, R, dt);
+        shower.update(s, cam, terrain, mode === 0, dt);
         bolts.update(s, cam, terrain, mode, R, facing);
         WET_U.uWetBolt.value[0] = mode === 2 ? 0 : bolts.angle.x; WET_U.uWetBolt.value[1] = mode === 2 ? -1 : bolts.angle.z;
       },
