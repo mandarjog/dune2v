@@ -122,7 +122,7 @@
     hull.computeBoundingBox();
     const bb = hull.boundingBox;
     const scheme = info.scheme;
-    const K = { info: Object.assign({}, info), parts: [], tree: new THREE.Group(), col };
+    const K = { info: Object.assign({}, info), parts: [], tree: new THREE.Group(), col, type, owner };
     // Footprint of the shade under the hull, in the model's own meters.
     K.shade = [(bb.max.x - bb.min.x) * 1.45 + 1.6, (bb.max.z - bb.min.z) * 1.2 + 1.8, (bb.min.z + bb.max.z) / 2];
     delete K.info.scheme;
@@ -153,6 +153,55 @@
     kinds.set(key, K);
     return K;
   }
+  /**
+   * One geometry holding the detailed part followed by its light version, so the
+   * detailed part is seen while the light one casts the shadow.
+   */
+  function withLite(g, lite) {
+    if (g.index || lite.index) return g;
+    const tail = new THREE.BufferGeometry();
+    for (const k in g.attributes) {
+      if (!lite.attributes[k]) return g;
+      tail.setAttribute(k, lite.attributes[k]);
+    }
+    const both = D.FPAssets.mergeGeometries([g, tail]);
+    if (!both) return g;
+    both.userData.split = [g.attributes.position.count, lite.attributes.position.count];
+    both.setDrawRange(0, both.userData.split[0]);
+    return both;
+  }
+  function liteShadow(B) {
+    const m = B.mesh, g = m.geometry, s = g.userData.split;
+    if (s) {
+      m.onBeforeShadow = () => g.setDrawRange(s[0], s[1]);
+      m.onAfterShadow = () => g.setDrawRange(0, s[0]);
+    }
+    return B;
+  }
+
+  /** The full model of a vehicle, in the same paint, for close looks from the ornithopter. */
+  function nearKind(K) {
+    if (K.near !== undefined) return K.near;
+    K.near = null;
+    const src = D.FPWW1.build(K.type, K.owner);
+    src.traverse((o) => { if (o.isLOD) o.remove(o.levels[1].object); });
+    src.traverse((o) => { if (o.isMesh) for (const k of ['run', 'rim']) o.geometry.deleteAttribute(k); });
+    const blob = src.getObjectByName('contact');
+    if (blob) src.remove(blob);
+    const mounts = D.FPWW1.mounts(src);
+    D.FPWW1.aim(mounts, 0, 0, null);
+    for (const m of mounts) if (m.arc) m.t.rotation.y = m.arc[0];
+    const free = mounts.filter((m) => !m.arc);
+    const geos = [mergeUnder(src, new Set(free.map((m) => m.t)))].concat(free.map((m) => mergeUnder(m.t, null)).filter(Boolean));
+    if (geos.length !== K.parts.length || !geos[0]) return null;
+    const parts = geos.map((g, i) => {
+      const p = K.parts[i];
+      g = withLite(g, p.geo);
+      return { path: p.path, geo: g, batch: liteShadow(batch(g, p.batch.mesh.material, true, true)) };
+    });
+    return (K.near = { parts, marks: D.FPWW1.numberSpots(src) });
+  }
+
   // In a sandstorm, live units seen from the command camera keep more of their form and side color.
   const murk = { value: 0 };
   let murkK = 0;
@@ -486,6 +535,7 @@
       o.userData = { eye: [0, 1.7, 0], radius: 1.3, height: 1.9, len: 2.5, infantry: true };
       o.crowd = { men, set: crowd.sets[D.FPWW1.nationOf(owner)] || Object.values(crowd.sets)[0], col, s: M * (type === 'trooper' ? 1.18 : type === 'saboteur' ? 1.1 : 0.98), anim: 'carry', dead: -1 };
       if (air) col.lerp(new THREE.Color(0.12, 0.1, 0.07), 0.55);
+      if (air) (o.crowd.owner = owner), (o.crowd.heavy = type === 'trooper');
       return o;
     },
 
@@ -498,6 +548,7 @@
     end(dt) {
       drawn.U.uT.value = (drawn.U.uT.value + dt) % 1000;
       for (const b of batches) b.end();
+      if (D.AirMen) D.AirMen.end();
       numbers.end();
     },
 
@@ -547,9 +598,15 @@
         const id = v.u ? v.u.id : ++made;
         C.wear = new THREE.Color(hash(id, 1), hash(id, 4), hash(id, 3));
       }
-      C.K.parts.forEach((p, i) => (C.wreck ? C.burnt[i] : p.batch).add(p.path.length ? o.children[p.path[0]].matrixWorld : o.matrixWorld, C.wear));
+      const N = air && D.AirMen && !v.aloft && D.AirMen.wantsTank(C, o.position, C.K.near !== undefined) ? nearKind(C.K) : null;
+      if (N && C.wreck && !C.nearBurnt) C.nearBurnt = N.parts.map((p) => {
+        if (!wrecks.has(p)) wrecks.set(p, liteShadow(batch(p.geo, wreckMat, true)));
+        return wrecks.get(p);
+      });
+      const burnt = N ? C.nearBurnt : C.burnt;
+      (N || C.K).parts.forEach((p, i) => (C.wreck ? burnt[i] : p.batch).add(p.path.length ? o.children[p.path[0]].matrixWorld : o.matrixWorld, C.wear));
       if (air && !C.wreck && v.u && air.distanceTo(o.position) < 70) {
-        for (const s of C.K.marks()) numbers.add(s.host ? o.children[C.K.parts[s.host].path[0]].matrixWorld : o.matrixWorld, s, v.u.id, air);
+        for (const s of N ? N.marks : C.K.marks()) if (!s.host || C.K.parts[s.host]) numbers.add(s.host ? o.children[C.K.parts[s.host].path[0]].matrixWorld : o.matrixWorld, s, v.u.id, air);
       }
       const own = C.K.shade;
       tmp.makeScale(own[0], 1, own[1]).setPosition(0, 0.25, own[2]).premultiply(o.matrixWorld);
@@ -581,6 +638,7 @@
     const list = C.set[name], dur = crowd.dur[name];
     const yaw = o.rotation.y, cy = Math.cos(yaw), sy = Math.sin(yaw);
     const grow = air ? reach(o.position, 300, 1.7) : 1;
+    const full = !!air && !!D.AirMen && !v.aloft && D.AirMen.wants(C, o.position);
     for (const m of C.men) {
       let f;
       if (C.dead >= 0) f = Math.max(0, Math.min(list.length - 1, Math.floor(((C.dead - m.delay) / (dur * 0.8)) * list.length)));
@@ -590,6 +648,12 @@
       const k = C.s * m.k * grow;
       tmp2.makeRotationY(yaw + m.yaw).scale(V3(k));
       tmp.multiplyMatrices(air || (name === 'die' && f > 3) ? ID : tilt, tmp2).setPosition(x, o.position.y, z);
+      if (full) {
+        const y = D.AirMen.ground(x, z, o.position, name === 'die');
+        D.AirMen.add(C, m, tmp.setPosition(x, y, z), name === 'carry' ? m.stand : name, name === 'die' ? C.dead - m.delay : m.t, dt, name === 'die' ? 0.5 : 0.9);
+        if (name !== 'die') drawn.foot.add(tmp.makeScale(k * 1.1, 1, k * 1.1).setPosition(x, y + 0.15, z));
+        continue;
+      }
       (name === 'carry' ? C.set[m.stand][0] : list[f]).add(tmp, C.col, name === 'die' ? 0.5 : air ? 0.9 : 1.1, m.look);
       if (name !== 'die' && !v.aloft) drawn.foot.add(tmp.makeScale(k * 1.2, 1, k * 1.2).setPosition(x, o.position.y + 0.3, z));
     }

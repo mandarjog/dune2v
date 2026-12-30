@@ -867,6 +867,7 @@
       cam.updateMatrixWorld();
       frustum.setFromProjectionMatrix(m4.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
       world.U.uClock.value = (world.U.uClock.value + dt) % 2000;
+      if (D.AirMen) D.AirMen.begin(THREE, D.CmdUnits.group(), cam, world.ground.heightAt);
       veilStep(dt, false);
     },
     worms(dt) {
@@ -913,6 +914,7 @@
       W.ground.kit.far.visible = true;
       W.ground.U.uFogOn.value = saved.fog;
       D.CmdUnits.end(0);
+      if (D.AirMen) D.AirMen.leave();
       D.CmdUnits.setAir(null);
       D.CmdUnits.group().visible = false;
       S.fx.setAir(false);
