@@ -118,11 +118,57 @@
     return q.setFromRotationMatrix(K.m4.makeBasis(x, y, z));
   }
 
+  // ---------- the ground under one man ----------
+
+  // Where the man being posed stands, so that each foot can find its own ground.
+  const FOOTING = 26, FOOTING_END = 36; // metres from the eye over which this fades out
+  const G0 = { ter: null, x: 0, z: 0, y: 0, a: 1, b: 0, c: 0, d: 1, k: 1, w: 0, gx: 0, gz: 0, kneel: 0 };
+
+  function standOn(m, q, terrain, dist) {
+    const h = m.s.holder, sh = m.s.shade.rotation;
+    G0.w = terrain && terrain.heightAt ? 1 - ease((dist - FOOTING) / (FOOTING_END - FOOTING)) : 0;
+    G0.gx = clamp(-Math.tan(sh.z), -0.4, 0.4); G0.gz = clamp(Math.tan(sh.x), -0.4, 0.4);
+    G0.kneel = m.rest === 'kneel' ? ease(m.low) * G0.w : 0;
+    if (G0.w <= 0) return;
+    const c = q.c, sn = q.sn, mc = Math.cos(m.yaw), ms = Math.sin(m.yaw), k = h.scale.x;
+    G0.ter = terrain;
+    G0.x = q.px + m.x * c + m.z * sn; G0.z = q.pz - m.x * sn + m.z * c;
+    // Asset (x, z) to world offset.
+    const r0 = -mc * k, r1 = -ms * k, r2 = ms * k, r3 = -mc * k;
+    G0.a = r0 * c + r2 * sn; G0.b = r1 * c + r3 * sn;
+    G0.c = -r0 * sn + r2 * c; G0.d = -r1 * sn + r3 * c;
+    G0.k = 1 / h.scale.y;
+    G0.y = terrain.heightAt(G0.x, G0.z);
+  }
+
+  /** Height of the ground at an asset-space point, above that under the man's middle. */
+  const relief = (x, z) => (G0.ter.heightAt(G0.x + G0.a * x + G0.b * z, G0.z + G0.c * x + G0.d * z) - G0.y) * G0.k;
+  function under(x, z) {
+    if (G0.w >= 1) return clamp(relief(x, z), -0.25, 0.25);
+    const flat = G0.gx * x + G0.gz * z;
+    return G0.w <= 0 ? flat : lerp(flat, clamp(relief(x, z), -0.25, 0.25), G0.w);
+  }
+
+  /** Turn that lays a sole along the ground at (x, z). */
+  function lie(out, x, z, k) {
+    let gx = G0.gx, gz = G0.gz;
+    if (G0.w > 0) {
+      const y = relief(x, z);
+      gx = lerp(gx, clamp((relief(x + 0.15, z) - y) / 0.15, -0.4, 0.4), G0.w);
+      gz = lerp(gz, clamp((relief(x, z + 0.15) - y) / 0.15, -0.4, 0.4), G0.w);
+    }
+    return out.setFromUnitVectors(K.a.set(0, 1, 0), K.b.set(-gx * k, 1, -gz * k).normalize());
+  }
+
   /** Solve the whole body for pose P into K.P / K.Q; the rifle goes to K.o / K.q4. */
-  function pose(P, gx, gz) {
+  function pose(P) {
     const { Q, P: W } = K;
     vecAt(W[HIPS], P, 'hip');
-    W[HIPS].y += gx * W[HIPS].x + gz * W[HIPS].z;
+    const f0 = C.foot0, f1 = C.foot1;
+    const u0 = under(P[f0], P[f0 + 2]), u1 = under(P[f1], P[f1 + 2]);
+    // A kneeling man bears on his right knee, just ahead of the hips.
+    const lift = G0.kneel > 0 ? under(lerp(W[HIPS].x, P[f1], G0.kneel), lerp(W[HIPS].z, P[f1 + 2] + 0.42, G0.kneel)) : under(W[HIPS].x, W[HIPS].z);
+    W[HIPS].y += lift;
     rotAt(Q[HIPS], P, 'hipR');
     rotAt(Q[CHEST], P, 'chestR');
     Q[SPINE].slerpQuaternions(Q[HIPS], Q[CHEST], 0.5);
@@ -134,7 +180,7 @@
     let sink = 0;
     for (let f = 0; f < 2; f++) {
       const i = LEG[f], L = K.limbs[i], t = vecAt(K.f, P, 'foot' + f);
-      t.y += gx * t.x + gz * t.z;
+      t.y += f ? u1 : u0;
       place(i);
       const dx = t.x - W[i].x, dz = t.z - W[i].z, r = (L.l1 + L.l2) * 0.985;
       const top = t.y + Math.sqrt(Math.max(0.01, r * r - dx * dx - dz * dz));
@@ -143,25 +189,30 @@
     if (sink > 0) for (let i = 0; i <= 4; i++) W[i].y -= Math.min(sink, 0.2);
     for (let f = 0; f < 2; f++) {
       const i = LEG[f], t = vecAt(K.f, P, 'foot' + f);
-      t.y += gx * t.x + gz * t.z;
+      t.y += f ? u1 : u0;
       place(i);
       solve(i, t, vecAt(K.g, P, 'knee' + f));
       const j = C['footR' + f];
       rotAt(Q[i + 2], P, 'footR' + f);
       // Lay planted soles along the slope.
       if (P[C['foot' + f] + 1] < ANKLE + 0.03 && Math.abs(P[j + 1]) < 0.5) {
-        K.q.setFromUnitVectors(K.a.set(0, 1, 0), K.b.set(-gx, 1, -gz).normalize());
-        Q[i + 2].premultiply(K.q);
+        Q[i + 2].premultiply(lie(K.q, t.x, t.z, 1));
       }
     }
 
     // Rifle and right arm.
-    const drop = Math.min(sink, 0.2) - (gx * P[C.hip] + gz * P[C.hip + 2]);
+    const drop = Math.min(sink, 0.2) - lift;
     const dir = vecAt(K.r, P, 'dir').normalize();
     gunFrame(K.q4, dir, vecAt(K.u, P, 'up'));
     const along = P[C.hold], loose = P[C.hold + 1];
     const g = vecAt(K.w, P, 'grip');
     g.y -= drop;
+    if (G0.w > 0 && dir.y > 0.7 && loose > 0.5) {
+      // A rifle stood on its butt rests where the butt meets the ground.
+      const back = along + 0.31, by = g.y + drop - dir.y * back;
+      const k = ease((dir.y - 0.7) / 0.2) * ease((loose - 0.5) / 0.4) * ease((0.35 - by) / 0.25) * G0.w;
+      if (k > 0) g.y += (under(g.x - dir.x * back, g.z - dir.z * back) + drop) * k;
+    }
     const ri = ARM[1];
     place(ri);
     // Trigger grip: the wrist sits where the baked clips put it.
@@ -187,6 +238,12 @@
     const li = ARM[0];
     place(li);
     const t = vecAt(K.f, P, 'hand');
+    if (G0.w > 0) {
+      // A hand propped on the ground, or laid over the raised knee.
+      const prop = ease((0.4 - t.y) / 0.25) * G0.w;
+      if (prop > 0) t.y += (under(t.x, t.z) + drop) * prop;
+      if (G0.kneel > 0) t.y += (u0 + drop) * 0.7 * G0.kneel * (1 - prop) * ease((0.75 - t.y) / 0.15);
+    }
     t.y -= drop;
     // Lock onto the fore-end where the right hand actually put it.
     const cup = P[C.onGun];
@@ -635,12 +692,8 @@
 
   function apply(m) {
     const s = m.s, w = ease(m.w);
-    for (let i = 0; i < NB; i++) m.saved[i].copy(m.bones[i].quaternion);
-    m.savedHip.copy(m.bones[0].position);
-    m.posed = true;
-    const sh = s.shade.rotation;
-    const gx = clamp(-Math.tan(sh.z), -0.4, 0.4), gz = clamp(Math.tan(sh.x), -0.4, 0.4);
-    pose(m.P, gx, gz);
+    keepPose(m);
+    pose(m.P);
     for (let i = 0; i < NB; i++) {
       const q = i ? K.q.copy(K.Q[PARENT[i]]).invert().multiply(K.Q[i]) : K.Q[0];
       if (w >= 1) m.bones[i].quaternion.copy(q); else m.bones[i].quaternion.slerp(q, w);
@@ -1128,6 +1181,77 @@
 
     B[0].position.copy(P[0]);
     for (let i = 1; i < (legs ? NB : LEG[0]); i++) B[i].quaternion.copy(Q[PARENT[i]]).invert().multiply(Q[i]);
+  }
+
+  /** Bend a leg toward `target`. The reach eases off near full stretch and the knee keeps forward, so it never snaps. */
+  function stride(i, target, endQ) {
+    const { P, Q } = K, S = P[i], E = P[i + 1], H = P[i + 2];
+    const a = K.a.subVectors(E, S), b = K.b.subVectors(H, E);
+    const l1 = a.length(), l2 = b.length(), full = l1 + l2, was = S.distanceTo(H);
+    const d = K.d.subVectors(target, S);
+    let len = Math.max(0.1, d.length());
+    d.normalize();
+    if (len > was) {
+      const room = Math.max(1e-4, full * 0.998 - was);
+      len = was + room * (1 - Math.exp(-(len - was) / room));
+    }
+    const along = (l1 * l1 - l2 * l2 + len * len) / (2 * len);
+    const h = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+    // The clip's own bend, steadied by a forward bias when the leg is nearly straight.
+    const side = K.k.copy(a).addScaledVector(d, -a.dot(d));
+    side.z += 0.02; side.addScaledVector(d, -side.dot(d));
+    side.normalize();
+    const E2 = K.c.copy(S).addScaledVector(d, along).addScaledVector(side, h);
+    const H2 = K.h.copy(S).addScaledVector(d, len);
+    const qa = K.q.setFromUnitVectors(a.normalize(), K.n.subVectors(E2, S).normalize());
+    b.applyQuaternion(qa).normalize();
+    const qb = K.q2.setFromUnitVectors(b, K.n.subVectors(H2, E2).normalize());
+    Q[i].premultiply(qa);
+    Q[i + 1].premultiply(qa).premultiply(qb);
+    Q[i + 2].copy(endQ);
+  }
+
+  /** Set each foot of a clip onto the ground beneath it. The body stays upright. */
+  function footing(m, dt, moving) {
+    if (G0.w <= 0 || m.w >= 1) { m.sink = undefined; return; }
+    const { P, Q } = K, B = m.bones;
+    if (!K.sole) { K.sole = [new T.Vector3(), new T.Vector3()]; K.soleQ = [new T.Quaternion(), new T.Quaternion()]; }
+    P[0].copy(B[0].position); Q[0].copy(B[0].quaternion);
+    let want = 0, most = 0;
+    for (let f = 0; f < 2; f++) {
+      const i = LEG[f], L = K.limbs[i];
+      for (let j = i; j < i + 3; j++) { place(j); Q[j].multiplyQuaternions(Q[PARENT[j]], B[j].quaternion); }
+      const t = K.sole[f].copy(P[i + 2]);
+      const u = clamp(relief(t.x, t.z), -0.25, 0.25) * G0.w;
+      // How firmly this foot bears weight in the clip.
+      const down = ease((0.3 - t.y) / 0.16);
+      K.soleQ[f].copy(Q[i + 2]);
+      if (down > 0) K.soleQ[f].premultiply(lie(K.q, t.x, t.z, down * G0.w * (moving ? 0.6 : 1)));
+      // A foot swung high needs less of the correction.
+      t.y += u * lerp(0.6, 1, down);
+      most = Math.max(most, Math.abs(u));
+      if (u < 0 && !moving) {
+        const dx = t.x - P[i].x, dz = t.z - P[i].z;
+        const r = Math.max(P[i].distanceTo(P[i + 2]), (L.l1 + L.l2) * 0.985);
+        const top = t.y + Math.sqrt(Math.max(0.01, r * r - dx * dx - dz * dz));
+        want = Math.max(want, Math.min(-u, P[i].y - top) * down);
+      }
+    }
+    // In stride the hips ride evenly, low enough for the lower end of the step.
+    if (moving) want = Math.max(0, -Math.min(relief(0, 0.3), relief(0, -0.3))) * 0.8 * G0.w;
+    want = Math.min(want, 0.15);
+    if (m.sink === undefined) m.sink = want;
+    else m.sink += (want - m.sink) * (1 - Math.exp(-dt * (moving ? 5 : 10)));
+    if (most < 0.0005 && m.sink < 0.0005) return;
+    keepPose(m);
+    P[0].y -= m.sink;
+    B[0].position.y = P[0].y;
+    for (let f = 0; f < 2; f++) {
+      const i = LEG[f];
+      place(i); place(i + 1); place(i + 2);
+      stride(i, K.sole[f], K.soleQ[f]);
+      for (let j = i; j < i + 3; j++) B[j].quaternion.copy(Q[PARENT[j]]).invert().multiply(Q[j]);
+    }
   }
 
   /** Let a reaction still showing ease out over the start of a fall. */
@@ -1714,6 +1838,8 @@
         D.FPSoldiers.update(s, runs ? dt : dt * m.rate, aside ? (runs ? Math.max(0.3, m.dodge.sp) : 0) : speed, aiming);
         // Mates setting off together do not march in step.
         if (s.cur !== was) { const a = s.actions[s.cur]; a.time = rnd() * a.getClip().duration; }
+        standOn(m, q, terrain, dist);
+        footing(m, dt, runs);
         if (m.w > 0) apply(m);
         leadTurn(m, dt, q);
         react(m, dt, q);

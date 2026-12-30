@@ -147,6 +147,42 @@ describe('soldier turning and combat reactions', () => {
     smooth(r);
   });
 
+  describe('footing on uneven ground', () => {
+    // A ridge through the lead man, falling away on every side.
+    const ridge = { heightAt: (x, z) => -0.2 * Math.abs(x - 49.3) - 0.15 * Math.abs(z - 49.6) + 0.1 * (z - 50) };
+    const world = (s, n) => s.model.getObjectByName(n).getWorldPosition(new THREE.Vector3());
+    // How far each ankle is from where it would be over level ground.
+    function off(s, ter, level) {
+      const o = s.holder.getWorldPosition(new THREE.Vector3());
+      return ['LeftFoot', 'RightFoot'].map((n, i) => { const p = world(s, n); return p.y - ter.heightAt(p.x, p.z) + ter.heightAt(o.x, o.z) - o.y - level[i]; });
+    }
+    function run(ter, what, dist = 10) {
+      const q = squad();
+      q.ss.forEach((s) => { s.model.getObjectByName('Hips').position.y = 0.86; s.model.getObjectByName('LeftUpperLeg').rotation.x = -0.3; s.model.getObjectByName('LeftLowerLeg').rotation.x = 0.5; s.model.getObjectByName('RightLowerLeg').rotation.x = 0.3; });
+      if (what) q.u.order = null;
+      const step = () => D.FPIdle.update(q.ss, 1 / 60, 0, false, q.u, q.game, q.root, ter, dist);
+      for (let i = 0; i < 60; i++) step();
+      if (what) {
+        for (const s of q.ss) { D.FPIdle.force(s, what); Object.assign(s.idle, { yaw: 0, tyaw: 0, wide: 0, stag: 0.05, shift: 0, shiftTo: 0, shiftIn: 99 }); s.holder.rotation.y = 0; }
+        for (let i = 0; i < 90; i++) step();
+      }
+      return q;
+    }
+    const level = { heightAt: () => 0 };
+    for (const what of [null, 'low', 'sit', 'kneel']) {
+      it('sets both feet on the ground: ' + (what || 'clip'), () => {
+        const a = run(level, what), b = run(ridge, what);
+        b.ss.forEach((s, i) => {
+          const ref = off(a.ss[i], level, [0, 0]);
+          for (const e of off(s, ridge, ref)) assert.ok(Math.abs(e) < 0.012, 'foot off by ' + e);
+        });
+      });
+    }
+    it('leaves distant men and level ground alone', () => {
+      for (const q of [run(ridge, null, 50), run(level, null)]) for (const s of q.ss) assert.equal(s.idle.posed, false);
+    });
+  });
+
   describe('keeping clear of hulls', () => {
     const { afterEach } = require('node:test');
     afterEach(() => { D.FPIdle.hulls = null; });
