@@ -27,6 +27,12 @@
   const LEASH = 2.2; // metres his squad may be jostled before a man in the open follows
   const PARKED = 0.4; // seconds a live hull must have stood before it serves as cover
   const SHELTER = { combatTank: 2.8, siegeTank: 3.2, quad: 1.8, harvester: 3.5 };
+  const HUG = 0.45; // metres a man keeps from the plates of a hull whose outline is known
+  // How far outside his place the rifle rides when he leans out to his right (-1) or left (1),
+  // and how far inside the edge he stands so that only head, shoulder and rifle show.
+  const bore = (s) => (s > 0 ? 0.12 : 0.28);
+  const inset = (s) => (s > 0 ? 0.0 : -0.16);
+  const CLEAR = 0.1; // metres the bore keeps outside the edge
 
   const hyp = (a, b) => Math.sqrt(a * a + b * b);
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -39,7 +45,7 @@
 
   const taken = new Set(); // men holding or making for a spot
   const byUnit = new WeakMap();
-  const stats = { picks: 0, changes: 0, left: 0, ducks: 0, yielded: 0 };
+  const stats = { picks: 0, changes: 0, left: 0, ducks: 0, yielded: 0, shifts: 0 };
 
   // ---------- shapes ----------
   // A piece of cover: centre, axis (c, n), half length l, half width w, height h.
@@ -137,19 +143,23 @@
    * The outline of a hull at the height of a man's body, in its own frame, found by
    * casting level rays at the plates the model was built with. Null when unknown.
    */
-  function outline(v) {
+  function outline(v, sunk = true) {
     const W = D.FPWW1, U = v.obj.userData;
     if (!W || !W.partAt || !U || !U.nation) return null;
-    const key = U.nation + v.u.type;
+    const key = U.nation + v.u.type + (sunk ? '' : ':live');
     if (outlines.has(key)) return outlines.get(key);
-    const sink = (U.height || 2.6) * 0.12, len = (U.len || 8) / 2 + 0.5, P = [];
+    const sink = sunk ? (U.height || 2.6) * 0.12 : 0, len = (U.len || 8) / 2 + 0.5, P = [];
     const cast = (o, d) => { const h = W.partAt(v.obj, v.u.type, o, d); if (h) P.push(o[0] + d[0] * h.t, o[2] + d[2] * h.t); };
-    for (const y of [0.8 + sink, 1.3 + sink]) {
+    let low = null;
+    for (const y of sunk ? [0.8 + sink, 1.3 + sink] : [0.7, 1.05, 1.4, 1.75]) {
+      // The plates low enough to hide a man who has ducked, without the horns overhanging them.
+      if (!sunk && y > 1 && !low && P.length >= 16) low = convex(P);
       for (let i = 0; i <= 16; i++) { const z = -len + (2 * len * i) / 16; cast([-6, y, z], [1, 0, 0]); cast([6, y, z], [-1, 0, 0]); }
       for (let i = -8; i <= 8; i++) { const x = i * 0.3; cast([x, y, -8], [0, 0, 1]); cast([x, y, 8], [0, 0, -1]); }
     }
     const H = P.length >= 16 ? convex(P) : null;
-    outlines.set(key, H);
+    if (H && low) H.low = low;
+    if (H || sunk) outlines.set(key, H); // a live hull's plates may not be laid yet
     return H;
   }
 
@@ -167,11 +177,21 @@
       // Model -z lies along the heading.
       const k = v.obj.scale ? v.obj.scale.x : 1;
       o.P = [];
-      for (let i = 0; i < H.length; i += 2) o.P.push(wx(o, -H[i + 1] * k, H[i] * k), wz(o, -H[i + 1] * k, H[i] * k));
+      const rot = v.obj.rotation, la = rot ? clamp(rot.x, -0.25, 0.25) * -1.2 : 0, lb = rot ? clamp(rot.z, -0.25, 0.25) * -1.2 : 0;
+      for (let i = 0; i < H.length; i += 2) o.P.push(wx(o, -H[i + 1] * k + la, H[i] * k + lb), wz(o, -H[i + 1] * k + la, H[i] * k + lb));
       o.P = convex(o.P);
+      fit(o);
     } else o.P = convex([wx(o, o.l, o.w), wz(o, o.l, o.w), wx(o, o.l, -o.w), wz(o, o.l, -o.w), wx(o, -o.l, o.w), wz(o, -o.l, o.w), wx(o, -o.l, -o.w), wz(o, -o.l, -o.w)]);
     shapes.set(r, o);
     return o;
+  }
+  /** A hull whose true outline is known: men keep close to its plates rather than to its box. */
+  function fit(o) { o.fit = true; o.pad = HUG + 0.12; }
+  /** The outline of live hull s, from the plates of the model drawn for it. */
+  function liveOutline(s) {
+    const W = D.FPWW1, u = s.unit;
+    if (!W || !W.nationOf || !u) return null;
+    return outline({ obj: { userData: { nation: W.nationOf(u.owner), len: 9 } }, u }, false);
   }
   function stoneShape(S) {
     let o = shapes.get(S);
@@ -191,9 +211,27 @@
   function hullShape(h) {
     const s = h.id;
     let o = shapes.get(s);
-    if (o && hyp(o.x - h.x, o.z - h.z) < 0.3 && o.c * h.c + o.n * h.n > 0.995) return o;
+    if (o && hyp(o.x - h.x, o.z - h.z) < 0.12 && o.c * h.c + o.n * h.n > 0.9995) return o;
     o = { kind: 'hull', id: s, src: s, x: h.x, z: h.z, c: h.c, n: h.n, l: h.l, w: h.w, h: SHELTER[s.unit.type], round: false, pad: SKIN + 0.12, P: null };
     o.box = Object.assign({}, o);
+    const H = liveOutline(s);
+    if (H) {
+      // On a slope the hull leans downhill, and its sides with it.
+      let la = 0, lb = 0;
+      const ter = squadQ && squadQ.ter;
+      if (ter && ter.heightAt) {
+        const A = o.l * 0.7, B = o.w * 0.6, y = (a, b) => ter.heightAt(wx(o, a, b), wz(o, a, b));
+        la = clamp((y(-A, 0) - y(A, 0)) / (2 * A), -0.25, 0.25) * 1.3;
+        lb = clamp((y(0, -B) - y(0, B)) / (2 * B), -0.25, 0.25) * 1.3;
+      }
+      if (D.Combat && D.Combat.isImmobile && D.Combat.isImmobile(s.unit)) lb -= (s.unit.id % 2 ? 0.06 : -0.06) * 1.3;
+      const lay = (Q) => { const P = []; for (let i = 0; i < Q.length; i += 2) P.push(wx(o, -Q[i + 1] + la, Q[i] + lb), wz(o, -Q[i + 1] + la, Q[i] + lb)); return convex(P); };
+      o.P = lay(H);
+      if (H.low) o.low = { x: o.x, z: o.z, l: o.l, w: o.w, P: lay(H.low) };
+      fit(o);
+      shapes.set(s, o);
+      return o;
+    }
     // The corners are drawn in a little, as hulls taper.
     const a = o.l * 0.8, b = o.w * 0.8, P = [];
     for (const [i, j] of [[o.l, b], [a, o.w], [-a, o.w], [-o.l, b], [-o.l, -b], [-a, -o.w], [a, -o.w], [o.l, -b]]) P.push(wx(o, i, j), wz(o, i, j));
@@ -201,7 +239,12 @@
     shapes.set(s, o);
     return o;
   }
-  const stays = (o) => o.src.unit && o.src.unit.hp > 0 && Math.abs(o.src.speed || 0) < 2.2 && hyp(o.src.x - o.x, o.src.z - o.z) < 1.5;
+  // A hull that lurches where it stands still shelters; one that drives off does not.
+  const stays = (o) => {
+    if (!o.src.unit || !(o.src.unit.hp > 0)) return false;
+    const v = Math.abs(o.src.speed || 0), d = hyp(o.src.x - o.x, o.src.z - o.z);
+    return d < 1.5 && (v < 2.2 || (o.fit && v < 4 && d < 0.6));
+  };
 
   const stands = (o) => o.kind === 'hull' ? stays(o) : (o.kind === 'wreck' ? !(o.src.sink >= SOLID) && o.src.v.obj.parent !== null : !o.src.off && !(o.src.src && o.src.src.gone));
 
@@ -236,7 +279,12 @@
       if (p && Math.abs(p.x - q.px) < 12 && Math.abs(p.z - q.pz) < 12) return true;
     }
     let some = false;
-    for (let i = 0; i < hulls.length; i++) if (halted(hulls[i], q.cover.u.owner, q.seen) && gap(hulls[i], q.px, q.pz) < REACH + 0.5) some = true;
+    q.cover.soon = false;
+    for (let i = 0; i < hulls.length; i++) {
+      const h = hulls[i];
+      if (halted(h, q.cover.u.owner, q.seen)) { if (gap(h, q.px, q.pz) < REACH + 0.5) some = true; }
+      else if (h.id && parked.has(h.id) && h.id.unit && h.id.unit.owner === q.cover.u.owner && Math.abs(h.v) < 1 && gap(h, q.px, q.pz) < REACH) q.cover.soon = true;
+    }
     if (some) return true;
     for (let i = 0; i < stones.length; i++) if (stones[i].h >= LOWEST) return true;
     return false;
@@ -244,19 +292,38 @@
 
   // ---------- the threat ----------
 
+  const drawn = new Float64Array(8);
+  /** Whether the bore clears o toward every man of the enemy squad who may be struck. */
+  function boreHitsAny(o, x, z, T, side, r) {
+    if (boreHits(o, x, z, T.x, T.z, side, r)) return true;
+    for (let i = 0; i < (T.n || 0) && T.n > 1; i++) if (boreHits(o, x, z, T.at[i * 2], T.at[i * 2 + 1], side, r - 0.1)) return true;
+    return false;
+  }
   /** Where squad q is shooting, in world metres. */
   function threat(q, u, T) {
     const o = u.order;
     let x = NaN, z = NaN;
+    T.n = 0;
     if (o && o.type === 'attack' && o.targetId != null && D.Entities && D.Entities.getById) {
       const e = D.Entities.getById(game, o.targetId);
       if (e && e.hp > 0) {
         if (e.tileX !== undefined && e.tileW) (x = (e.tileX + e.tileW / 2) * TILE), (z = (e.tileY + e.tileH / 2) * TILE);
         else if (e.x !== undefined) {
           x = e.x * TILE; z = e.y * TILE;
-          // An enemy who has himself stepped into cover is shot at where he is drawn.
-          const c = byUnit.get(e);
-          if (c && c.on && c.there) (x = c.x), (z = c.z);
+          // An enemy who has himself stepped aside or into cover is shot at where he is drawn.
+          // Rounds go to each of his men in turn, so aim between them and keep the others in mind.
+          const I = D.FPIdle, n = I.drawnAt && D.FPWW1 && D.FPWW1.nationOf ? I.drawnAt(e, drawn) : 0;
+          T.ex = x; T.ez = z; T.e = e;
+          if (n) {
+            let ax = 0, az = 0;
+            for (let i = 0; i < n; i++) { ax += drawn[i * 2]; az += drawn[i * 2 + 1]; }
+            T.n = n; T.at = T.at || [];
+            for (let i = 0; i < n; i++) { T.at[i * 2] = x + drawn[i * 2]; T.at[i * 2 + 1] = z + drawn[i * 2 + 1]; }
+            x += ax / n; z += az / n;
+          } else {
+            const c = byUnit.get(e);
+            if (c && c.on && c.there) (x = c.x), (z = c.z);
+          }
         }
       }
     } else if (o && o.type === 'attack-ground' && o.x !== undefined) (x = o.x * TILE), (z = o.y * TILE);
@@ -296,8 +363,8 @@
     for (let i = 0; i < hulls.length; i++) {
       const h = hulls[i];
       // His feet keep the room the hull avoidance asks for; his shoulders may lean in past it.
-      if (h.id === o.id) { if (own > 0.4 && gap(h, x, z) < SKIN + 0.05) return false; continue; }
-      if (gap(h, x, z) < (Math.abs(h.v) > 0.8 ? 2.2 : 1.0)) return false;
+      if (h.id === o.id) { if (!o.fit && own > 0.4 && gap(h, x, z) < SKIN + 0.05) return false; continue; }
+      if (gap(h, x, z) < (Math.abs(h.v) > 0.8 ? 2.2 : o.fit ? 0.8 : 1.0)) return false;
     }
     for (let i = 0; i < stones.length; i++) {
       const S = stones[i];
@@ -306,8 +373,12 @@
     }
     return open(x, z);
   }
-  function walkable(x0, z0, x1, z1) {
+  function walkable(x0, z0, x1, z1, o) {
     for (let i = 0; i < hulls.length; i++) {
+      if (o && o.fit && hulls[i].id === o.id) {
+        if (crosses(o, x0, z0, x1, z1, Math.min(HUG - 0.1, Math.max(0.15, gap(o, x0, z0) - 0.05)))) return false;
+        continue;
+      }
       const h = hulls[i], r = Math.min(SKIN, Math.max(0.2, gap(h, x0, z0) - 0.05));
       if (crosses(h, x0, z0, x1, z1, r)) return false;
     }
@@ -321,7 +392,7 @@
   /** A way from (x0, z0) to (x1, z1), straight or by one bend round o. */
   function path(o, x0, z0, x1, z1) {
     way.via = false; way.len = hyp(x1 - x0, z1 - z0);
-    if (walkable(x0, z0, x1, z1)) return true;
+    if (walkable(x0, z0, x1, z1, o)) return true;
     let best = 1e9, bx = 0, bz = 0;
     const A = o.l + o.pad + 0.3, B = o.w + o.pad + 0.3;
     for (let i = 0; i < (o.round ? 8 : 4); i++) {
@@ -329,8 +400,8 @@
       if (o.round) { const t = (i / 8) * 6.2832; a = Math.cos(t) * A; b = Math.sin(t) * B; }
       else { a = i & 1 ? A : -A; b = i & 2 ? B : -B; }
       const x = wx(o, a, b), z = wz(o, a, b), len = hyp(x - x0, z - z0) + hyp(x1 - x, z1 - z);
-      if (len >= best || len > REACH * 1.5) continue;
-      if (!free(o, x, z, o.pad - 0.1) || !walkable(x0, z0, x, z) || !walkable(x, z, x1, z1)) continue;
+      if (len >= best || len > REACH * (o.fit ? 1.7 : 1.5)) continue;
+      if (!free(o, x, z, o.pad - 0.1) || !walkable(x0, z0, x, z, o) || !walkable(x, z, x1, z1, o)) continue;
       best = len; bx = x; bz = z;
     }
     if (best === 1e9) return false;
@@ -338,10 +409,11 @@
     return true;
   }
   const lost = (m) => m.gone || !m.s.holder.visible || !m.s.holder.parent || m.s.holder.parent.parent === null;
-  function crowded(m, x, z) {
+  const settled = (f) => (f.cover && f.cover.missed) || (f.fight && f.fight.gnd && f.fight.gnd.u > 0.3);
+  function crowded(m, x, z, apart = APART) {
     for (const c of taken) {
       if (c.m === m) continue;
-      if (Math.abs(c.x - x) < APART && Math.abs(c.z - z) < APART && hyp(c.x - x, c.z - z) < APART) {
+      if (Math.abs(c.x - x) < apart && Math.abs(c.z - z) < apart && hyp(c.x - x, c.z - z) < apart) {
         if (squadQ.seen - c.seen > 3000 || lost(c.m) || c.u.hp <= 0) { taken.delete(c); continue; }
         return true;
       }
@@ -350,7 +422,10 @@
       if (f.m === m || Math.abs(f.x - x) > 1.1 || Math.abs(f.z - z) > 1.1) continue;
       if (lost(f.m) || squadQ.seen - f.at > 1500) continue;
       if (f.m.cover && f.m.cover.on) continue; // counted at his spot
-      if (hyp(f.x - x, f.z - z) < 1.1) return true;
+      // A man running past will be gone; his own mate, still looking, will find another place.
+      if (f.m.s.mps > 1.5) continue;
+      if (f.m.ss === m.ss && f.m.i > m.i && !settled(f.m)) continue;
+      if (hyp(f.x - x, f.z - z) < Math.min(1.0, apart)) return true;
     }
     return false;
   }
@@ -361,12 +436,22 @@
     }
     return false;
   }
+    /** Whether the rifle of a man at (x, z), leaning out to `side`, fires clear of o. */
+  function boreHits(o, x, z, tx, tz, side, r) {
+    const dx = tx - x, dz = tz - z, d = hyp(dx, dz) || 1, b = bore(side) * side;
+    return crosses(o, x + (dz / d) * b, z - (dx / d) * b, tx, tz, r);
+  }
   /** Whether fire from (x, z) toward (tx, tz) is clear of o and of other tall cover. */
   function lineClear(o, x, z, tx, tz, r) {
     const dx = tx - x, dz = tz - z, d = hyp(dx, dz) || 1, L = Math.min(d, 2 * (o.l + o.w) + 3);
     const ex = x + (dx / d) * L, ez = z + (dz / d) * L;
     if (crosses(o, x, z, ex, ez, r)) return false;
-    for (let i = 0; i < hulls.length; i++) if (hulls[i].id !== o.id && crosses(hulls[i], x, z, ex, ez, 0)) return false;
+    for (let i = 0; i < hulls.length; i++) {
+      const h = hulls[i];
+      if (h.id === o.id || !crosses(h, x, z, ex, ez, 0)) continue;
+      if (o.fit && h.id && h.id.unit && SHELTER[h.id.unit.type] && Math.abs(h.v) < 1.8) { const f = hullShape(h); if (f.fit && !crosses(f, x, z, ex, ez, 0)) continue; }
+      return false;
+    }
     for (let i = 0; i < stones.length; i++) if (stones[i] !== o.id && stones[i].h > 0.9 && crosses(stoneShape(stones[i]), x, z, ex, ez, 0)) return false;
     return true;
   }
@@ -387,17 +472,30 @@
   let best = null;
   function offer(m, C, o, x, z, side, T, hx, hz, px, pz, extra = 0) {
     const off = hyp(x - hx, z - hz);
-    if (off > REACH) return;
-    let cost = extra + off * 0.5 + hyp(x - px, z - pz) * 1.0 + Math.max(0, gap(o, x, z) - 1) * 1.2 + (o.kind === 'wreck' ? 0 : o.kind === 'hull' ? 0.6 : 0.8 - Math.min(o.h, 1.5) * 0.5);
+    if (off > (o.fit ? REACH + 1.5 : REACH)) return;
+    let cost = extra + off * 0.5 + hyp(x - px, z - pz) * 1.0 + (o.fit ? Math.max(0, gap(o, x, z) - 0.8) * 2 : Math.max(0, gap(o, x, z) - 1) * 1.2) + (o.kind === 'wreck' ? 0 : o.kind === 'hull' ? 0.6 : 0.8 - Math.min(o.h, 1.5) * 0.5);
     // A right-handed man leans out more readily to his right.
-    if (side > 0) cost += 0.5;
+    if (side > 0) cost += o.fit ? 1 : 0.5;
     // Squadmates spread over both ends when they can.
-    for (const s of m.ss) { const c = s !== m.s && s.idle && s.idle.cover; if (c && c.on && c.o === o && c.side === side && side) cost += 3.5; }
+    for (const s of m.ss) { const c = s !== m.s && s.idle && s.idle.cover; if (c && c.on && c.side === side && side && (c.o === o || (o.fit && c.o.id === o.id))) cost += o.fit ? 6 : 3.5; }
     if (best && cost >= best.cost) return;
     if (!free(o, x, z, o.pad - 0.12) || crowded(m, x, z)) return;
     const dx = T.x - x, dz = T.z - z, d = hyp(dx, dz) || 1, fx = dx / d, fz = dz / d;
     let tuck = 0;
-    if (side) {
+    if (side && o.fit) {
+      const lx = fz * side, lz = -fx * side, b = bore(side);
+      if (!lineClear(o, x + lx * b, z + lz * b, T.x, T.z, CLEAR - 0.03) || boreHitsAny(o, x, z, T, side, CLEAR - 0.03)) return;
+      if (!shields(o, x, z, T.x, T.z, 0.6)) return;
+      // Far enough back that head and shoulders are wholly behind the edge.
+      const want = side > 0 ? 0.5 : 0.42;
+      const hides = (Q, k) => free(o, x - lx * k, z - lz * k, 0.3) && crosses(Q, x - lx * (k - 0.1), z - lz * (k - 0.1), T.x, T.z, 0.03);
+      if (o.low) for (const k of [want, want - 0.1, want + 0.15]) if (hides(o.low, k)) { tuck = k; break; }
+      if (!tuck) {
+        for (const k of [want, want - 0.1]) if (hides(o, k)) { tuck = k; break; }
+        if (o.low) cost += 4; // under an overhanging end, where ducking hides little
+      }
+      if (!tuck) return;
+    } else if (side) {
       // The rifle rides on his right, so leaning out to the left needs a little more room.
       if (!lineClear(o, x, z, T.x, T.z, side > 0 ? 0.14 : 0)) return;
       if (!shields(o, x, z, T.x, T.z, 1.0)) return;
@@ -416,7 +514,7 @@
       const y = ter.heightAt(x, z);
       if (Math.abs(ter.heightAt(x + 0.6, z) - y) > 0.3 || Math.abs(ter.heightAt(x, z + 0.6) - y) > 0.3) return;
     }
-    if (!path(o, px, pz, x, z)) return;
+    if (menaced(x, z, 1.5, o) || !path(o, px, pz, x, z)) return;
     cost += (way.len - hyp(x - px, z - pz)) * 0.8 + (way.via ? 0.5 : 0);
     if (folk) for (const f of folk) {
       // Rather not barge through another man on the way.
@@ -462,6 +560,26 @@
             const ex = rim[c * 3] - cx, ez = rim[c * 3 + 1] - cz;
             if (-(ex * ox + ez * oz) < 0.9) tail = Math.max(tail, -(ex * ux + ez * uz));
           }
+          if (o.fit) {
+            // Back along the edge of the silhouette to the first place clear of the plates.
+            const lat = inset(s), room = HUG + 0.03;
+            let back = 0.3, found = false;
+            for (let j = 0; j < 48 && back < 2 * E + 2.5; j++) {
+              const x = cx - ux * back + ox * lat, z = cz - uz * back + oz * lat;
+              const g = Math.min(gap(o, x, z), gap(o, x - ox * 0.45, z - oz * 0.45) + 0.14);
+              if (g >= room) { found = true; break; }
+              back += Math.max(0.1, (room + 0.02 - g) * 0.9);
+            }
+            if (!found) continue;
+            for (let k = 0; k < 3; k++) {
+              const b = back + [0, 0.6, 1.4][k];
+              let l = lat;
+              const x = cx - ux * b, z = cz - uz * b;
+              for (let j = 0; j < 10 && boreHitsAny(o, x + ox * l, z + oz * l, T, s, CLEAR); j++) l += 0.04;
+              offer(m, C, o, x + ox * l, z + oz * l, s, T, hx, hz, px, pz, [0, 1, 3][k]);
+            }
+            continue;
+          }
           // The rifle rides on his right, so leaning out to the left takes a little more room.
           const out = s > 0 ? 0.22 : 0.08;
           // Just behind the rear of that flank, or alongside it.
@@ -503,7 +621,7 @@
       m, on: false, there: false, back: false, o: null, x: 0, z: 0, side: 0, tuck: 0, via: false, vx: 0, vz: 0, fx: 0, fz: 0,
       top: 0, wait: 0, look: 0, held: 0, bad: 0, cool: 0, seen: 0, stance: null, ax: 0, az: -20,
       // Pose: how far he leans out, how far he has ducked, and the feet following.
-      k: 0, ps: 0, pt: 0, duck: 0, duckFor: 0, duckIn: 0, calm: 0, shot: 9, rounds: 1 + Math.floor(h(2) * 3),
+      k: 0, ps: 0, pt: 0, shift: false, sv: 0, drift: 0, duck: 0, duckFor: 0, duckIn: 0, calm: 0, shot: 9, rounds: 1 + Math.floor(h(2) * 2),
       lag: 0.1 + h(3) * 0.5 + m.i * 0.4, pace: 4.6 + h(4) * 0.9, taste: h(5), nerve: h(6), picks: 0, stuck: 0,
     });
   }
@@ -511,9 +629,10 @@
   function take(m, C, B, fresh) {
     const again = C.on;
     if (!again) C.k = 0;
+    C.shift = false; C.drift = 0; C.sv = 0; C.oid = null;
     C.ps = B.side; C.pt = B.tuck;
-    Object.assign(C, { on: true, there: false, back: false, o: B.o, x: B.x, z: B.z, side: B.side, tuck: B.tuck, via: B.via, vx: B.vx, vz: B.vz, fx: B.fx, fz: B.fz, held: 0, bad: 0, stuck: 0, duckFor: 0, duckIn: 0, calm: 0 });
-    C.wait = fresh ? 0 : again ? 0.1 + C.lag * 0.4 : 0.15 + C.lag + rr(0, 0.3);
+    Object.assign(C, { on: true, there: false, back: false, o: B.o, x: B.x, z: B.z, side: B.side, tuck: B.tuck, via: B.via, vx: B.vx, vz: B.vz, fx: B.fx, fz: B.fz, held: 0, bad: 0, stuck: 0, balk: 0, duckFor: 0, duckIn: 0, calm: 0 });
+    C.wait = fresh ? 0 : again ? 0.1 + C.lag * 0.4 : (B.o.fit ? 0.1 + C.lag * 0.6 : 0.15 + C.lag) + rr(0, B.o.fit ? 0.15 : 0.3);
     C.top = 0;
     C.picks++;
     if (again) stats.changes++; else stats.picks++;
@@ -521,7 +640,8 @@
     let theirs = null;
     for (const s of m.ss) { const c = s !== m.s && s.idle && s.idle.cover; if (c && c.on) theirs = c.stance; }
     if (B.side) {
-      const L = m.s.heavy ? ['kneel', 'crouch', 'kneel'] : ['crouch', 'kneel', 'crouch', 'stand', 'kneel'];
+      // Kneeling, a right-handed man can hardly bring the rifle out to his left.
+      const L = B.o.fit && B.side > 0 ? (m.s.heavy ? ['crouch'] : ['crouch', 'crouch', 'stand']) : m.s.heavy ? ['kneel', 'crouch', 'kneel'] : ['crouch', 'kneel', 'crouch', 'stand', 'kneel'];
       let i = Math.floor(C.taste * L.length);
       if (L[i] === theirs) i = (i + 1) % L.length;
       if (L[i] === theirs) i = (i + 1) % L.length;
@@ -532,17 +652,26 @@
 
   function drop(C, cool) {
     if (!C.on) return;
-    C.on = C.there = false; C.via = false; C.cool = cool; C.duckFor = C.duckIn = 0;
+    C.on = C.there = false; C.via = false; C.shift = false; C.sv = 0; C.cool = cool; C.duckFor = C.duckIn = 0;
     taken.delete(C);
     stats.left++;
   }
 
-  /** A live hull too near, or bearing down on (x, z). */
-  function menaced(x, z, r) {
+  /** A live hull too near, or bearing down on (x, z). `o` is the cover he holds or makes for. */
+  function menaced(x, z, r, o) {
     for (let i = 0; i < hulls.length; i++) {
       const h = hulls[i], v = Math.abs(h.v);
+      if (o && h.id === o.id) {
+        // The hull that shelters him may rock or creep a little where it stands.
+        if (o.kind !== 'hull') continue;
+        const moved = hyp(h.x - o.x, h.z - o.z);
+        if (v < 1.8 || (o.fit && v < 4 && moved < 0.6)) {
+          if (o.fit ? moved > 0.05 && gap(o, x - (h.x - o.x), z - (h.z - o.z)) < 0.25 : v < 1.8 && gap(h, x, z) < SKIN * 0.7) return true;
+          continue;
+        }
+      }
       const g = gap(h, x, z);
-      if (v < 1.8) { if (g < SKIN * 0.9) return true; continue; }
+      if (v < 1.8) { if (g < SKIN * (o ? 0.7 : 0.9)) return true; continue; }
       if (g < r) return true;
       const dir = h.v < 0 ? -1 : 1, a = along(h, x, z) * dir, b = Math.abs(across(h, x, z));
       if (a > -h.l && a < h.l + 1.5 + Math.min(v, 10) * 0.6 && b < h.w + 1.1) return true;
@@ -585,7 +714,10 @@
         push = clamp(push, -0.7, 0.7);
         const nx = ux - uz * push, nz = uz + ux * push, l = hyp(nx, nz);
         let ok = true;
-        for (let i = 0; i < hulls.length; i++) if (gap(hulls[i], g.x + (nx / l) * 0.6, g.z + (nz / l) * 0.6) < SKIN + 0.05) { ok = false; break; }
+        for (let i = 0; i < hulls.length; i++) {
+          const o = C.o, X = g.x + (nx / l) * 0.6, Z = g.z + (nz / l) * 0.6;
+          if (o && o.fit && hulls[i].id === o.id ? gap(o, X, Z) < HUG : gap(hulls[i], X, Z) < SKIN + 0.05) { ok = false; break; }
+        }
         if (ok && stones.length && D.FPDetour.blocked(stones, g.x + (nx / l) * 0.6, g.z + (nz / l) * 0.6, 0.3)) ok = false;
         if (ok) (ux = nx / l), (uz = nz / l);
       }
@@ -600,6 +732,8 @@
     g.x += sx; g.z += sz;
     g.tx = tx; g.tz = tz;
     if (d > 0.25 || !g.go) g.yaw = d > 0.05 ? yaw : g.yaw;
+    // Over the last strides to cover he comes round to face the enemy.
+    if (C.on && !C.via && C.o.fit && d < 1.1) g.yaw = Math.atan2(-(C.ax - m.x), -(C.az - m.z));
     const kf = 1 - Math.exp(-dt * 16);
     g.fx += (g.vx - g.fx) * kf; g.fz += (g.vz - g.fz) * kf;
     g.sp = Math.max(hyp(g.fx, g.fz), 0.7);
@@ -624,6 +758,9 @@
 
   /** Hand the man back to the avoidance in idle.js. */
   function release(C, g, cool) {
+    // Close in against the plates, inside the room hull avoidance keeps: ease out of it.
+    if (g && C.o && C.o.fit && (C.on || C.back)) g.snug = 1.2;
+    if (g && C.shift) g.vx = g.vz = 0;
     drop(C, cool);
     C.back = false; C.via = false;
     if (g) { g.rock = false; g.turnHull = null; }
@@ -633,11 +770,72 @@
   function serves(C, T) {
     const dx = T.x - C.x, dz = T.z - C.z, d = hyp(dx, dz) || 1, fx = dx / d, fz = dz / d;
     const turn = fx * C.fx + fz * C.fz;
+    if (C.side && C.o.fit) {
+      C.shut = boreHits(C.o, C.x, C.z, T.x, T.z, C.side, -0.15);
+      if (turn < 0.6) return false;
+      return !boreHits(C.o, C.x, C.z, T.x, T.z, C.side, -0.08) && shields(C.o, C.x, C.z, T.x, T.z, 1.0);
+    }
     C.shut = !!C.side && crosses(C.o, C.x, C.z, T.x, T.z, -0.25);
     if (turn < 0.6) return false;
     // He keeps a spot while he can still fire from it and it still shelters him somewhat.
     if (C.side) return !crosses(C.o, C.x, C.z, T.x, T.z, C.side > 0 ? 0 : -0.14) && (turn > 0.9 || shields(C.o, C.x, C.z, T.x, T.z, 1.6));
     return shields(C.o, C.x, C.z, T.x, T.z, 0.15);
+  }
+
+  const turnOf = (C, T) => { const dx = T.x - C.x, dz = T.z - C.z, d = hyp(dx, dz) || 1; return (dx * C.fx + dz * C.fz) / d; };
+
+  /**
+   * The target or the hull has shifted a little. Find, across the line of fire, where the
+   * edge now lies, and have him sidestep to it. True when he is on his way.
+   */
+  function follow(m, C, T, g) {
+    let o = C.o;
+    if (o.kind === 'hull') for (let i = 0; i < hulls.length; i++) {
+      const h = hulls[i];
+      if (h.id === o.id) { if (hyp(h.x - o.x, h.z - o.z) > 0.13 || o.c * h.c + o.n * h.n < 0.9993) o = hullShape(h); break; }
+    }
+    // Judge the spot against the hull as it stands now, but reckon how far it has gone from where it stood.
+    if (o !== C.o) { if (C.ox === undefined || C.oid !== o.id) { C.ox = C.o.x; C.oz = C.o.z; C.oid = o.id; } C.o = o; }
+    const dx = T.x - g.x, dz = T.z - g.z, d = hyp(dx, dz) || 1, fx = dx / d, fz = dz / d, s = C.side;
+    if (fx * C.fx + fz * C.fz < 0.7) return false;
+    const lx = fz * s, lz = -fx * s;
+    // How far out (+) or in (-) he must go for the rifle just to clear.
+    let a = 0;
+    const shut = boreHitsAny(o, g.x, g.z, T, s, 0.03);
+    if (shut) { while (a < 1.5 && boreHitsAny(o, g.x + lx * a, g.z + lz * a, T, s, CLEAR + 0.02)) a += 0.1; }
+    else { while (a > -1.5 && !boreHitsAny(o, g.x + lx * (a - 0.1), g.z + lz * (a - 0.1), T, s, CLEAR + 0.02)) a -= 0.1; }
+    const near = gap(o, g.x, g.z);
+    if (!shut && a > -0.25 && near > 0.34) { C.o = o; C.drift = 0; return false; }
+    C.drift += 0.3;
+    if (C.drift < (shut || near <= 0.34 ? 0.3 : 0.6 + C.lag * 0.5) || Math.abs(a) >= 1.45) return false;
+    // Drawing in can wait until the round about to leave has gone.
+    if (!shut && !m.i && squadQ.due > 0 && squadQ.due < 0.7) return false;
+    // Keep clear of the plates, stepping back from them if need be.
+    for (const back of [0, 0.25, 0.5]) {
+      const x = g.x + lx * a - fx * back, z = g.z + lz * a - fz * back;
+      if (boreHitsAny(o, x, z, T, s, 0.03) || !free(o, x, z, HUG - 0.05) || !free(o, x - lx * C.tuck, z - lz * C.tuck, 0.26)) continue;
+      if (!shields(o, x, z, T.x, T.z, 0.65) || crowded(m, x, z, 1.0) || menaced(x, z, 1.5, o)) return false;
+      if (crosses(o, g.x, g.z, x, z, Math.min(0.3, near - 0.05))) continue;
+      C.o = o; C.x = x; C.z = z; C.fx = fx; C.fz = fz; C.shift = true; C.drift = 0; C.bad = 0; C.shut = false;
+      stats.shifts++;
+      return true;
+    }
+    return false;
+  }
+  /** Sidestep to the spot, still facing the enemy. */
+  function sidestep(m, q, g, C, dt) {
+    const dx = C.x - g.x, dz = C.z - g.z, d = hyp(dx, dz);
+    C.sv = toward(C.sv, Math.min(1.4, 0.3 + d * 3), dt * 5);
+    const st = C.sv * dt;
+    if (st >= d || d < 0.01) { g.x = C.x; g.z = C.z; C.shift = false; C.sv = 0; g.vx = g.vz = 0; }
+    else {
+      g.x += (dx / d) * st; g.z += (dz / d) * st;
+      // Carried on between the sparser updates of a squad seen from afar.
+      const v = Math.min(C.sv, (d - st) / 0.25);
+      g.vx = (dx / d) * v; g.vz = (dz / d) * v;
+    }
+    g.tx = g.x; g.tz = g.z;
+    place(m, q, g);
   }
 
   // ---------- per squad and per man, from js/fp/idle.js ----------
@@ -715,12 +913,18 @@
       if (!S.live || (C && C.cool > 0)) return false;
       C = of(m);
       if (!fresh && (C.look -= dt) > 0) return false;
-      if (S.still < (S.ran ? 0.5 : q.moving ? 0.6 : 0.2) || (q.order && q.order.type === 'move' && q.moving)) { C.look = 0; return false; }
+      if (S.still < (S.ran ? 0.4 : q.moving ? 0.5 : 0.2) || (q.order && q.order.type === 'move' && q.moving)) { C.look = 0; return false; }
       C.look = rr(0.8, 1.4);
       const F = m.fight, G = F && F.gnd;
       // A man already flat on the ground stays there; one pinned for inspection too.
       if (m.hold || m.low > 0.05 || (F && F.pin) || (G && G.pin)) return false;
-      if (G && (G.u > 0.3 || (G.dive && G.u > 0))) { if (!G.want) C.look = 0.3; return false; }
+      let rise = false;
+      if (G && (G.u > 0.3 || (G.dive && G.u > 0))) {
+        if (!G.want) { C.look = 0.3; return false; }
+        // Lying in the open by choice, he gets up for hard cover close by once the worst has passed.
+        if (!G.keep || G.u < 1 || G.hug > 0 || (q.heat || 0) > 4 || C.rose) return false;
+        rise = true;
+      }
       if (m.dodge && m.dodge.on && m.dodge.go && m.dodge.sp > 2.5) { C.look = 0.2; return false; }
       const hx = q.px + m.homeX * q.c + m.homeZ * q.sn, hz = q.pz - m.homeX * q.sn + m.homeZ * q.c;
       const px = q.px + m.x * q.c + m.z * q.sn, pz = q.pz - m.x * q.sn + m.z * q.c;
@@ -729,12 +933,18 @@
       if (!near.length) { C.missed = true; return false; }
       const B = choose(m, C, S.T, hx, hz, px, pz);
       C.missed = !B;
-      if (!B) return false;
+      if (!B) { if (rise) C.look = 3; return false; }
+      if (rise) {
+        if (!B.o.fit || hyp(B.x - px, B.z - pz) > 8) { C.look = 3; return false; }
+        C.rose = true; G.want = G.keep = false; G.cool = 8; C.look = 0.3;
+        return false;
+      }
       take(m, C, B, fresh);
       C.seen = q.seen; C.hx = hx; C.hz = hz; C.u = S.u; C.pressed = 0;
       if (!byUnit.has(S.u) || !byUnit.get(S.u).on) byUnit.set(S.u, C);
       // The man whose muzzle flashes sets off just after a shot, so as to be there for the next.
-      if (!fresh && !m.i && q.due > 0.3 && q.due < 0.8 && q.due < C.wait + 0.5 + hyp(B.x - px, B.z - pz) / C.pace) C.wait = Math.max(C.wait, q.due + 0.2);
+      if (!fresh && !m.i && B.o.fit) { if (q.due > 0.2 && q.due < 1.1 && q.due < C.wait + 1.0 + hyp(B.x - px, B.z - pz) / C.pace) C.wait = Math.max(C.wait, q.due + 0.15); }
+      else if (!fresh && !m.i && q.due > 0.3 && q.due < 0.8 && q.due < C.wait + 0.5 + hyp(B.x - px, B.z - pz) / C.pace) C.wait = Math.max(C.wait, q.due + 0.2);
       if (!S.watched && m.s.holder.parent) { S.watched = true; m.s.holder.parent.addEventListener('removed', () => forget(q, m.ss)); }
       const g = api.dodger(m);
       begin(m, q, g, px, pz);
@@ -749,7 +959,17 @@
 
     // Hulls come first.
     if (!api.on || !D.FPIdle.hulls) { release(C, g, 0); return false; }
-    if (hulls.length && (menaced(g.x, g.z, 1.5) || (C.on && !C.there && menaced(C.x, C.z, 1.5)))) { stats.yielded++; release(C, g, 1.5); return false; }
+    if (hulls.length && menaced(g.x, g.z, 1.5, C.o)) { stats.yielded++; release(C, g, 1.5); return false; }
+    if (hulls.length && C.on && !C.there && menaced(C.x, C.z, 1.5, C.o)) {
+      // Traffic past the spot he makes for: wait a moment for it to clear, then look elsewhere.
+      C.balk = (C.balk || 0) + dt;
+      if (!g.go && C.balk < 1.2) { C.k = toward(C.k, 0, dt / 0.3); hold(m, q, g); return true; }
+      C.balk = 0;
+      if (!S.gathered) { gather(q); S.gathered = true; }
+      const B = choose(m, C, S.T, hx, hz, g.x, g.z);
+      if (!B || menaced(B.x, B.z, 1.5, B.o)) { stats.yielded++; release(C, g, 1.5); return false; }
+      const ps = C.ps, pt = C.pt; take(m, C, B, false); C.ps = ps; C.pt = pt; C.hx = hx; C.hz = hz;
+    } else if (C.balk) C.balk = Math.max(0, C.balk - dt);
     // Ordered on: fall back in by the usual way round whatever stands between.
     const drift = hyp(hx - C.hx, hz - C.hz);
     // Shuffling about in a fight leaves him where he is; a real move takes him along.
@@ -762,22 +982,27 @@
     if (C.on) {
       C.held += dt;
       const T = S.T;
-      if (!stands(C.o)) leave(m, C, g, hx, hz, 1);
+      if (!stands(C.o) || (C.oid && C.oid === C.o.id && hyp(C.o.src.x - C.ox, C.o.src.z - C.oz) > 1.5)) leave(m, C, g, hx, hz, 1);
       else if (S.gone > 2.5 + C.lag * 2) leave(m, C, g, hx, hz, 0.5);
-      else if (hyp(C.x - hx, C.z - hz) > REACH + 2.5) { release(C, g, 1.5); return false; }
+      else if (hyp(C.x - hx, C.z - hz) > REACH + (C.o.fit ? 4 : 2.5)) { release(C, g, 1.5); return false; }
       else if ((C.look -= dt) <= 0) {
         C.look = 0.3;
         // Someone else has come to stand on his spot.
         C.pressed = C.there && pressed(m, g.x, g.z) ? C.pressed + 0.3 : 0;
         // The threat must have swung, and stayed swung, before he gives the spot up.
-        C.bad = serves(C, T) ? Math.max(0, C.bad - 0.6) : C.bad + (C.shut ? 0.9 : 0.3);
-        if (q.fight && ((C.bad > 1.2 + C.lag * 0.6 && C.held > (C.shut ? 1.5 : 3)) || C.pressed > 1.2 + C.lag)) {
+        const fitted = C.o.fit && C.side && C.there;
+        if (fitted && q.fight && !C.shift) follow(m, C, T, g);
+        C.bad = C.shift || serves(C, T) ? Math.max(0, C.bad - 0.6) : C.bad + (C.shut ? (fitted ? 1.0 : 0.9) : fitted ? 0.4 : 0.3);
+        if (q.fight && !C.shift && ((C.bad > 1.2 + C.lag * 0.6 && C.held > (C.shut ? (fitted ? 0.8 : 1.5) : fitted ? 2 : 3)) || C.pressed > 1.2 + C.lag)) {
+          const shoved = C.pressed > 1.2 + C.lag;
           C.pressed = 0;
           if (!S.gathered) { gather(q); S.gathered = true; }
           const B = choose(m, C, T, hx, hz, g.x, g.z);
           if (B && hyp(B.x - C.x, B.z - C.z) > 0.4) { const ps = C.ps, pt = C.pt; take(m, C, B, false); C.ps = ps; C.pt = pt; C.hx = hx; C.hz = hz; }
           else if (B && B.side === C.side) { C.fx = B.fx; C.fz = B.fz; C.bad = 0; }
-          else leave(m, C, g, hx, hz, 3 + C.lag * 2);
+          // With nowhere better and the bore still clear, he holds on a while longer.
+          else if (fitted && !C.shut && !shoved && C.bad < 6 && turnOf(C, T) > 0.75) C.look = 0.6;
+          else leave(m, C, g, hx, hz, (fitted ? 1.5 : 3) + C.lag * 2);
         }
       }
       // Where he aims, in the squad's frame.
@@ -787,14 +1012,14 @@
 
     if (C.on) {
       if (C.there) {
-        hold(m, q, g);
+        if (C.shift) sidestep(m, q, g, C, dt); else hold(m, q, g);
         if (C.ps !== C.side || C.pt !== C.tuck) { C.k = toward(C.k, 0, dt / 0.3); if (C.k <= 0) (C.ps = C.side), (C.pt = C.tuck); }
-        else C.k = toward(C.k, 1, dt / 0.5);
+        else C.k = toward(C.k, 1, dt / (C.o.fit ? 0.3 : 0.5));
         return true;
       }
       C.k = toward(C.k, 0, dt / 0.3);
       const d = hyp(C.x - g.x, C.z - g.z);
-      if (d < 0.3 && !C.via && !g.go) { C.there = true; hold(m, q, g); return true; }
+      if (d < (C.o.fit ? 0.08 : 0.3) && !C.via && !g.go) { C.there = true; hold(m, q, g); return true; }
       if (C.wait > 0) {
         C.wait -= dt;
         // Get up off the knee first.
@@ -815,7 +1040,7 @@
       if (C.stuck > 5) { release(C, g, C.cool); return false; }
       if (walk(m, q, g, C, hx, hz, dt, C.pace * 0.85)) {
         C.back = false;
-        g.on = g.rock = g.go = false;
+        g.on = g.rock = g.go = false; g.snug = 0;
         m.x = m.tx = m.homeX; m.z = m.tz = m.homeZ; m.sp = 0;
         m.s.holder.position.x = m.x; m.s.holder.position.z = m.z;
         if (m.ss[0].at) m.ss[0].at.x = null;
@@ -829,6 +1054,8 @@
   /** Give the spot up while the squad stays put: walk back to his place. */
   function leave(m, C, g, hx, hz, cool) {
     const o = C.o;
+    if (o.fit) g.snug = 1.2;
+    if (C.shift) g.vx = g.vz = 0;
     drop(C, cool);
     let shut = stones.length > 0 && D.FPDetour.blocked(stones, hx, hz, 0.45);
     for (let i = 0; i < hulls.length; i++) if (gap(hulls[i], hx, hz) < SKIN + 0.15) shut = true;
@@ -845,8 +1072,10 @@
     return C.there ? C.stance : 'stand';
   }
   const holds = (m) => !!m.cover && m.cover.on;
+  /** How briskly a man in cover is sidestepping, 0..1. */
+  const stepping = (m) => (m.cover && m.cover.on && m.cover.shift ? clamp(m.cover.sv / 0.7, 0.4, 1) : 0);
   /** Whether cover lies near and he has yet to look for it. */
-  const seeking = (m, q) => !!q.cover && q.cover.live && !(m.cover && m.cover.missed);
+  const seeking = (m, q) => !!q.cover && ((q.cover.live && !(m.cover && m.cover.missed)) || (!!q.cover.soon && !!q.fight && api.on));
 
   /** Facing in the squad's frame for a man in cover, or `yaw`. */
   function face(m, yaw) {
@@ -882,8 +1111,8 @@
     C.shot = 0;
     const room = (m.i ? q.gap || 2.4 : q.due) - 1.0;
     if (--C.rounds > 0 || room < 0.6 || F.next === 'reload' || mateDown(m)) return;
-    C.rounds = 3 + Math.floor(rnd() * 3);
-    duck(C, Math.min(room, rr(0.7, 1.2)), 0.3);
+    C.rounds = 2 + Math.floor(rnd() * 2.5);
+    duck(C, Math.min(room, rr(0.9, 1.4)), 0.3);
   }
 
   /** Advance the pose of a man in cover. F is his fighting state. */
@@ -903,7 +1132,7 @@
       if (C.shot < 0.25) want = 0;
     } else C.duckFor = C.duckIn = 0;
     if (C.pin !== undefined) want = C.pin;
-    C.duck = toward(C.duck, want, dt / (want ? 0.4 : 0.45));
+    C.duck = toward(C.duck, want, dt / ((want ? 0.4 : 0.45) * (C.pt > 0.55 ? 1.2 : 1)));
   }
 
   /**
@@ -913,16 +1142,18 @@
   function body(m, F, P, ch) {
     const C = m.cover;
     if (!C || C.k <= 0) return;
-    const k = ease(C.k) * (1 - ease(F.rise)), dk = ease(C.duck) * k, out = k - dk;
+    const k = ease(C.k) * (1 - ease(F.rise) * (C.on && C.there && C.o.fit ? 0.25 : 1)), dk = ease(C.duck) * k, out = k - dk;
     const hip = ch.hip, hr = ch.hipR, cr = ch.chestR, f0 = ch.foot0, f1 = ch.foot1;
     const kn = F.knee;
     if (C.ps) {
       const s = C.ps;
       // Lean out past the edge, the outer foot planted wide.
-      const lean = out * (s > 0 ? 1.15 : 1);
+      const lean = out * (s > 0 ? (C.o && C.o.fit ? 1.5 : 1.15) : 1);
       P[hip] += s * 0.12 * lean;
       P[hr + 2] -= s * 0.08 * lean;
       P[cr + 2] -= s * 0.28 * lean;
+      // At the very edge of a hull the hips stay in behind it and the shoulders go out.
+      if (C.o && C.o.fit) { P[hip] -= s * 0.1 * out; P[cr + 2] -= s * 0.2 * out; }
       P[cr] += 0.15 * lean * (s > 0 ? 1 : 0.3);
       // Draw back in behind it: hips first, then one foot and the other.
       const sh = -s * C.pt * k;
@@ -947,6 +1178,28 @@
   /** Head roll that goes with the lean. */
   const tilt = (m, F) => { const C = m.cover; return C && C.k > 0 && C.ps ? -C.ps * 0.2 * ease(C.k) * (1 - ease(C.duck)) * (1 - ease(F.rise)) : 0; };
 
+  const eased = { x: 0, z: 0 };
+  /**
+   * Where a round leaves from for a man at the edge of a hull, in the squad's frame. A barrel
+   * that just grazes the plates, on a slope or mid-step, lets the round pass outside them.
+   */
+  function muzzle(m, q, x, z) {
+    const C = m.cover;
+    if (!C || !C.on || !C.there || !C.side || !C.o.fit || !q.cover) return null;
+    const T = q.cover.T, X = q.px + x * q.c + z * q.sn, Z = q.pz - x * q.sn + z * q.c;
+    // The round goes to whichever man of that squad it will strike.
+    const to = T.n > 1 ? D.FPIdle.nextAt(T.e) : null;
+    const tx = to ? T.ex + to.x : T.x, tz = to ? T.ez + to.z : T.z;
+    if (!crosses(C.o, X, Z, tx, tz, 0.12)) return null;
+    const dx = tx - X, dz = tz - Z, d = hyp(dx, dz) || 1, lx = (dz / d) * C.side, lz = (-dx / d) * C.side;
+    let a = 0.05;
+    while (a < 0.4 && crosses(C.o, X + lx * a, Z + lz * a, tx, tz, 0.12)) a += 0.05;
+    if (a >= 0.4) return null;
+    const ex = x + (lx * q.c - lz * q.sn) * a, ez = z + (lx * q.sn + lz * q.c) * a;
+    eased.x = ex; eased.z = ez;
+    return eased;
+  }
+
   // ---------- cleanup ----------
 
   function reset(m) {
@@ -954,7 +1207,7 @@
     const C = m.cover;
     if (!C) return;
     taken.delete(C);
-    C.on = C.there = C.back = C.via = false; C.o = null;
+    C.on = C.there = C.back = C.via = false; C.o = null; C.shift = false; C.sv = 0;
     C.k = C.duck = C.duckFor = C.duckIn = C.cool = C.bad = 0; C.look = 0.1;
   }
   function forget(q, ss) {
@@ -963,7 +1216,7 @@
   }
 
   const api = (D.FPCover = {
-    on: true, steady: true, REACH, stats, squad, move, stance, holds, seeking, face, flinch, fired, step, body, tucked, tilt, reset, forget,
+    on: true, steady: true, REACH, stats, squad, move, stance, holds, stepping, muzzle, seeking, face, flinch, fired, step, body, tucked, tilt, reset, forget,
     count: () => taken.size,
     /** For inspection: hold a man ducked (1), out (0), or let him be (undefined). */
     pin(s, v) { if (s.idle && s.idle.cover) s.idle.cover.pin = v; },

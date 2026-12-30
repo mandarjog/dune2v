@@ -263,6 +263,99 @@ describe('soldiers taking cover', () => {
     assert.ok(!S.ss.some(held), 'let go');
   });
 
+  // Plates of a drawn tank, narrower than the box hull avoidance keeps: 1.5 m half width, 3.6 m half length.
+  function plated(fn) {
+    const was = D.FPWW1, lo = [-1.5, 0, -3.6], hi = [1.5, 2.6, 3.6];
+    D.FPWW1 = {
+      nationOf: () => 'test',
+      partAt(obj, type, o, d) {
+        let t0 = 0, t1 = Infinity;
+        for (let i = 0; i < 3; i++) {
+          if (Math.abs(d[i]) < 1e-9) { if (o[i] < lo[i] || o[i] > hi[i]) return null; continue; }
+          let a = (lo[i] - o[i]) / d[i], b = (hi[i] - o[i]) / d[i];
+          if (a > b) [a, b] = [b, a];
+          t0 = Math.max(t0, a); t1 = Math.min(t1, b);
+          if (t0 > t1) return null;
+        }
+        return { part: 'hull', t: t0 };
+      },
+    };
+    try { fn(); } finally { D.FPWW1 = was; }
+  }
+  // A tank end on to the enemy, its nose pointing north.
+  function endOn() {
+    const S = squad({ hulls: [[0.3, -6.5]] }), h = S.live[0];
+    h.heading = -Math.PI / 2; h.unit = { owner: 'player', type: 'combatTank', hp: 200 };
+    S.plate = (p) => {
+      const a = Math.abs(p.x - h.x) - 1.5, b = Math.abs(p.z - h.z) - 3.6;
+      return a > 0 || b > 0 ? Math.hypot(Math.max(a, 0), Math.max(b, 0)) : Math.max(a, b);
+    };
+    S.sight = (p) => { let g = 1e9; for (let t = 0; t <= 1; t += 0.005) g = Math.min(g, S.plate({ x: p.x + (S.foe.x * 10 - p.x) * t, z: p.z + (S.foe.y * 10 - p.z) * t })); return g; };
+    return S;
+  }
+
+  it('keeps close to the plates of a drawn tank, half hidden while firing and wholly hidden when ducked', () => plated(() => {
+    const S = endOn().run(6);
+    const men = S.ss.filter(held);
+    assert.ok(men.length, 'took cover');
+    for (const s of men) {
+      const p = world(s.holder);
+      assert.ok(S.plate(p) > 0.35 && S.plate(p) < 1.1, 'close to the plates: ' + S.plate(p));
+      D.FPCover.pin(s, 0);
+    }
+    S.run(1.5);
+    for (const s of men) {
+      assert.ok(S.sight(tip(s)) > -0.05, 'the barrel clears the hull: ' + S.sight(tip(s)));
+      assert.ok(S.sight(world(s.holder)) < 0.1, 'at the very edge: ' + S.sight(world(s.holder)));
+      D.FPCover.pin(s, 1);
+    }
+    S.run(1);
+    for (const s of men) {
+      assert.ok(S.sight(at(s, 'Head')) < -0.1, 'head hidden: ' + S.sight(at(s, 'Head')));
+      assert.ok(S.sight(at(s, 'Chest')) < -0.1, 'chest hidden: ' + S.sight(at(s, 'Chest')));
+      assert.ok(S.plate(at(s, 'Hips')) > 0.1, 'outside the hull');
+    }
+  }));
+
+  it('sidesteps to stay at the edge when the target moves across', () => plated(() => {
+    const S = endOn().run(6), s = S.ss.find(held);
+    assert.ok(s, 'took cover');
+    const C = s.idle.cover, picks = C.picks, p0 = world(s.holder);
+    // Moving the enemy toward his side opens the edge up.
+    S.foe.x += (p0.x > S.live[0].x ? 1 : -1) * 0.5;
+    let last = p0, jump = 0;
+    S.run(4, () => { const p = world(s.holder); jump = Math.max(jump, p.distanceTo(last)); last = p; });
+    assert.ok(held(s) && C.picks === picks, 'kept his cover');
+    assert.ok(world(s.holder).distanceTo(p0) > 0.2, 'stepped across: ' + world(s.holder).distanceTo(p0));
+    assert.ok(S.sight(world(s.holder)) < 0.25, 'back at the edge: ' + S.sight(world(s.holder)));
+    assert.ok(jump < 0.05, 'no snapping: ' + jump);
+  }));
+
+  it('sends a round that would graze the plates past them', () => plated(() => {
+    const S = endOn().run(6), s = S.ss[0];
+    assert.ok(held(s), 'took cover');
+    D.FPCover.pin(s, 0); S.run(1);
+    const m = s.idle, q = s.squadIdle, C = m.cover;
+    assert.ok(S.sight(world(S.mz)) > 0, 'the round clears: ' + S.sight(world(S.mz)));
+    // A barrel a little inside the edge.
+    const x = m.x + C.side * 0.12; // root +x is to his right
+    const e = D.FPCover.muzzle(m, q, x, m.z);
+    assert.ok(e, 'eased out');
+    assert.ok(Math.hypot(e.x - x, e.z - m.z) < 0.45, 'only a little');
+    assert.ok(S.sight(S.root.localToWorld(new THREE.Vector3(e.x, 1, e.z))) > 0, 'clear of the plates');
+  }));
+
+  it('stays with a tank that lurches where it stands, and eases away when it leaves', () => plated(() => {
+    const S = endOn().run(6), s = S.ss.find(held), h = S.live[0];
+    assert.ok(s, 'took cover');
+    h.speed = 2.6; S.run(0.1); h.speed = -2.6; S.run(0.1); h.speed = 0; S.run(1);
+    assert.ok(held(s), 'still in cover');
+    let last = world(s.holder), jump = 0;
+    h.speed = 1.5;
+    S.run(3, () => { const p = world(s.holder); jump = Math.max(jump, p.distanceTo(last)); last = p; });
+    assert.ok(jump < 0.2, 'no snapping: ' + jump);
+  }));
+
   it('keeps his ground in the open while jostled, and follows a real move', () => {
     const S = squad().run(3), s = S.ss[0];
     const p0 = world(s.holder);

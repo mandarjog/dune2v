@@ -1889,7 +1889,8 @@
       } else {
         if (miss > 0.9) F.swing = 1; else if (miss < 0.12) F.swing = 0;
         const up = !!m.cover && (m.cover.back || (m.cover.on && !m.cover.there && m.cover.wait < 0.35));
-        F.rise = toward(F.rise, up ? 1 : F.swing ? 0.75 : 0, dt / (up ? 0.3 : F.swing ? 0.35 : 0.7));
+        const sidle = !!shel && STANCES[F.to].knee > 0 && D.FPCover.stepping(m) > 0; // up off the knee to sidestep
+        F.rise = toward(F.rise, up ? 1 : F.swing ? 0.75 : sidle ? 0.8 : 0, dt / (up ? 0.3 : F.swing || sidle ? 0.35 : 0.7));
         if (shel && !F.pin && m.cover.there) { F.want = shel; if (F.wait > 0.2) F.wait = 0.2; }
         if ((F.wait -= dt) <= 0) {
           if (F.pin) F.want = F.pin;
@@ -1925,8 +1926,9 @@
     if (F.w <= 0) { dropFight(m); if (m.w <= 0) unmount(m); return; }
     if (F.mix < 1) F.mix = Math.min(1, F.mix + dt / (0.75 / F.pace));
     const spin = runs || down ? 0 : Math.abs(m.spin);
-    F.tread = toward(F.tread, ease((spin - 0.8) / 2), dt * 6);
-    if (F.tread > 0) { F.trod = (F.trod + dt * (9 + Math.min(spin, 6) * 1.5)) % TAU; if (spin > 0.5) F.trodWay += (Math.sign(m.spin) - F.trodWay) * Math.min(1, dt * 10); }
+    const steps = shel && !runs ? D.FPCover.stepping(m) : 0;
+    F.tread = toward(F.tread, Math.max(ease((spin - 0.8) / 2), steps), dt * 6);
+    if (F.tread > 0) { F.trod = (F.trod + dt * (9 + Math.min(Math.max(spin, steps * 3), 6) * 1.5)) % TAU; if (spin > 0.5) F.trodWay += (Math.sign(m.spin) - F.trodWay) * Math.min(1, dt * 10); }
 
     // Between shots.
     F.since += dt;
@@ -2189,12 +2191,16 @@
   function flashAt(q, lead) {
     const m = lead.idle, F = m.fight, p = q.muzzle.position;
     if (q.mzy === undefined) q.mzy = p.y;
-    if (!F || F.w <= 0 || !F.held) { p.x = m.x + q.mzx; p.y = q.mzy; p.z = m.z + q.mzz; return; }
-    const h = lead.holder, w = F.k;
-    if (m.posed) barrelEnd(m, F);
-    p.x = lerp(m.x + q.mzx, toRootX(m, F.tip.x, F.tip.z), w);
-    p.z = lerp(m.z + q.mzz, toRootZ(m, F.tip.x, F.tip.z), w);
-    p.y = lerp(q.mzy, h.position.y + F.tip.y * h.scale.y, w);
+    if (!F || F.w <= 0 || !F.held) { p.x = m.x + q.mzx; p.y = q.mzy; p.z = m.z + q.mzz; }
+    else {
+      const h = lead.holder, w = F.k;
+      if (m.posed) barrelEnd(m, F);
+      p.x = lerp(m.x + q.mzx, toRootX(m, F.tip.x, F.tip.z), w);
+      p.z = lerp(m.z + q.mzz, toRootZ(m, F.tip.x, F.tip.z), w);
+      p.y = lerp(q.mzy, h.position.y + F.tip.y * h.scale.y, w);
+    }
+    const clear = m.cover && m.cover.there ? D.FPCover.muzzle(m, q, p.x, p.z) : null;
+    if (clear) { p.x = clear.x; p.z = clear.z; }
   }
 
   // ---------- running low under fire ----------
@@ -2903,6 +2909,7 @@
       else { g.x = x - q.dx; g.z = z - q.dz; g.vx = g.fx = q.vx; g.vz = g.fz = q.vz; g.sp = pace; g.go = q.moving; g.yaw = 0; }
     }
     const ox = g.x, oz = g.z;
+    if (g.snug > 0) g.snug -= dt;
     if (dt > 0) {
       // Left far behind in a jam, he cuts through rather than lose his squad.
       const lag = Math.hypot(tx - g.x, tz - g.z);
@@ -2964,7 +2971,8 @@
       cx -= g.x; cz -= g.z;
       const cd = Math.hypot(cx, cz);
       if (cd > 1e-6) {
-        const cap = Math.max(8, shove + 3) * dt;
+        // Stepping away from cover taken close against the plates, he eases out.
+        const cap = (g.snug > 0 && shove < 2.5 ? 2.5 : Math.max(8, shove + 3)) * dt;
         if (cd > cap) { cx *= cap / cd; cz *= cap / cd; }
         g.x += cx; g.z += cz;
         // Slide along the skin.
@@ -3368,6 +3376,22 @@
       return shiftTo(e.q, e.i);
     },
 
+    /** Where the men of enemy squad u are drawn, off its place, into `out` as [x, z, ...]. Returns how many. */
+    drawnAt(u, out) {
+      for (let i = 0; i < marked.length; i++) {
+        const q = marked[i];
+        if (q.u !== u || !q.on) continue;
+        let n = 0;
+        for (let j = 0; j < q.ss.length && n < 4; j++) {
+          const s = q.ss[j], o = s.holder.visible && s.idle ? shiftTo(q, j) : null;
+          if (o) { out[n * 2] = o.x; out[n * 2 + 1] = o.z; n++; }
+        }
+        return n;
+      }
+      return 0;
+    },
+    /** Where the next round at enemy squad u will strike, off its place. */
+    nextAt(u) { for (let i = 0; i < marked.length; i++) if (marked[i].u === u && marked[i].on) return shiftTo(marked[i], pick(marked[i], true)); return null; },
     /** Shift (x, z) that brings a shot landing at world (x, z) onto the drawn man, or null. peek leaves a landed shell on record. */
     shotAt(x, z, peek) {
       if (!marked.length && !shells.size) return null;
