@@ -1010,6 +1010,7 @@
       if (D.AirWorks) D.AirWorks.enter(THREE, S.scene, game);
       if (D.AirWreck) D.AirWreck.enter(THREE, { game, scene: S.scene, camera: S.camera, ground: W.ground.heightAt, fx: S.fx, sun: S.sun, hemi: S.hemi, dir });
       if (D.AirField) D.AirField.enter(THREE, { game, scene: S.scene, camera: S.camera, terrain: W.ground, fx: S.fx, sun: S.sun, dir, units: S.units, remains: D.FP.command.handles().remains });
+      if (D.AirHurt) D.AirHurt.enter(THREE, { game, scene: S.scene, camera: S.camera, fx: S.fx, sun: S.sun, dir, units: S.units });
       if (D.AirRuts) D.AirRuts.enter(THREE, { game, scene: S.scene, camera: S.camera, renderer: S.renderer, terrain: W.ground, fx: S.fx, sun: S.sun, units: S.units, breeze: S.breeze });
       return owner;
     },
@@ -1033,6 +1034,7 @@
       if (D.AirWorks) D.AirWorks.update(S.buildings, S.camera);
       if (D.AirWreck) D.AirWreck.update(dt);
       if (D.AirField) D.AirField.update(dt);
+      if (D.AirHurt) D.AirHurt.update(dt);
       if (D.AirRuts) D.AirRuts.update(dt);
       if ((cullIn -= dt) <= 0) (cullIn = 0.25), cull();
     },
@@ -1074,6 +1076,7 @@
       D.CmdUnits.end(0);
       if (D.AirMen) D.AirMen.leave();
       if (D.AirWreck) D.AirWreck.leave();
+      if (D.AirHurt) D.AirHurt.leave();
       if (D.AirRuts) D.AirRuts.leave();
       if (D.AirField) D.AirField.leave();
       if (D.AirRoofs) D.AirRoofs.leave();

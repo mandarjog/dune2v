@@ -645,7 +645,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
         const aloft = !!AIR && !!K.air && !K.on && !!U.blast.value && !!U.wisps.value && U.airOn.value > 0;
         for (let i = 0; i < n; i++) if (list[i].age >= 0) {
           const p = list[i];
-          if (p.lane && p.lane !== (this.gun && (this.near || K.air) && !K.on ? 2 : 1)) continue;
+          if (p.lane && p.lane !== (this.gun && (this.near || K.air) && !K.on ? 2 : 1) && !(p.tank && this.oldTank)) continue;
           order[shown] = p; keys[shown] = aloft ? AIR.key(p) : p.key;
           // The hottest lobes show through the ones around them.
           if (front && p.lobe > 0 && p.hub[4] && p.age < p.burn * p.hub[3]) {
@@ -656,7 +656,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
         }
         const puffs = shown, flames = this.flames;
         const rich = front && !!FUEL && U.fuelOn.value > 0;
-        for (let i = 0; i < flames.length && shown < max; i++) if (!flames[i].fuel === !rich) (order[shown] = flames[i]), (keys[shown++] = flames[i].key);
+        for (let i = 0; i < flames.length && shown < max; i++) if (!flames[i].fuel === !rich || (flames[i].aloft && this.gun && K.air && !K.on)) (order[shown] = flames[i]), (keys[shown++] = flames[i].key);
         const rank = depth.sort(shown);
         const { iPos, iCol, iA, iB, iC, iD, iE } = arr;
         if (!U.blast.value && D.FPBlastFire) U.blast.value = D.FPBlastFire.tex;
@@ -1830,6 +1830,7 @@ const DUST = [0.75, 0.52, 0.32];
       const breachOn = () => !!breach && gunOn() && fuel.on() && smoke.U.fuelOn.value > 0;
       // js/fp/plume.js: smoke and fire from damaged tanks.
       const plume = PLUME && gunfire && fires ? PLUME.create({ wind: windV, budget, out: smoke.flames }) : null;
+      let airPlume = null; // js/fp/airhurt.js
       const plumeOn = () => !!plume && !PLUME.off && !!PLUME.tex && breachOn();
 
       // ---------- lights ----------
@@ -2715,6 +2716,14 @@ const DUST = [0.75, 0.52, 0.32];
 
         /** Keep a damaged tank's plume going in js/fp/plume.js. */
         plume(W, v, k) { return plumeOn() && plume.feed(W, v, k); },
+        /** js/fp/airhurt.js: plumes seen from the ornithopter, drawn among the smoke. */
+        airPlume(host) {
+          if (host === undefined) return !!plume && airGunOn() && !!PLUME.tex;
+          if (!plume || !airGuns) return false;
+          airPlume = host;
+          if (host) { PLUME.load(THREE); host.wind = windV; host.budget = budget; }
+          return true;
+        },
         /** Smoke from a damaged tank still in action: k 0 a thin grey wisp, 1 a thick black plume. (ox, oz) pushes it off a flank. */
         fume(x, y, z, k, ox, oz) {
           if (!lane && plumeOn()) { forInset(() => plain.fume(x, y, z, k, ox, oz)); return; }
@@ -3207,6 +3216,7 @@ const DUST = [0.75, 0.52, 0.32];
          * are a damaged engine smoking.
          */
         burn(x, y, z, k, wreck) {
+          if (wreck === airPlume && airPlume && !lane) { if (api.airPlume()) { const n0 = smoke.list.length; forInset(() => plain.burn(x, y, z, k)); for (let i = n0; i < smoke.list.length; i++) smoke.list[i].tank = true; return; } wreck = undefined; }
           k = k == null ? 0.4 : k;
           // A wreck's fire burns out of its own openings; its smoke column is unchanged.
           const fire = wreck && fires && distTo(x, z) < 160 ? fires.feed(wreck, k) : null;
@@ -3370,6 +3380,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (fires) fires.update(dt, cam);
           if (breach) { if (breachOn()) breach.update(dt, cam); else if (breach.busy) breach.clear(); }
           if (plume) { if (plumeOn()) { smoke.U.plumeTex.value = PLUME.tex; smoke.U.plumeFire.value = PLUME.fireTex; if (plume.busy) plume.update(dt, cam); } else if (plume.busy) plume.clear(); }
+          if (airPlume && K.air && !K.on && api.airPlume()) { smoke.U.plumeTex.value = PLUME.tex; smoke.U.plumeFire.value = PLUME.fireTex; smoke.oldTank = !!airPlume.old; airPlume.update(dt, cam, smoke.flames); }
           smoke.update(dt, cam);
           glow.update(dt);
 
@@ -3448,6 +3459,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (gunfire) gunfire.clear();
           if (breach) breach.clear();
           if (plume) plume.clear();
+          if (airPlume) airPlume.clear();
           if (arms) arms.clear();
           if (airGuns) airGuns.clear();
           smog = 0;

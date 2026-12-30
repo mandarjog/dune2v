@@ -2057,7 +2057,7 @@
           // Its smoke is drawn there.
         } else if (hurt > 0.6 && dist < 180 && Math.random() < dt * (cmd ? 2.5 : 7)) {
           const at = onHull(x, z, F().dir(v.hull), 0, v.info.len * (isMe ? 0.4 : 0.2));
-          fx.burn(at.x, y + v.info.height * 0.8, at.z, isMe ? 0.2 : 0.2 + (hurt - 0.6) * 0.7);
+          fx.burn(at.x, y + v.info.height * 0.8, at.z, isMe ? 0.2 : 0.2 + (hurt - 0.6) * 0.7, cmd && cmd.air && D.AirHurt ? D.AirHurt.tag() : undefined);
         }
       } else if (dist < 45 && moved > 1e-4 && Math.random() < dt * 8 && groundKind(u) === 'sand') {
         fx.footstep(x + (Math.random() - 0.5) * 1.5, y, z + (Math.random() - 0.5) * 1.5);

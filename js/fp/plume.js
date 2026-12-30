@@ -30,6 +30,7 @@
   const SIDES = [[1, 0], [-1, 0], [0, -1], [0, 1]];
   const MOST = 700; // parcels of all plumes together
   const SHARE = 6; // plumes that smoke at full rate together
+  const MOST0 = MOST, SHARE0 = SHARE;
   const FIRE_FROM = 0.68; // smokiness at which the inside catches
 
   const T = {
@@ -37,6 +38,8 @@
     tau0: 1.1, tau1: 5.5, up0: 1.9, up1: 3.8, blow: 0.6, every: 0.2,
     pale: 0.48, pale2: 0.6, dark: 0.024, dark2: 0.085, flame: 3.6, glow: 1.0,
   };
+
+  const TUNE = T;
 
   // ---------- drawing, spliced into the smoke shaders ----------
   // A billow of the plume, iD.x = -4: iPos middle; iA axis xyz, half length; iB side xyz, half width;
@@ -179,7 +182,7 @@
   }
 
   /** How a plume of smokiness k looks. `size` scales it. */
-  function look(k, size) {
+  function look(k, size, T = TUNE) {
     const s = size || 1, h = Math.pow(clamp01(k), 1.8), soot = smooth(0.0, 0.8, k);
     return {
       life: mix(T.life0, T.life1, k) * (0.6 + 0.4 * s),
@@ -221,6 +224,8 @@
 
   /** host: { wind, budget, out } where `out` is the list of cards drawn among the smoke. */
   function create(host) {
+    // js/fp/airhurt.js retunes its own plumes for flight.
+    const T = host.T || TUNE, MOST = host.most || MOST0, SHARE = host.share || SHARE0, reach = host.reach || 1;
     const tanks = new Map();
     const plumes = [];
     const W = host.wind;
@@ -248,9 +253,9 @@
       let K = tanks.get(Wd);
       if (!K) {
         const U = obj.userData || {}, info = v.info || U;
-        const plan = D.FPWreckFire && D.FPWW1 ? D.FPWreckFire.plan(obj) : null;
-        const at = plan && plan.vents[0] ? plan.vents[0].at : [0, (info.height || 3) * 0.75, (info.len || 6) * 0.2];
-        const sc = Math.max(0.7, Math.min(1.2, 0.55 + (info.len || U.len || 6) * 0.065));
+        const plan = !Wd.at && D.FPWreckFire && D.FPWW1 ? D.FPWreckFire.plan(obj) : null;
+        const at = Wd.at || (plan && plan.vents[0] ? plan.vents[0].at : [0, (info.height || 3) * 0.75, (info.len || 6) * 0.2]);
+        const sc = Wd.sc || Math.max(0.7, Math.min(1.2, 0.55 + (info.len || U.len || 6) * 0.065));
         K = { W: Wd, obj, sc, main: plume([at[0], at[1], at[2]], [0, 0], sc, 'deck'), side: null, hole: null, fed: 0 };
         K.main.tank = K;
         tanks.set(Wd, K);
@@ -424,7 +429,7 @@
 
       for (let pi = plumes.length - 1; pi >= 0; pi--) {
         const P = plumes[pi];
-        const far = Math.hypot(P.x - cam.x, P.z - cam.z);
+        const far = Math.hypot(P.x - cam.x, P.z - cam.z) / reach;
         const side = P.kind !== 'deck';
         const on = P.on && (!side || (far < 90 && live <= SHARE + 2));
         if (dt > 0) {
@@ -436,7 +441,7 @@
           const want = on ? P.k : 0;
           if (on && P.now <= 0) P.now = want;
           P.now += Math.max(-dt, Math.min(dt * 1.5, want - P.now)) * (on ? 1 : 0);
-          const L = (P.L = look(P.now, P.size));
+          const L = (P.L = look(P.now, P.size, T));
           L.life *= crowd; L.tau *= thinAll;
           // Smoke laid along a moving hull's path is spread thinner and clears sooner.
           const pace = clamp01(Math.hypot(P.vx, P.vz) / 6);
