@@ -526,6 +526,7 @@
       const dust = new THREE.Color(0.72, 0.5, 0.32);
       const rain = D.FPRain.create(THREE, group, tex);
       const haboob = D.FPHaboob ? D.FPHaboob.create(THREE, group, { sunDir: light.sunDir, sunCol: light.sunCol, sunK }) : null;
+      const airHaboob = D.FPAirHaboob ? D.FPAirHaboob.create(THREE, group, { sunDir: light.sunDir, sunCol: light.sunCol, sunK }) : null;
 
       function fill(L, s, cam, terrain, o) {
         const n = Math.min(L.max, Math.round(o.count));
@@ -575,6 +576,7 @@
         group,
         rain,
         haboob,
+        airHaboob,
         /** Sand and water on the windshield while flying; a null state hides it. */
         shield(s, o, dt) {
           rain.shield(s, o, dust, dt);
@@ -601,6 +603,7 @@
           still.travel.y += s.dir.y * 3 * (dt || 0);
           grit.mesh.visible = wall.visible = murk.visible = false;
           if (haboob) haboob.hide();
+          if (airHaboob) airHaboob.hide();
           const r = R * 1.15;
           fill(calm, still, cam, terrain, { veil, count: 24, range: r, rate: 0.04, alpha: 0.035 * (1 - st) * (1 - (s.rain || 0)), stretch: 2.5, size: (p) => 40 + p.s * 50, lift: () => 8, tint: 1.05 });
           fill(streams, s, cam, terrain, { veil, count: w < 0.01 ? 0 : 120, range: r, rate: 0.35, alpha: 0.26 * w, stretch: 4, gust: true, size: (p) => 10 + p.s * 14, lift: (p) => 3 + p.h * 3, tint: 1.15 });
@@ -614,7 +617,10 @@
           const w = s.kind === 'rain' ? 0 : s.wind;
           const st = s.storm;
           // Seen from a tank, the inside of a sandstorm is drawn by haboob.js.
-          const own = haboob ? haboob.update(s, cam, terrain, !air, dt) : -1, keep = own < 0 ? 1 : 1 - own;
+          let own = haboob ? haboob.update(s, cam, terrain, !air, dt) : -1, inside = haboob;
+          // And from the ornithopter by airhaboob.js.
+          if (airHaboob) { const aloft = airHaboob.update(s, cam, terrain, !!air, dt); if (air) { own = aloft; inside = airHaboob; } }
+          const keep = own < 0 ? 1 : 1 - own;
 
           // A thin haze of dust drifts even in still air.
           still.dir = s.dir;
@@ -694,7 +700,7 @@
           });
 
           // Churning layers of dust all around once inside the storm.
-          murk.visible = st > 0.01 && !(own >= 0 && haboob.level >= 1);
+          murk.visible = st > 0.01 && !(own >= 0 && inside.level >= 1);
           if (murk.visible) {
             veilU.fogCol.value.copy(scene.fog.color);
             if (air) veilU.radii.value.set(45, 190, 440); else veilU.radii.value.set(28, 80, 180);
@@ -702,7 +708,7 @@
             veilU.drift.value.set(s.travel.x, s.travel.y);
             veilU.wind.value.set(s.dir.x, s.dir.y);
             veilU.time.value = s.clock;
-            veilU.alpha.value = own < 0 ? st : st * (1 - haboob.level);
+            veilU.alpha.value = own < 0 ? st : st * (1 - inside.level);
             veilU.ground.value = terrain.heightAt(cam.x, cam.z);
           }
 

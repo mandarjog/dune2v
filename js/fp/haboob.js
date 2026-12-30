@@ -419,5 +419,8 @@
     return api;
   }
 
-  D.FPHaboob = { create, phase, share, coverAt };
+  /** The shared textures once both have loaded; `THREE` asks for them. */
+  const textures = (THREE) => { if (THREE) load(THREE); return tex.body && tex.flow ? tex : null; };
+
+  D.FPHaboob = { create, phase, share, coverAt, textures };
 })(typeof window !== 'undefined' ? window : globalThis);
