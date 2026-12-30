@@ -1053,9 +1053,9 @@
     both((s, face) => slit(V, k, face, (s * w) / 2, R.H + 0.12, z + 0.7, 0.26));
     return z;
   }
-  function unditching(V, R, z0, z1) {
+  function unditching(V, R, z0, z1, up) {
     const { k, N } = V;
-    const y = R.H + 0.4;
+    const y = R.H + (up || 0.4);
     const x = R.inner / 2 - 0.12;
     for (const s of [-1, 1]) {
       k.box(N.steel, 0.05, 0.06, z1 - z0, s * x, y, (z0 + z1) / 2, 0, 0, 0, 0);
@@ -1080,7 +1080,9 @@
     cupola(V, k, 0, R.deck, 1.7, 1.0, 0.85, 0.9);
     fixedMg(V, k, 'f', 0, 1.85, z, 0.6);
     exhaust(V, k, 0.5, R.deck + 0.12, 0.1, 1.8);
-    unditching(V, R, -0.9, 0.9);
+    // The commander's roof gun needs the beam carried further aft and a little lower.
+    if (V.piloted) unditching(V, R, -0.5, 1.35, 0.32);
+    else unditching(V, R, -0.9, 0.9);
     bedroll(V, k, -0.45, R.deck, -0.2, 1.2, true);
     pennant(V, k, -0.4, R.deck + 0.85, 2.0);
     return { eye: [0, 4.0, -1.0], roof: [0, 2.7, z + 0.6], radius: 2.45, height: 3.0, len: 7.4 };
@@ -1092,9 +1094,11 @@
     const z = cab(V, R, 1.5, 0.4);
     V.sponsons(R.outer, 1.35, -0.4, { out: 0.8, len: 2.7, gun: 2.1, r: 0.08 });
     // Wooden frame that carried the anti-grenade netting.
-    for (const s of [-1, 1]) for (const zz of [-1.0, 0.8, 2.4]) k.rod(N.wood, 0.04, [s * R.inner / 2, R.deck, zz], [0, R.H + 0.75, zz], 6);
-    k.rod(N.wood, 0.05, [0, R.H + 0.75, -1.2], [0, R.H + 0.75, 2.6], 6);
-    if (!k.low) for (const s of [-1, 1]) for (let i = 1; i < 4; i++) k.rod(N.steel, 0.01, [s * (i / 4) * 0.9, R.H + 0.75 - i * 0.26, -1], [s * (i / 4) * 0.9, R.H + 0.75 - i * 0.26, 2.4], 4);
+    // Under the commander's roof gun the frame is lowered so the barrel swings over it.
+    const ridge = V.piloted ? 2.85 : R.H + 0.75, drop = (ridge - R.deck) / 1.05;
+    for (const s of [-1, 1]) for (const zz of [-1.0, 0.8, 2.4]) k.rod(N.wood, 0.04, [s * R.inner / 2, R.deck, zz], [0, ridge, zz], 6);
+    k.rod(N.wood, 0.05, [0, ridge, -1.2], [0, ridge, 2.6], 6);
+    if (!k.low) for (const s of [-1, 1]) for (let i = 1; i < 4; i++) k.rod(N.steel, 0.01, [s * (i / 4) * 0.9, ridge - i * 0.26 * drop, -1], [s * (i / 4) * 0.9, ridge - i * 0.26 * drop, 2.4], 4);
     exhaust(V, k, 0.5, R.deck + 0.14, 0.0, 1.4, 0.5);
     // Tail steering wheels.
     for (const s of [-1, 1]) {
@@ -1117,8 +1121,12 @@
       });
       k.axle(N.steel, 0.12, 1.3, 0, 0.6, R.b + 0.9, 8);
     }
-    pennant(V, k, 0.55, R.H + 0.4, z + 1.0);
-    return { eye: [0, 4.4, -1.2], roof: [0, 2.85, z + 0.6], radius: 2.75, height: 3.2, len: 8.6 };
+    if (V.piloted) {
+      // Plinth lifting the commander's gun clear of the frame.
+      k.cyl(N.plain, 0.46, 0.5, 0.22, 0, 2.95, z + 0.6, 0, 0, 0, 20);
+      pennant(V, k, -0.6, R.deck, 1.6);
+    } else pennant(V, k, 0.55, R.H + 0.4, z + 1.0);
+    return { eye: [0, 4.4, -1.2], roof: [0, 3.05, z + 0.6], radius: 2.75, height: 3.2, len: 8.6 };
   }];
 
   BUILD.uk.harvester = ['Mark IX', (V) => {
@@ -1203,8 +1211,12 @@
     V.mgMount(1.04, 2.15, 1.6, 1.0, -HALF);
     V.mgMount(-1.02, 2.15, 1.4, 1.0, HALF);
     V.mgMount(0.82, 2.15, 2.45, 0.8, -2.4);
-    pennant(V, k, -0.5, 2.7, 2.4);
-    return { eye: [0, 3.9, 1.6], roof: [0, 2.75, 1.2], radius: 2.0, height: 2.8, len: 5.2 };
+    if (V.piloted) {
+      // Ring seating the commander's roof gun, and the staff moved out of its sweep.
+      k.cyl(N.trim, 0.44, 0.46, 0.1, 0, 2.73, 1.2, 0, 0, 0, 20);
+      pennant(V, k, -0.4, 1.55, -1.0);
+    } else pennant(V, k, -0.5, 2.7, 2.4);
+    return { eye: [0, 3.9, 1.6], roof: [0, 2.77, 1.2], radius: 2.0, height: 2.8, len: 5.2 };
   }];
 
   BUILD.uk.trike = ['Medium Mark D', (V) => {
@@ -1257,7 +1269,10 @@
     k.cyl(N.plain, 0.26, 0.32, 0.2, 0.35, 1.85, -0.5, 0, 0, 0, 14);
     both((s, face) => insignia(V, k, face, s * 0.65, 1.25, -0.3, 0.42));
     V.mgMount(0.33, 1.55, -1.36, 0.6);
-    pennant(V, k, -0.5, 1.7, 0.2);
+    // Pedestal carrying the commander's roof gun down to the hull.
+    if (V.piloted) k.cyl(N.plain, 0.42, 0.46, 0.45, 0, 1.84, -0.7, 0, 0, 0, 20);
+    if (V.piloted) pennant(V, k, 0, 1.05, 1.4);
+    else pennant(V, k, -0.5, 1.7, 0.2);
     return { eye: [0, 3.1, -0.2], roof: [0.0, 2.05, -0.7], radius: 1.6, height: 2.1, len: 4.2 };
   }];
 
@@ -1359,7 +1374,7 @@
     });
     V.exhaust = [0.5, H + 1.0, 1.8];
     fixedGun(V, k, 'f', 0, 1.75, f + 0.9, 0.9, 0.07);
-    pennant(V, k, -0.7, H + 0.1, 0.5);
+    pennant(V, k, -0.7, H + 0.1, V.piloted ? 1.1 : 0.5);
     return { eye: [0, 4.3, -1.0], roof: [0, H + 0.55, f + 2.3], radius: 2.45, height: 3.2, len: 7.4 };
   }];
 
@@ -1375,8 +1390,9 @@
       fixedMg(V, k, face, s * 0.98, 2.8, -1.0, 0.7);
       exhaust(V, k, s * 0.5, R.deck + 0.15, 2.0, 1.6);
     });
-    pennant(V, k, 0.8, 3.15, 0.1);
-    return { eye: [0, 4.6, -1.4], roof: [0, 3.15, -1.5], radius: 2.75, height: 3.4, len: 8.6 };
+    if (V.piloted) pennant(V, k, 0, R.deck, 2.6);
+    else pennant(V, k, 0.8, 3.15, 0.1);
+    return { eye: [0, 4.6, -1.4], roof: [0, 3.47, -0.8], radius: 2.75, height: 3.4, len: 8.6 };
   }];
 
   BUILD.usa.harvester = ['Holt Gas-Electric', (V) => {
@@ -1399,6 +1415,7 @@
     crate(V, k, 1.0, 2.95, -1.5, 0.6, 0.45, 0.8);
     exhaust(V, k, -1.75, 2.6, 2.2, 1.4, 0.5, (q) => [-1.6, 2.6, q]);
     pennant(V, k, -1.2, 2.95, -1.8);
+    k.box(N.trimPlate, 2.0, 0.6, 5.0, 0, 0.7, 0); // chassis joining the hull to its tracks
     return { eye: [0, 4.5, -2.0], radius: 3.0, height: 3.6, len: 8 };
   }];
 
@@ -1530,11 +1547,13 @@
     const R = lkwagen(V, 5.2, false);
     k.side(N.plain, [[R.mid - 0.5, 1.5], [R.mid - 0.3, 2.25], [R.mid + 0.2, R.top], [R.mid + 0.2, 1.5]], 0.9, 0, 0.03);
     V.casemate(0, 1.95, R.mid - 0.42, 1.5, 0.06, 0.6);
-    k.box(N.trim, 0.8, 0.2, 0.7, 0, R.top + 0.1, R.mid + 1.1, 0, 0, 0, 0.03);
+    const hw = V.piloted ? 1.0 : 0; // widened under the commander's roof gun
+    k.box(N.trim, hw || 0.8, 0.2, hw || 0.7, 0, R.top + 0.1, R.mid + 1.1, 0, 0, 0, 0.03);
     both((s, face) => slit(V, k, face, s * (R.cw - 0.09), 2.2, R.mid + 0.6, 0.25));
     hatch(V, k, 'b', 0, 1.7, R.b - 0.1, 0.6, 0.8);
-    pennant(V, k, -0.6, R.top, R.b - 0.5);
-    return { eye: [0, 3.5, R.mid + 0.8], roof: [0, R.top, R.mid + 0.5], radius: 2.0, height: 2.6, len: 5.2 };
+    if (V.piloted) pennant(V, k, -0.5, 1.45, -1.2); // out of the roof gun's sweep
+    else pennant(V, k, -0.6, R.top, R.b - 0.5);
+    return { eye: [0, 3.5, R.mid + 0.8], roof: [0, R.top + 0.2, R.mid + 1.1], radius: 2.0, height: 2.6, len: 5.2 };
   }];
 
   /** The A7V's boat-shaped armored box. */
@@ -1686,6 +1705,7 @@
     const N = livery(id);
     const V = new Vehicle(N, low, lazy);
     V.treads = [];
+    V.piloted = !!piloted;
     V.owed = [];
     laying = V;
     const info = BUILD[id][type][1](V);
@@ -1698,7 +1718,12 @@
       // that traverses freely on the roof.
       for (const m of V.mounts) {
         if (Math.hypot(m.position.x - info.roof[0], m.position.z - info.roof[2]) < 0.8 && m.position.y < info.roof[1]) root.remove(m);
-        else m.name = 'stowed';
+        else {
+          m.name = 'stowed';
+          // Guns that cannot bear ahead rest facing out of their own wall.
+          const [c, w] = m.userData.arc || [0, 0];
+          if (Math.abs(c) > w + 1e-6) m.rotation.y = c;
+        }
       }
       V.mounts = [];
       const heavy = D.config.units[type].weapon.kind === 'shell';
