@@ -144,6 +144,15 @@
           float pn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
             return mix(mix(ph(i),ph(i+vec2(1,0)),f.x), mix(ph(i+vec2(0,1)),ph(i+vec2(1,1)),f.x), f.y); }
           vec3 tn(sampler2D s, vec2 uv){ return texture2D(s, uv).xyz * 2.0 - 1.0; }
+          vec3 tng(sampler2D s, vec2 uv, vec2 dx, vec2 dy){ return textureGrad(s, uv, dx, dy).xyz * 2.0 - 1.0; }
+          const mat2 MS = mat2(0.94, -0.34, 0.34, 0.94);
+          // Blend of two layouts of one texture; a layout with no weight is not read.
+          vec3 mixT(sampler2D s, vec2 a, vec2 ax, vec2 ay, vec2 b, vec2 bx, vec2 by, float t) {
+            if (t <= 0.0) return textureGrad(s, a, ax, ay).rgb;
+            if (t >= 1.0) return textureGrad(s, b, bx, by).rgb;
+            return mix(textureGrad(s, a, ax, ay).rgb, textureGrad(s, b, bx, by).rgb, t);
+          }
+          const mat2 MG = mat2(0.6, 0.8, -0.8, 0.6), MR = mat2(0.7, -0.7, 0.7, 0.7), MB = mat2(0.8, 0.6, -0.6, 0.8);
           vec3 gNrm; float gRough; vec3 gCliffN = vec3(0.0); float gCliffK = 0.0;
           ${W.wetGLSL}
           float wetCloud = 1.0;
@@ -178,15 +187,20 @@
            float apronK = vApron.x;
            float macro = vn(wp * 0.02) * 0.6 + vn(wp * 0.09) * 0.4;
            float micro = vn(wp * 0.7);
+           float edge = (micro - 0.5) * 0.5 + (macro - 0.5) * 0.4;
+           float wG = smoothstep(0.3, 0.7, vLayers.x + edge * (1.0 - abs(vLayers.x * 2.0 - 1.0)));
+           // Footprint of a pixel on the ground, for reads inside branches.
+           vec2 gWx = dFdx(wp), gWy = dFdy(wp);
            // Wind ripples about half a meter apart, with fine grain on top.
            vec2 uvS = wp / 24.0;
-           vec2 uvS2 = mat2(0.94, -0.34, 0.34, 0.94) * wp / 29.0 + 0.41;
+           vec2 uvS2 = MS * wp / 29.0 + 0.41;
            float mixS = smoothstep(0.4, 0.6, vn(wp * 0.025));
-           vec3 sand = mix(texture2D(tSand, uvS).rgb, texture2D(tSand, uvS2).rgb, mixS);
+           vec3 sand = mixT(tSand, uvS, gWx / 24.0, gWy / 24.0, uvS2, MS * gWx / 29.0, MS * gWy / 29.0, mixS);
            sand = max(vec3(0.0), vec3(0.5, 0.41, 0.27) + (sand - vec3(0.5, 0.41, 0.27)) * 1.25);
            vec2 uvF = wp / 2.2;
            float near = 1.0 - smoothstep(6.0, 30.0, length(vViewPosition) * vApron.w);
-           float grain = dot(texture2D(tGrain, uvF).rgb, vec3(0.333)) / 0.213;
+           float grain = 1.0;
+           if (near > 0.0 || wG > 0.0) grain = dot(textureGrad(tGrain, uvF, gWx / 2.2, gWy / 2.2).rgb, vec3(0.333)) / 0.213;
            // Loose sand sliding off a cliff holds only faint ripples and a few soft runnels.
            float runnel = 0.0;
            if (apronK > 0.0) {
@@ -198,55 +212,61 @@
            sand *= mix(1.0, clamp(grain, 0.6, 1.4), 0.5 * near);
            float sl = dot(sand, vec3(0.333));
            vec3 sandCol = sand * mix(vec3(0.95, 0.78, 0.62), vec3(1.12, 0.95, 0.78), macro);
-           vec3 nS = mix(tn(nSand, uvS), tn(nSand, uvS2), mixS);
+           vec3 nS = mixT(nSand, uvS, gWx / 24.0, gWy / 24.0, uvS2, MS * gWx / 29.0, MS * gWy / 29.0, mixS) * 2.0 - 1.0;
            nS.xy *= 0.5 * (1.0 - 0.7 * apronK) * (1.0 - 0.92 * pit);
-           nS.xy += tn(nGrain, uvF).xy * 0.8 * near;
+           if (near > 0.0) nS.xy += tng(nGrain, uvF, gWx / 2.2, gWy / 2.2).xy * 0.8 * near;
 
-           // Stony ground: gravel of mixed sizes, bare bedrock, packed soil and drifted sand.
-           float pA = pn(wp * 0.06 + 21.0) * 0.6 + pn(wp * 0.2 + 4.0) * 0.4;
-           float pB = vn(wp * 0.09 + 57.0) * 0.6 + vn(wp * 0.3 + 9.0) * 0.4;
-           float pC = pn(wp * 0.05 + 83.0) * 0.65 + pn(wp * 0.18 + 31.0) * 0.35;
-           vec2 uvG = wp / 4.5;
-           vec2 uvG2 = mat2(0.6, 0.8, -0.8, 0.6) * wp / 10.0;
-           float mixG = smoothstep(0.4, 0.6, pB);
-           vec3 gnd = mix(texture2D(tGround, uvG).rgb, texture2D(tGround, uvG2).rgb, mixG);
-           vec3 nG = mix(tn(nGround, uvG), tn(nGround, uvG2), mixG);
-           float gl = dot(gnd, vec3(0.333));
-           // Mottling at a few meters breaks up the even spread of pebbles.
-           float mottle = pn(wp * 0.35 + 7.0) * 0.6 + pn(wp * 1.1 + 3.0) * 0.4;
-           gnd *= 0.82 + mottle * 0.36;
+           float pA = 0.5, pB = 0.5, mottle = 0.5, gl = 0.0, bl = 0.0, wSoil = 0.0, wBed = 0.0, wDrift = 0.0;
+           vec3 groundOut = vec3(0.0), nG = vec3(0.0, 0.0, 1.0);
+           // Open sand shows none of the stony ground, so skip it there.
+           if (wG > 0.0) {
+             // Stony ground: gravel of mixed sizes, bare bedrock, packed soil and drifted sand.
+             pA = pn(wp * 0.06 + 21.0) * 0.6 + pn(wp * 0.2 + 4.0) * 0.4;
+             pB = vn(wp * 0.09 + 57.0) * 0.6 + vn(wp * 0.3 + 9.0) * 0.4;
+             float pC = pn(wp * 0.05 + 83.0) * 0.65 + pn(wp * 0.18 + 31.0) * 0.35;
+             vec2 uvG = wp / 4.5;
+             vec2 uvG2 = MG * wp / 10.0;
+             float mixG = smoothstep(0.4, 0.6, pB);
+             vec3 gnd = mixT(tGround, uvG, gWx / 4.5, gWy / 4.5, uvG2, MG * gWx / 10.0, MG * gWy / 10.0, mixG);
+             nG = mixT(nGround, uvG, gWx / 4.5, gWy / 4.5, uvG2, MG * gWx / 10.0, MG * gWy / 10.0, mixG) * 2.0 - 1.0;
+             gl = dot(gnd, vec3(0.333));
+             // Mottling at a few meters breaks up the even spread of pebbles.
+             mottle = pn(wp * 0.35 + 7.0) * 0.6 + pn(wp * 1.1 + 3.0) * 0.4;
+             gnd *= 0.82 + mottle * 0.36;
 
-           // Packed soil, darker and smoother.
-           float wSoil = smoothstep(0.48, 0.66, pA + (mottle - 0.5) * 0.25);
-           vec2 uvR = mat2(0.7, -0.7, 0.7, 0.7) * wp / 7.0;
-           vec3 soil = texture2D(tRock, uvR).rgb * vec3(0.7, 0.64, 0.6);
-           vec3 groundCol = mix(gnd, soil, wSoil * 0.8);
-           nG = mix(nG, tn(nRock, uvR) * vec3(0.7, 0.7, 1.0), wSoil * 0.8);
+             // Packed soil, darker and smoother.
+             wSoil = smoothstep(0.48, 0.66, pA + (mottle - 0.5) * 0.25);
+             vec2 uvR = MR * wp / 7.0;
+             vec3 soil = vec3(0.0);
+             if (wSoil > 0.0) soil = textureGrad(tRock, uvR, MR * gWx / 7.0, MR * gWy / 7.0).rgb * vec3(0.7, 0.64, 0.6);
+             // Declared as before, since footing.js patches this line.
+             vec3 groundCol = mix(gnd, soil, wSoil * 0.8);
+             if (wSoil > 0.0) nG = mix(nG, tng(nRock, uvR, MR * gWx / 7.0, MR * gWy / 7.0) * vec3(0.7, 0.7, 1.0), wSoil * 0.8);
 
-           // Exposed cracked bedrock, with gravel lying in its hollows.
-           vec2 uvB = mat2(0.8, 0.6, -0.6, 0.8) * wp / 8.0;
-           vec3 bed = texture2D(tBed, uvB).rgb;
-           float bl = dot(bed, vec3(0.333));
-           bed = mix(vec3(bl), bed, 0.6) * vec3(1.75, 1.6, 1.45);
-           float wBed = smoothstep(0.54, 0.62, pC + (bl - 0.15) * 0.8 + (mottle - 0.5) * 0.15);
-           wBed *= 1.0 - smoothstep(0.24, 0.34, gl) * 0.6;
-           groundCol = mix(groundCol, bed, wBed);
-           nG = mix(nG, tn(nBed, uvB), wBed);
+             // Exposed cracked bedrock, with gravel lying in its hollows.
+             vec2 uvB = MB * wp / 8.0;
+             vec3 bed = textureGrad(tBed, uvB, MB * gWx / 8.0, MB * gWy / 8.0).rgb;
+             bl = dot(bed, vec3(0.333));
+             bed = mix(vec3(bl), bed, 0.6) * vec3(1.75, 1.6, 1.45);
+             wBed = smoothstep(0.54, 0.62, pC + (bl - 0.15) * 0.8 + (mottle - 0.5) * 0.15);
+             wBed *= 1.0 - smoothstep(0.24, 0.34, gl) * 0.6;
+             groundCol = mix(groundCol, bed, wBed);
+             if (wBed > 0.0) nG = mix(nG, tng(nBed, uvB, MB * gWx / 8.0, MB * gWy / 8.0), wBed);
 
-           // Thin drifts of sand that settle between the stones.
-           float dN = pn(wp * vec2(0.08, 0.16) + 101.0) * 0.7 + pn(wp * 0.45) * 0.3;
-           float wDrift = smoothstep(0.58, 0.75, dN) * (1.0 - smoothstep(0.16, 0.3, gl) * 0.7) * 0.65;
-           vec3 drift = vec3(0.38, 0.27, 0.18) * mix(clamp(grain, 0.75, 1.25), clamp(gl / 0.19, 0.6, 1.4), 0.5) * (0.85 + macro * 0.3);
-           groundCol = mix(groundCol, drift, wDrift);
-           nG = mix(nG, vec3(0.0, 0.0, 1.0), wDrift * 0.4);
+             // Thin drifts of sand that settle between the stones.
+             float dN = pn(wp * vec2(0.08, 0.16) + 101.0) * 0.7 + pn(wp * 0.45) * 0.3;
+             wDrift = smoothstep(0.58, 0.75, dN) * (1.0 - smoothstep(0.16, 0.3, gl) * 0.7) * 0.65;
+             vec3 drift = vec3(0.38, 0.27, 0.18) * mix(clamp(grain, 0.75, 1.25), clamp(gl / 0.19, 0.6, 1.4), 0.5) * (0.85 + macro * 0.3);
+             groundCol = mix(groundCol, drift, wDrift);
+             nG = mix(nG, vec3(0.0, 0.0, 1.0), wDrift * 0.4);
 
-           // Broad color shifts between rust, ochre and gray stone.
-           float hue = vn(wp * 0.03 + 140.0) * 0.7 + vn(wp * 0.12 + 160.0) * 0.3;
-           vec3 tintG = mix(vec3(1.14, 0.9, 0.78), vec3(0.84, 0.92, 1.02), smoothstep(0.3, 0.7, hue));
-           groundCol *= tintG * (0.8 + macro * 0.45) * 1.1;
-
-           float edge = (micro - 0.5) * 0.5 + (macro - 0.5) * 0.4;
-           float wG = smoothstep(0.3, 0.7, vLayers.x + edge * (1.0 - abs(vLayers.x * 2.0 - 1.0)));
+             // Broad color shifts between rust, ochre and gray stone.
+             float hue = vn(wp * 0.03 + 140.0) * 0.7 + vn(wp * 0.12 + 160.0) * 0.3;
+             vec3 tintG = mix(vec3(1.14, 0.9, 0.78), vec3(0.84, 0.92, 1.02), smoothstep(0.3, 0.7, hue));
+             groundCol *= tintG * (0.8 + macro * 0.45) * 1.1;
+             groundOut = groundCol;
+           }
+           vec3 groundCol = groundOut;
            float slope = 1.0 - vWNrm.y;
            float wC = clamp(max(vLayers.y, smoothstep(0.25, 0.45, slope)), 0.0, 1.0);
            float wSp = clamp(vLayers.z * (0.6 + micro * 0.8), 0.0, 1.0);
@@ -345,6 +365,12 @@
            if (uWet.x > 0.0) {
              float wet = uWet.x, dist = length(vViewPosition);
              float hard = max(wG, wC);
+             // Rain reads these patches on open sand too.
+             if (wG <= 0.0) {
+               pA = pn(wp * 0.06 + 21.0) * 0.6 + pn(wp * 0.2 + 4.0) * 0.4;
+               pB = vn(wp * 0.09 + 57.0) * 0.6 + vn(wp * 0.3 + 9.0) * 0.4;
+               mottle = pn(wp * 0.35 + 7.0) * 0.6 + pn(wp * 1.1 + 3.0) * 0.4;
+             }
              // Water runs off into the troughs between swells.
              float rag = (mottle - 0.5) * 0.4 + (pB - 0.5) * 0.6 + (micro - 0.5) * 0.1;
              float level = vLayers.w + rag;
