@@ -9,6 +9,7 @@
 
   let THREE = null;
   const templates = new Map();
+  const layouts = new WeakMap(); // a building body's first geometry -> its layout
   const mats = {};
 
   /**
@@ -1167,7 +1168,7 @@
     g.applyMatrix4(m);
     if (!this.parts.has(mat.m)) this.parts.set(mat.m, []);
     const upright = !rx && !ry && !rz;
-    this.parts.get(mat.m).push({ g, c: mat.c, camo: mat.camo, wear, round: (shape === 2 || shape === 3) && upright, dome: shape === 3, arch: shape === 4, boxed: shape === 1 && upright, drip: this.drip || 0 });
+    this.parts.get(mat.m).push({ g, c: mat.c, camo: mat.camo, wear, round: (shape === 2 || shape === 3) && upright, dome: shape === 3, arch: shape === 4, boxed: shape === 1 && upright, drip: this.drip || 0, crude: this.crude });
     return this;
   };
 
@@ -1283,7 +1284,9 @@
       const bAux = (bl && this.elev) || pane ? new Float32Array(n * 4) : null;
       let o = 0;
       let pi = 0;
-      for (const { g, c, camo, wear, round, dome, arch, boxed, drip } of list) {
+      const crude = [];
+      for (const { g, c, camo, wear, round, dome, arch, boxed, drip, crude: drop } of list) {
+        if (drop) crude.push([o, g.attributes.position.count]);
         const rnd = (Math.sin(++pi * 91.7 + this.lift * 13.1) * 43758.5453) % 1;
         const pa = g.attributes.position.array;
         const na = g.attributes.normal.array;
@@ -1401,6 +1404,7 @@
       }
       if (bAux) geo.setAttribute('bAux', new THREE.BufferAttribute(bAux, 4));
       geo.computeBoundingSphere();
+      if (crude.length) geo.userData.crude = crude;
       const mesh = new THREE.Mesh(geo, material);
       mesh.castShadow = material !== mats.glow;
       mesh.receiveShadow = true;
@@ -1558,6 +1562,7 @@
     });
     const smoke = [];
     const ways = []; // [side, along, half width, wide]: where a ramp meets the slab in the ground view
+    const L = { type, w, d, P, blocks: [], silos: [], huts: [], funnels: [], stacks: [] }; // what stands where, for js/fp/dress.js
     if (type === 'concrete') {
       b.box(P.slab, w - 0.2, 1.6, d - 0.2, 0, -0.6, 0, 0, 0, 0, 0.05);
       root.add(b.build('body'));
@@ -1641,6 +1646,8 @@
     const block = (bw, bh, bd, x, z, o) => {
       o = o || {};
       const W = walls(x, z, bw / 2, bd / 2);
+      const rec = { x, z, bw, bh, bd, faces: [] };
+      L.blocks.push(rec);
       // Sloped plinth and main concrete body.
       b.box(P.wall2, bw + 0.5, 1.0, bd + 0.5, x, base + 0.5, z, 0, 0, 0, 0.2);
       b.drip = base + bh * 0.47;
@@ -1663,20 +1670,25 @@
         for (let i = 1; i < n; i++) W(f, P.wall2, 0.6, bh, 0.6, -len / 2 + i * bay, base + bh / 2, 0.05, 0.08);
         const gate = o.doors && o.doors[f] != null ? (o.doors[f] + n) % n : -1;
         const spare = o.blank ? (gate === 1 ? 0 : 1) : -1;
+        const face = (rec.faces[f] = { f, len, n, bay, bays: [] });
         for (let i = 0; i < n; i++) {
           const u = -len / 2 + (i + 0.5) * bay;
+          const at = { u, win: [], ww: Math.min(bay - 1.5, 3.4), spare: i === spare, door: null };
+          face.bays.push(at);
           if (i === spare) continue;
           if (i === gate) {
             const dh = low ? 2.1 : 2.3, dw = bay > 3.6 ? 1.8 : 1.3;
             // The canopy stays over the slab.
             const room = (f < 2 ? hd - Math.abs(z) - bd / 2 : hw - Math.abs(x) - bw / 2) - 0.4 - 0.65;
             door(W, f, u, base, dw, dh, 0.65, low ? 0 : Math.max(0.2, Math.min(0.6, room)));
+            at.door = { dw, dh, hood: low ? 0 : Math.max(0.2, Math.min(0.6, room)) };
             if ((f < 2 ? hd - (f & 1 ? -z : z) - bd / 2 : hw - (f & 1 ? -x : x) - bw / 2) < 5.5) ways.push([f, (f < 2 ? x : z) + u, dw / 2 + 0.3, 0]);
             if (dh + 0.6 > bh * 0.62 - 0.5) continue;
           }
           const ww = Math.min(bay - 1.5, 3.4);
           // Tall masses show a second storey.
           for (const y of bh > 9 ? [wy, base + bh - 1.65] : [wy]) {
+            at.win.push(y);
             W(f, P.dark, ww, 0.8, 0.12, u, y, 0.1);
             W(f, P.glass, ww - 0.3, 0.5, 0.14, u, y, 0.12);
             W(f, P.steel, ww + 0.1, 0.1, 0.3, u, y - 0.45, 0.15);
@@ -1701,9 +1713,12 @@
       b.shape = 3;
       b.add(new THREE.SphereGeometry(r, 28, 10, 0, Math.PI * 2, 0, Math.PI / 2), top, x, base + h, z, 0, 0, 0, 1, 0.5, 1);
       b.cyl(P.dark, r * 0.2, r * 0.25, 0.5, x, base + h + r * 0.5, z, 0, 0, 0, 10);
+      L.silos.push({ r, h, x, z });
       // Ladder.
+      b.crude = true;
       for (const s of [-1, 1]) b.box(P.dark, 0.06, h, 0.06, x + s * 0.3, base + h / 2, z + r + 0.2, 0, 0, 0, 0);
       for (let y = 0.5; y < h; y += 0.6) b.box(P.dark, 0.6, 0.05, 0.05, x, base + y, z + r + 0.2, 0, 0, 0, 0);
+      b.crude = false;
     };
     switch (type) {
       case 'constructionYard':
@@ -1715,8 +1730,11 @@
         plant(hw * 0.05, base + 6.2, hd * 0.6, 2.2, 1.6);
         flue(-hw * 0.62, base + 10.2, -hd * 0.55, 2.2);
         b.box(P.wall2, 1.6, 1.2, 1.6, hw * 0.5, base + 0.6, -hd * 0.45, 0, 0, 0, 0.1);
+        b.crude = true;
         for (const [ox, oz] of [[-0.35, -0.35], [0.35, -0.35], [-0.35, 0.35], [0.35, 0.35]]) b.box(P.hazard, 0.15, 14, 0.15, hw * 0.5 + ox, 7.5, -hd * 0.45 + oz, 0, 0, 0, 0);
         for (let y = 2; y < 14; y += 1.2) b.box(P.hazard, 0.85, 0.1, 0.85, hw * 0.5, y, -hd * 0.45, 0, 0, 0, 0);
+        b.crude = false;
+        L.crane = { x: hw * 0.5, z: -hd * 0.45, y: 14 };
         mover('sway', hw * 0.5, 14, -hd * 0.45, 0.22, (m) => {
           m.box(P.hazard, 12, 0.7, 0.8, -4, 0, 0, 0, 0, 0, 0.05);
           m.box(P.clad, 2, 1.5, 1.5, 1.5, -0.5, 0);
@@ -1731,6 +1749,7 @@
       case 'windtrap':
         block(w * 0.8, 3, d * 0.8, 0, 0, { blank: true, doors: { 0: 3, 1: 3, 3: 0 } });
         for (const x of [-hw * 0.4, hw * 0.4]) {
+          L.funnels.push({ x, y: base + 3, z: 0 });
           b.lathe(P.clad, [[1.6, 0], [1.7, 2], [2.2, 4.5], [3.2, 7], [3.0, 7], [2.0, 4.5], [1.5, 2]], x, base + 3, 0, 28);
           b.cyl(P.trim, 3.25, 3.1, 0.4, x, base + 9.8, 0, 0, 0, 0, 28);
           b.cyl(P.steel, 1.8, 1.8, 0.2, x, base + 4.5, 0, 0, 0, 0, 24);
@@ -1768,6 +1787,7 @@
         for (let i = 1; i < 4; i++) b.cyl(P.dark, 0.85, 0.85, 0.2, -hw * 0.6, base + 6 + i * 1.5, -hd * 0.5, 0, 0, 0, 14);
         b.cyl(P.trim, 0.8, 0.8, 0.6, -hw * 0.6, base + 11.5, -hd * 0.5, 0, 0, 0, 14);
         smoke.push([-hw * 0.6, base + 12.2, -hd * 0.5]);
+        L.stacks.push({ x: -hw * 0.6, z: -hd * 0.5, r0: 0.9, r1: 0.7, h: 12 });
         fan(-hw * 0.4, base + 6.3, hd * 0.1, 2.0, 2);
         height = 12;
         break;
@@ -1780,6 +1800,7 @@
         break;
       case 'barracks':
         for (const z of [-hd * 0.4, hd * 0.4]) {
+          L.huts.push({ z, r: 3.2, len: w * 0.8 });
           b.shape = 4;
           b.add(new THREE.CylinderGeometry(3.2, 3.2, w * 0.8, 24, 1, false, 0, Math.PI), P.clad, 0, base, z, 0, 0, Math.PI / 2);
           for (let i = 0; i < 8; i++) b.add(new THREE.TorusGeometry(3.25, 0.12, 6, 20, Math.PI), P.steel, -w * 0.35 + i * w * 0.1, base, z, 0, Math.PI / 2, 0);
@@ -1787,7 +1808,9 @@
           b.box(P.wall2, 0.3, 2.6, 2.2, w * 0.4 + 0.05, base + 1.3, z, 0, 0, 0, 0.05);
           b.box(P.dark, 0.35, 2.2, 1.6, w * 0.4 + 0.08, base + 1.1, z);
           ways.push([2, z, 1.1, 0]);
+          b.crude = true;
           for (let i = -1; i <= 1; i++) b.cyl(P.steel, 0.25, 0.3, 0.8, i * 4, base + 3.5, z + 1.2, 0, 0, 0, 8);
+          b.crude = false;
         }
         smoke.push([4, base + 4, -hd * 0.4 + 1.2]);
         height = 5;
@@ -1798,6 +1821,7 @@
         const bh = heavy ? 7 : 5.5;
         block(w * 0.85, bh, d * 0.8, 0, 0, { doors: { 1: 1, 2: -1, 3: -1 }, roof: true });
         ways.push([0, 0, w * 0.18, 1]);
+        L.gate = { hw: w * 0.18, h: bh * 0.7, z: d * 0.4 };
         b.box(P.dark, w * 0.36, bh * 0.7, 0.4, 0, base + bh * 0.35, d * 0.4 + 0.2, 0, 0, 0, 0.05);
         for (let i = 0; i < 8; i++) b.box(P.steel, w * 0.36, 0.08, 0.5, 0, base + 0.5 + (i * bh * 0.65) / 8, d * 0.4 + 0.25, 0, 0, 0, 0);
         for (const s of [-1, 1]) b.box(P.hazard, 0.4, bh * 0.72, 0.5, s * (w * 0.18 + 0.2), base + bh * 0.36, d * 0.4 + 0.2, 0, 0, 0, 0.03);
@@ -1820,6 +1844,7 @@
           b.cyl(P.trim, 0.9, 0.9, 0.5, hw * 0.7, base + 9.5, -hd * 0.6, 0, 0, 0, 14);
           b.cyl(P.clad2, 0.6, 0.8, 8, hw * 0.45, base + 4, -hd * 0.6, 0, 0, 0, 12);
           smoke.push([hw * 0.7, base + 10.2, -hd * 0.6]);
+          L.stacks.push({ x: hw * 0.7, z: -hd * 0.6, r0: 1, r1: 0.8, h: 10 }, { x: hw * 0.45, z: -hd * 0.6, r0: 0.8, r1: 0.6, h: 8 });
         }
         fan(-w * 0.135 + 0.2, base + bh + 0.3, hd * 0.45, 1.3, 2.5);
         b.box(P.warm, 0.5, 0.3, 0.3, 0, base + bh * 0.75, d * 0.4 + 0.3, 0, 0, 0, 0);
@@ -1882,6 +1907,9 @@
     }
     root.add(body);
     root.userData = { height, smoke, ways };
+    L.plan = b.plan2; L.mats = mats; L.body = body;
+    L.mover = L.crane ? root.children.find((c) => c.name === 'mover').children[0] : null;
+    if (body.children[0]) layouts.set(body.children[0].geometry, L);
     return root;
   }
 
@@ -1982,6 +2010,12 @@
       return template('b:' + type + ':' + owner + ':' + tileW + 'x' + tileH, () =>
         building(palette(owner), type, tileW * T, tileH * T)
       );
+    },
+
+    /** The masses, bays and materials a building model was laid out with. */
+    layout(obj) {
+      const body = obj.children.find((c) => c.name === 'body'), o = body && body.children[0];
+      return (o && layouts.get(o.geometry)) || null;
     },
 
     /** Where a building wears its number: low on every wall. */

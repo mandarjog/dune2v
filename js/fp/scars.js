@@ -298,10 +298,39 @@
     U = { wState: { value: NONE.s }, wNum: { value: NONE.num }, wMark: { value: NONE.mark }, wScar: { value: NONE.scar }, tStencil: { value: typeof document !== 'undefined' ? stencil() : null } };
   }
 
+  // Which program each renderer has bound.
+  const boundBy = new WeakMap();
+  function bound(renderer) {
+    const state = renderer.state;
+    let B = boundBy.get(state);
+    if (!B) {
+      B = { program: null, gl: renderer.getContext() };
+      const use = state.useProgram, reset = state.reset;
+      state.useProgram = (p) => { B.program = p; return use(p); };
+      state.reset = () => { B.program = null; return reset(); };
+      boundBy.set(state, B);
+    }
+    return B;
+  }
+
+  /**
+   * Hand one building's scars and number to the material all buildings share.
+   * three.js uploads a standard material's uniforms only when the material changes
+   * (`uniformsNeedUpdate` is for ShaderMaterial alone), so buildings drawn one after
+   * another would all wear those of the first, and that one changes as the camera moves.
+   */
   function bind(renderer, scene, camera, geometry, material) {
     const W = this.worn || NONE;
     U.wState.value = W.s; U.wNum.value = W.num; U.wMark.value = W.mark; U.wScar.value = W.scar;
-    material.uniformsNeedUpdate = true;
+    if (!renderer || !renderer.state || (D.FPPrelink && D.FPPrelink.walking)) return;
+    // With its program already bound, three.js may skip the upload: send these now.
+    // Otherwise binding the program makes three.js upload everything itself.
+    const B = bound(renderer), p = renderer.properties.get(material).currentProgram;
+    if (!p || !p.program || B.program !== p.program) return;
+    const S = p.getUniforms();
+    S.setValue(B.gl, 'wState', W.s);
+    if (W.s.z > 0) { S.setValue(B.gl, 'wNum', W.num); S.setValue(B.gl, 'wMark', W.mark); }
+    if (W.s.y > 0) S.setValue(B.gl, 'wScar', W.scar);
   }
 
   /** Give a material the shared uniforms. */

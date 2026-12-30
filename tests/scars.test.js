@@ -59,4 +59,46 @@ describe('building scars', () => {
     settle(game, b, v);
     for (let i = 0; i < 10; i++) assert.ok(D.FPScars.strike(v, { x: 140, y: 4, z: 50 }).n[0] > 0.9);
   });
+
+  it('draws each building with its own scars and number whatever the draw order', () => {
+    const game = {}, shared = new THREE.MeshStandardMaterial();
+    shared.userData = { kind: 0, worn: true };
+    const spot = { h: 0.65, w: 2, m: new THREE.Matrix4().makeTranslation(0, 3.6, 6) };
+    const meshes = [11, 12, 13].map((id, i) => {
+      const b = { id, type: 'box', tileW: 2, tileH: 2, hp: [800, 500, 200][i], hpMax: 800, buildProgress: 1 }, v = view();
+      const o = v.obj.children[0].children[0];
+      o.material = shared;
+      settle(game, b, v);
+      D.FPScars.number(v, [spot], id);
+      return o;
+    });
+    // Uploads uniforms the way three.js r170 does: only when the program or the material changes.
+    const sh = { uniforms: {} };
+    D.FPScars.uniforms(sh);
+    let bound = null;
+    const flat = (v) => (Array.isArray(v) ? v.flatMap((q) => q.toArray()) : v.toArray());
+    const p = { program: {}, gpu: {} }, other = {};
+    p.uniforms = { setValue(gl, name, v) { assert.equal(bound, p.program, 'uniform sent to an unbound program'); p.gpu[name] = flat(v); } };
+    p.getUniforms = () => p.uniforms;
+    const R = {
+      getContext: () => ({}),
+      state: { useProgram(q) { if (bound === q) return false; bound = q; return true; }, reset() { bound = null; } },
+      properties: { get: () => ({ currentProgram: p }) },
+    };
+    for (const order of [[0, 1, 2], [2, 0, 1], [1, 2, 0]]) {
+      R.state.useProgram(other);
+      let last = null;
+      for (const i of order) {
+        const o = meshes[i], W = o.worn;
+        o.onBeforeRender(R, null, null, o.geometry, shared, null);
+        const fresh = R.state.useProgram(p.program) || last !== shared;
+        last = shared;
+        if (fresh) for (const k of ['wState', 'wNum', 'wMark', 'wScar']) p.uniforms.setValue(null, k, sh.uniforms[k].value);
+        assert.deepEqual(p.gpu.wState, flat(W.s));
+        assert.deepEqual(p.gpu.wNum, flat(W.num));
+        assert.deepEqual(p.gpu.wMark, flat(W.mark));
+        if (W.s.y > 0) assert.deepEqual(p.gpu.wScar, flat(W.scar));
+      }
+    }
+  });
 });
