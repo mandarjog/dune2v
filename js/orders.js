@@ -3,6 +3,8 @@
   'use strict';
   const D = (global.Dune2 = global.Dune2 || {});
 
+  let afoot = false; // soldiers near a commander walk by D.Pilot this tick
+
   function clearOrder(u) {
     u.order = null;
     u.orders = [];
@@ -307,6 +309,7 @@
       if (pushX[i] === 0 && pushY[i] === 0) continue;
       const u = list[i];
       if (u.pilot || (D.Combat && D.Combat.isImmobile(u))) continue;
+      if (afoot && D.Pilot.onFoot(game, u)) continue;
       const nx = u.x + pushX[i];
       const ny = u.y + pushY[i];
       if (game.wrecks && !game.wrecks.free(u, nx, ny)) continue;
@@ -1256,6 +1259,8 @@
       }
 
       if (D.Crash && D.Pilot) for (const u of game.units) if (u.pilot && u.hp > 0) D.Crash.begin(game, u);
+      afoot = false;
+      if (D.Pilot && D.Pilot.beginFoot) for (const u of game.units) if (u.pilot && u.hp > 0) { D.Pilot.beginFoot(game, u); afoot = true; }
 
       for (const u of game.units) {
         if (u.hp <= 0) continue;
@@ -1532,7 +1537,9 @@
           if (dist > range) {
             const prevX = u.x;
             const prevY = u.y;
-            if ((!u.path || !u.path.length) && (u._noProgressSec || 0) > 0.35) {
+            if (afoot && D.Pilot.chase(game, u, tc.x, tc.y)) {
+              // Straight at the target.
+            } else if ((!u.path || !u.path.length) && (u._noProgressSec || 0) > 0.35) {
               unstickStart(game, u);
               // Aim near target edge, not dead center (often inside building footprint)
               const alt = alternateGoal(game.map, tc.x, tc.y, { x: u.x, y: u.y }, 6);
@@ -1586,6 +1593,7 @@
 
       // Keep same-owner units from occupying identical cells (visual + combat clarity)
       applySeparation(game, dt);
+      if (afoot) { D.Pilot.endFoot(); afoot = false; }
       if (D.Pilot) {
         for (const u of game.units) if (u.pilot && u.hp > 0) D.Pilot.collide(game, u);
       }
@@ -1652,6 +1660,7 @@
 
     followPath(game, u, dt) {
       if (!u.path.length) return;
+      if (afoot && D.Pilot.walk(game, u, dt)) return;
       if (game.wrecks) game.wrecks.route(u);
       let remaining = D.Orders.speedOf(game, u) * dt;
       while (remaining > 0 && u.path.length) {

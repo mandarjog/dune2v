@@ -41,6 +41,7 @@
     mcv: { r: 0.38, m: 5 },
   };
   const PHYSICS_RADIUS = 14;
+  const WIDEST = 0.8; // two of the widest bodies
 
   function body(u) {
     return BODY[u.type] || { r: 0.25, m: 2 };
@@ -171,6 +172,255 @@
       const tx = (-ry / d) * s, ty = (rx / d) * s;
       if (!shift(o, tx * pace, ty * pace)) shift(o, -tx * pace, -ty * pace);
     }
+  }
+
+  // ---- Infantry on foot near the commander -------------------------------------
+  // Soldiers here walk straight where the ground is open, go round whoever stands in
+  // the way, and make room for one another at walking pace.
+
+  const FOOT_ROOM = 0.65; // tiles between soldiers standing side by side
+  const FOOT_LOOK = 0.9; // tiles ahead a walker looks for someone in the way
+  const FOOT_HELD = 1.2; // seconds held up before a walker squeezes through
+  let foot = null; // { game, me } while this tick's units move
+  const CELL = 1.6, GRID = 32, cells = new Int32Array(GRID * GRID), nextIn = [];
+  let crowd = [], gx0 = 0, gy0 = 0;
+  const cellOf = (v, o) => Math.max(0, Math.min(GRID - 1, Math.floor((v - o) / CELL)));
+  /** Sort the units near the commander into cells, so each soldier looks only at its neighbours. */
+  function index(me, list) {
+    crowd = list; gx0 = me.x - (GRID * CELL) / 2; gy0 = me.y - (GRID * CELL) / 2;
+    cells.fill(-1);
+    for (let i = 0; i < list.length; i++) {
+      const c = cellOf(list[i].y, gy0) * GRID + cellOf(list[i].x, gx0);
+      nextIn[i] = cells[c]; cells[c] = i;
+    }
+  }
+  const about = [];
+  function around(u) {
+    about.length = 0;
+    const cx = cellOf(u.x, gx0), cy = cellOf(u.y, gy0);
+    for (let y = Math.max(0, cy - 1); y <= Math.min(GRID - 1, cy + 1); y++)
+      for (let x = Math.max(0, cx - 1); x <= Math.min(GRID - 1, cx + 1); x++)
+        for (let i = cells[y * GRID + x]; i >= 0; i = nextIn[i]) if (crowd[i] !== u) about.push(crowd[i]);
+    return about;
+  }
+  const gaits = new WeakMap(); // unit -> how it is walking
+
+  const onFoot = (u) => {
+    const def = D.config.units[u.type];
+    return !!def && def.kind === 'infantry';
+  };
+  function gait(u) {
+    let g = gaits.get(u);
+    if (!g) gaits.set(u, (g = { hx: 0, hy: 0, side: 0, sideT: 0, held: 0, ghost: 0, vx: 0, vy: 0, walked: -9, px: 0, py: 0, look: 0, eased: -9, left: 0 }));
+    return g;
+  }
+  const walking = (game, u) => game.tick - gait(u).walked <= 1;
+
+  /** Whether a soldier can walk the straight line between two points. */
+  function openLine(map, x0, y0, x1, y1) {
+    const dx = x1 - x0, dy = y1 - y0, n = Math.ceil(Math.hypot(dx, dy) / 0.4), m = 0.15;
+    for (let k = 1; k <= n; k++) {
+      const x = x0 + (dx * k) / n, y = y0 + (dy * k) / n;
+      if (!walkable(map, x - m, y - m) || !walkable(map, x + m, y - m) || !walkable(map, x - m, y + m) || !walkable(map, x + m, y + m)) return false;
+    }
+    return true;
+  }
+
+  function footOf(game, u) {
+    if (!foot || foot.game !== game || !onFoot(u)) return false;
+    const dx = u.x - foot.me.x, dy = u.y - foot.me.y;
+    return dx * dx + dy * dy < PHYSICS_RADIUS * PHYSICS_RADIUS;
+  }
+
+  /** One walking step along u.path. */
+  function walk(game, u, dt) {
+    const map = game.map, g = gait(u), path = u.path;
+    // Leave out waypoints that only bend the way.
+    if (path.length > 1 && (g.look -= dt) <= 0) {
+      g.look = 0.5;
+      let k = Math.min(path.length - 1, 16);
+      while (k > 0 && !openLine(map, u.x, u.y, path[k].x, path[k].y)) k = k > 4 ? k >> 1 : k - 1;
+      if (k > 0) path.splice(0, k);
+    }
+    while (path.length > 1) {
+      const d = Math.hypot(path[0].x - u.x, path[0].y - u.y);
+      if (d < 0.05 || (d < 0.7 && openLine(map, u.x, u.y, path[1].x, path[1].y))) path.shift();
+      else break;
+    }
+    const wp = path[0];
+    let dx = wp.x - u.x, dy = wp.y - u.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 0.05) { path.shift(); return; }
+    dx /= dist; dy /= dist;
+    const step = Math.min(dist, D.Orders.speedOf(game, u) * dt);
+    const fresh = game.tick - g.walked > 2;
+    if (fresh) { g.hx = dx; g.hy = dy; g.held = 0; g.ghost = 0; g.side = 0; }
+    else if (g.ghost <= 0) {
+      // Progress made since the last step, after everyone has had their push.
+      const made = (u.x - g.px) * dx + (u.y - g.py) * dy;
+      g.held = made < step * 0.35 ? g.held + dt : Math.max(0, g.held - dt * 0.5);
+      if (g.held > FOOT_HELD) { g.held = 0; g.ghost = 2; }
+    }
+    g.walked = game.tick; g.px = u.x; g.py = u.y;
+    g.ghost -= dt; g.sideT -= dt;
+
+    let wx = dx, wy = dy;
+    if (g.ghost <= 0) {
+      const r = body(u).r;
+      let hit = null, best = Infinity, hitLat = 0, hitGap = 0;
+      for (const o of around(u)) {
+        if (o.hp <= 0) continue;
+        const rx = o.x - u.x, ry = o.y - u.y;
+        if (rx > 1.6 || rx < -1.6 || ry > 1.6 || ry < -1.6) continue;
+        const gap = r + body(o).r + 0.04;
+        const ahead = rx * dx + ry * dy;
+        if (ahead <= 0 || ahead > gap + FOOT_LOOK || ahead > dist + gap * 0.5 || ahead >= best) continue;
+        const lat = ry * dx - rx * dy;
+        if (Math.abs(lat) >= gap) continue;
+        // Someone walking the same way is no obstacle.
+        if (onFoot(o) && walking(game, o)) {
+          const q = gait(o);
+          if (q.hx * dx + q.hy * dy > 0.5) continue;
+        }
+        hit = o; best = ahead; hitLat = lat; hitGap = gap;
+      }
+      if (hit) {
+        let side = g.sideT > 0 ? g.side : 0;
+        if (!side) side = Math.abs(hitLat) > 0.03 ? (hitLat > 0 ? -1 : 1) : u.id % 2 ? 1 : -1;
+        // Aim past the edge of the body in the way.
+        const aim = (s) => {
+          const off = hitLat + s * (hitGap + 0.05), a = Math.max(best, hitGap * 0.6), l = Math.hypot(a, off);
+          return [(dx * a - dy * off) / l, (dy * a + dx * off) / l];
+        };
+        let v = aim(side);
+        if (!walkable(map, u.x + v[0] * 0.3, u.y + v[1] * 0.3)) { side = -side; v = aim(side); }
+        g.side = side; g.sideT = 0.8;
+        wx = v[0]; wy = v[1];
+      }
+    }
+    // Turn into the new heading over a few ticks.
+    const k = Math.min(1, dt * 8);
+    let hx = g.hx + (wx - g.hx) * k, hy = g.hy + (wy - g.hy) * k;
+    const hl = Math.hypot(hx, hy);
+    if (hl < 0.3 || dist < 0.3) { hx = wx; hy = wy; } else { hx /= hl; hy /= hl; }
+    g.hx = hx; g.hy = hy;
+    let nx = u.x + hx * step, ny = u.y + hy * step;
+    if (!walkable(map, nx, ny)) {
+      nx = u.x + dx * step; ny = u.y + dy * step;
+      g.hx = hx = dx; g.hy = hy = dy;
+    }
+    u.x = nx; u.y = ny;
+    if (step >= dist && hx === dx && hy === dy) { u.x = wp.x; u.y = wp.y; path.shift(); }
+    u.facing = wrapAngle(Math.atan2(hy, hx));
+  }
+
+  /** The point a standing soldier holds fire on, and how far off it may stand. */
+  function firingLine(game, u) {
+    const o = u.order, w = D.config.units[u.type].weapon;
+    if (!o || !w) return null;
+    if (o.type === 'attack-ground') return { x: o.x, y: o.y, r: w.range };
+    if (o.type !== 'attack') return null;
+    const t = D.Entities.getById(game, o.targetId);
+    if (!t || t.hp <= 0) return null;
+    const c = center(t);
+    return { x: c.x, y: c.y, r: w.range };
+  }
+
+  /** Standing soldiers step apart, sliding along their firing line to stay in range. */
+  function makeRoom(game, me, near, dt) {
+    const still = [];
+    for (const o of near) {
+      if (o.hp <= 0) continue;
+      if (o.path && o.path.length) continue;
+      if (o.order && (o.order.type === 'move' || o.order.type === 'attack-move')) continue;
+      still.push(o);
+    }
+    index(me, still);
+    for (const u of still) {
+      if (!onFoot(u) || (u.order && u.order.escort)) continue;
+      const g = gait(u);
+      // Settled soldiers look round less often.
+      if (!g.vx && !g.vy && (game.tick + u.id) % 4) continue;
+      let px = 0, py = 0, crowd = 0;
+      for (const o of around(u)) {
+        if (o.owner !== u.owner) continue;
+        const rx = u.x - o.x, ry = u.y - o.y;
+        if (rx > FOOT_ROOM || rx < -FOOT_ROOM || ry > FOOT_ROOM || ry < -FOOT_ROOM) continue;
+        const d = Math.hypot(rx, ry);
+        if (d >= FOOT_ROOM) continue;
+        const f = (FOOT_ROOM - d) / FOOT_ROOM;
+        crowd = Math.max(crowd, f);
+        if (d < 1e-4) { px += Math.cos(u.id) * f; py += Math.sin(u.id) * f; } else { px += (rx / d) * f; py += (ry / d) * f; }
+      }
+      let tx = 0, ty = 0;
+      const line = crowd > 0.08 ? firingLine(game, u) : null;
+      let lx = 0, ly = 0, ld = 0;
+      if (line) {
+        lx = line.x - u.x; ly = line.y - u.y; ld = Math.hypot(lx, ly) || 1e-3; lx /= ld; ly /= ld;
+        const along = px * lx + py * ly;
+        if (along < 0) {
+          // Backing off would leave range: go sideways instead.
+          let lat = py * lx - px * ly;
+          const s = Math.abs(lat) > 0.02 ? Math.sign(lat) : g.side || (u.id % 2 ? 1 : -1);
+          g.side = s;
+          lat += s * -along;
+          px = -ly * lat; py = lx * lat;
+        }
+      }
+      const pl = Math.hypot(px, py);
+      if (crowd > 0.08 && pl > 0.03) {
+        const v = D.Orders.speedOf(game, u) * 0.7 * Math.min(1, 0.4 + pl * 2);
+        tx = (px / pl) * v; ty = (py / pl) * v;
+      }
+      const k = Math.min(1, dt * 5);
+      g.vx += (tx - g.vx) * k; g.vy += (ty - g.vy) * k;
+      if (g.vx * g.vx + g.vy * g.vy < 0.004 && !tx && !ty) { g.vx = g.vy = 0; continue; }
+      let nx = u.x + g.vx * dt, ny = u.y + g.vy * dt;
+      const hold = line || firingLine(game, u);
+      if (hold) {
+        const ox = nx - hold.x, oy = ny - hold.y, od = Math.hypot(ox, oy);
+        const lim = Math.max(hold.r - 0.01, Math.hypot(u.x - hold.x, u.y - hold.y));
+        if (od > lim) { nx = hold.x + (ox / od) * lim; ny = hold.y + (oy / od) * lim; }
+      }
+      if (walkable(game.map, nx, ny)) { u.x = nx; u.y = ny; } else g.vx = g.vy = 0;
+    }
+  }
+
+  /** Ease a soldier and whatever it touches apart. Returns false to leave the pair to hard contact. */
+  function ease(game, a, b, nx, ny, pen, ka, kb, iter) {
+    if (a.pilot || b.pilot) return false;
+    const fa = onFoot(a), fb = onFoot(b);
+    if (!fa && !fb) return false;
+    if (iter > 0) return true;
+    const ga = fa ? gait(a) : null, gb = fb ? gait(b) : null;
+    const wa = fa && walking(game, a), wb = fb && walking(game, b);
+    if ((wa && ga.ghost > 0) || (wb && gb.ghost > 0)) return true;
+    const most = 0.4 * 0.7 * D.config.DT_SEC;
+    const push = (u, g, w, sx, sy, len) => {
+      if (w && g.hx * sx + g.hy * sy < 0) {
+        // A walker is turned aside, never pushed back.
+        let lat = sy * g.hx - sx * g.hy;
+        if (Math.abs(lat) < 0.2) lat = (g.side || (u.id % 2 ? 1 : -1)) * 0.2;
+        const s = Math.sign(lat);
+        sx = -g.hy * s; sy = g.hx * s;
+      }
+      if (g.eased !== game.tick) { g.eased = game.tick; g.left = most; }
+      len = Math.min(len, g.left);
+      if (len <= 0) return;
+      g.left -= len;
+      const x = u.x + sx * len, y = u.y + sy * len;
+      if (walkable(game.map, x, y)) { u.x = x; u.y = y; }
+    };
+    if (fa && fb) {
+      const sa = wa === wb ? 0.5 : wa ? 1 : 0;
+      if (sa) push(a, ga, wa, -nx, -ny, pen * sa);
+      if (sa < 1) push(b, gb, wb, nx, ny, pen * (1 - sa));
+      return true;
+    }
+    // Against a vehicle the soldier gives way.
+    if (fa) push(a, ga, wa, -nx, -ny, pen * ka);
+    else push(b, gb, wb, nx, ny, pen * kb);
+    return true;
   }
 
   function escort(o, leader) {
@@ -428,6 +678,40 @@
       }
     },
 
+    /** Before units move: soldiers near the commander walk their own way this tick. */
+    beginFoot(game, u) {
+      const near = [];
+      for (const o of game.units) {
+        if (o.hp <= 0) continue;
+        const dx = o.x - u.x, dy = o.y - u.y;
+        if (dx * dx + dy * dy < (PHYSICS_RADIUS + 2) * (PHYSICS_RADIUS + 2)) near.push(o);
+      }
+      index(u, near);
+      foot = { game, me: u };
+    },
+    endFoot() {
+      foot = null;
+    },
+    onFoot: footOf,
+    /** Walk a soldier one step along its path. False when the ordinary way applies. */
+    walk(game, u, dt) {
+      if (!footOf(game, u) || (u.order && u.order.escort)) return false;
+      walk(game, u, dt);
+      return true;
+    },
+    /** Send a soldier straight at a target it can walk to. */
+    chase(game, u, x, y) {
+      if (!footOf(game, u)) return false;
+      const d = Math.hypot(x - u.x, y - u.y);
+      if (d > 10) return false;
+      const g = gait(u), end = u.path.length === 1 && u.path === g.line ? u.path[0] : null;
+      if (!end || Math.hypot(end.x - x, end.y - y) > 0.3 || (game.tick + u.id) % 10 === 0) {
+        if (!openLine(game.map, u.x, u.y, x, y)) return false;
+      }
+      if (end) { end.x = x; end.y = y; } else u.path = g.line = [{ x, y }];
+      return true;
+    },
+
     bodyRadius(u) {
       return body(u).r;
     },
@@ -519,6 +803,7 @@
         if (dx * dx + dy * dy < R2) near.push(o);
       }
       const map = game.map;
+      makeRoom(game, u, near, D.config.DT_SEC);
       makeWay(game, u, near);
       if (D.Crash) {
         D.Crash.resolve(game, u);
@@ -530,11 +815,12 @@
           const ba = body(a);
           for (let j = i + 1; j < near.length; j++) {
             const b = near[j];
+            let dx = b.x - a.x;
+            if (dx > WIDEST || dx < -WIDEST) continue;
             const bb = body(b);
             const min = ba.r + bb.r;
-            if (D.Crash && Math.abs(b.x - a.x) < min && D.Crash.covers(a, b)) continue;
-            let dx = b.x - a.x;
             if (dx > min || dx < -min) continue;
+            if (D.Crash && Math.abs(dx) < min && D.Crash.covers(a, b)) continue;
             let dy = b.y - a.y;
             if (dy > min || dy < -min) continue;
             const d = Math.hypot(dx, dy);
@@ -549,6 +835,7 @@
             const mb = bb.m * (b.pilot ? heft : 1);
             const ka = mb / (ma + mb);
             const kb = ma / (ma + mb);
+            if (ease(game, a, b, nx, ny, pen, ka, kb, iter)) continue;
             const ax = a.x - nx * pen * ka;
             const ay = a.y - ny * pen * ka;
             const bx = b.x + nx * pen * kb;
