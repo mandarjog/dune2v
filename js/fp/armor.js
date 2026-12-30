@@ -697,15 +697,18 @@
   function vary(obj, id) {
     const r = (k) => Math.abs(Math.sin(id * 12.9898 + k * 78.233) * 43758.5453) % 1;
     const v = new THREE.Vector4(r(1), r(2), r(3), r(4));
+    const HF = D.FPHullForm;
+    if (HF) HF.bind(obj, THREE);
     const set = function (renderer, scene, camera, geo, m) {
       const u = m.userData.vary;
       if (!u) return;
       u.value.copy(v);
+      const at = HF && geo ? HF.at(this) : null;
       if (!renderer || !renderer.state || (D.FPPrelink && D.FPPrelink.walking)) return;
       // With its program already bound, three.js may skip the upload: send this one value now.
       // Otherwise binding the program makes three.js upload everything itself.
       const B = bound(renderer), p = renderer.properties.get(m).currentProgram;
-      if (p && p.program && B.program === p.program) p.getUniforms().setValue(B.gl, 'vary', v);
+      if (p && p.program && B.program === p.program) { p.getUniforms().setValue(B.gl, 'vary', v); if (at) p.getUniforms().setValue(B.gl, 'hfAt', at); }
     };
     obj.traverse((o) => {
       if (o.isMesh && o.geometry.attributes.rim) o.onBeforeRender = set;
@@ -795,6 +798,7 @@
           .replace('#include <common>', '#include <common>\nattribute vec4 surf; attribute float occ; attribute vec4 rim; varying vec4 vS; varying float vOcc; varying vec3 vP; varying vec3 vN; varying vec4 vE;')
           .replace('#include <begin_vertex>', `#include <begin_vertex>
            vS = surf; vOcc = occ; vP = position; vN = objectNormal; vE = rim;` + (scheme.run ? ' vS.z += transformed.y - position.y; if (run.w > 0.5 && run.w < 1.5) vOcc = mix(vOcc, 0.85, 0.75);' : ''));
+        const hfLight = D.FPHullForm ? D.FPHullForm.dress(sh) : '';
         sh.fragmentShader = sh.fragmentShader
           .replace('#include <common>', '#include <common>' + GROUND_PARS + (WD ? WD.PARS : ''))
           .replace('#include <map_fragment>', '')
@@ -818,7 +822,7 @@
            #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS == 2
            // Dark paint takes up more of the light off the sand, most of it low on the hull.
            reflectedLight.indirectDiffuse += material.diffuseColor * RECIPROCAL_PI * sunBounce * kO * 1.1 * mix(1.35, 0.7, smoothstep(0.3, 2.8, height));
-           #endif` + ((WD && WD.LIGHT) || ''));
+           #endif` + ((WD && WD.LIGHT) || '') + hfLight);
         if (D.FPDrench) D.FPDrench.armor(sh);
         return;
       }
