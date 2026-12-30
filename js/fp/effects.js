@@ -1784,7 +1784,7 @@ const DUST = [0.75, 0.52, 0.32];
       const smoke = cloudPool(THREE, group, 2600);
       const glow = sparkPool(THREE, group, 1400);
       const marks = trackMarks(THREE, group);
-      const dug = (D.FPCraters && D.FPCraters.create(THREE, group, marks.U)) || craterMarks(THREE, group, marks.U);
+      const dug = (D.FPCraters && D.FPCraters.create(THREE, group, marks.U, () => under)) || craterMarks(THREE, group, marks.U);
       const craters = D.FPBurnGround ? D.FPBurnGround.host(THREE, group, marks.U, dug) : dug;
       let under = null; // what the ground is made of, known only in the ground view
       const rounds = D.FPRounds ? D.FPRounds.create(THREE, group, Object.assign({ scale: glow.U.scale }, smoke.U), windV) : null;

@@ -409,7 +409,8 @@
       gl_FragColor = vec4(clamp(c, 0.25, 1.9) * 0.5, 1.0);
     }`;
 
-  function create(THREE, group, shared) {
+  /** `hard`: only the tank view passes what lies underfoot, for js/fp/blastmark.js. */
+  function create(THREE, group, shared, hard) {
     const T = D.FPAssets && D.FPAssets.tex;
     if (!T || !T.drock || !T.drock.diff || !T.drock.nor || !shared.shade0) return null;
     const pos = new Float32Array(MAX * V * 3), mark = new Float32Array(MAX * V * 4), turn = new Float32Array(MAX * V * 4), form = new Float32Array(MAX * V * 4);
@@ -440,6 +441,7 @@
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
     }));
     mesh.name = 'craters';
+    const blast = hard && D.FPBlastMark ? D.FPBlastMark.attach(THREE, mesh.material, hard) : null;
     mesh.frustumCulled = false;
     mesh.renderOrder = 1;
     mesh.visible = false;
@@ -546,20 +548,25 @@
           else if (keep < turn[t + 3]) going.push([n, turn[t + 2], keep]);
         }
       },
-      prepare() { if (!begun) { begun = true; setTimeout(run, 100); } },
-      get ready() { return !!U.relief.value; },
+      prepare() { if (!begun) { begun = true; setTimeout(run, 100); if (blast) blast.prepare(); } },
+      get ready() { return !!U.relief.value && (!blast || blast.ready); },
       /** `age`: seconds since it was dug, for one laid down again (js/fp/aftermath.js). */
       add(x, z, r, cell, ground, age) {
         run(true);
         const born = age > 0 ? U.time.value - age : U.time.value;
-        const n = laid % MAX, a = Math.random() * TAU, c = Math.cos(a), s = Math.sin(a);
+        const n = laid % MAX;
+        let a = Math.random() * TAU;
         const set = PICK[cell] || PICK[0];
         let kind = set[Math.floor(rnd() * set.length)];
         if (kind === lastKind && set.length > 1) kind = set[(set.indexOf(kind) + 1) % set.length];
         lastKind = kind;
+        const r0 = r;
         r *= 0.92 + rnd() * 0.16;
-        const st = 0.94 + rnd() * 0.16, mir = rnd() < 0.5 ? -1 : 1;
-        const w1 = rnd() * TAU, w2 = rnd() * TAU, wa = 0.03 + rnd() * 0.04;
+        let st = 0.94 + rnd() * 0.16, mir = rnd() < 0.5 ? -1 : 1;
+        let w1 = rnd() * TAU, w2 = rnd() * TAU, wa = 0.03 + rnd() * 0.04;
+        // The draws above are kept so that craters in sand fall as before.
+        if (blast && cell === 3) ({ kind, a, r, st, mir, w1, w2, wa, ground } = blast.lay(x, z, r0, ground));
+        const c = Math.cos(a), s = Math.sin(a);
         for (let j = 0, v = n * V; j <= G; j++) for (let i = 0; i <= G; i++, v++) {
           const u = (i / G) * 2 - 1, w = (j / G) * 2 - 1;
           // A gentle warp, so no two outlines quite agree.
@@ -573,7 +580,7 @@
         }
         for (const at of attrs) { at.addUpdateRange(n * V * at.itemSize, V * at.itemSize); at.needsUpdate = true; }
         const me = { x, z, r, st, mir, c, s, kind, t: born, n: laid, k: 0, d: 0, over: [] };
-        const rim = r * KINDS[kind].R * (KINDS[kind].rock ? 1.6 : 1);
+        const rim = r * (kind >= KINDS.length ? D.FPBlastMark.rim(kind) : KINDS[kind].R * (KINDS[kind].rock ? 1.6 : 1));
         for (let o = 0; o < MAX; o++) {
           const old = spots[o];
           if (!old || o === n || ageOf(old) >= 1) continue;
@@ -584,7 +591,7 @@
           if (old.over.length > CUTS) { old.over.sort((p, q) => p.w - q.w); old.over.length = CUTS; }
           writeCuts(o);
           // One dug over almost wholly gives way.
-          if (d + old.r * KINDS[old.kind].R * 0.9 < rim * 1.05 && !going.some((e) => e[0] === o)) going.push([o, old.n, 0]);
+          if (d + old.r * (old.kind >= KINDS.length ? KINDS[5].R : KINDS[old.kind].R) * 0.9 < rim * 1.05 && !going.some((e) => e[0] === o)) going.push([o, old.n, 0]);
         }
         spots[n] = me;
         writeCuts(n);
