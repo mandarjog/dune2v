@@ -186,6 +186,7 @@
       if (q.hl && Math.hypot(q.x - e[12], q.z - e[14]) < q.hl + 6) near.push(q);
     }
     const lead = (s.mates && s.mates[0]) || s;
+    if (crowd && D.FPShock && D.FPShock.on) D.FPShock.wrecksAbout(lead.field, e[12], e[14], near);
     const F = D.FPDetour && terrain ? D.FPDetour.read(terrain, 'ground', lead.field) : null;
     const stones = F ? F.near(e[12], e[14], 5, []) : [];
     if (!others.length && !near.length && !stones.length) return null;
@@ -213,7 +214,7 @@
       // Thrown along the shell's flight and outward from where it burst.
       const e = toWorld.elements, ox = e[12] - B.x, oz = e[14] - B.z, l = Math.hypot(ox, oz);
       if (l > 0.3) {
-        const k = dx || dz ? Math.min(1.6, 0.45 + l * 0.25) : 1;
+        const k = dx || dz ? (D.FPShock && D.FPShock.on && D.FPIdle && D.FPIdle.hulls ? Math.min(3, 0.45 + l * 0.4) : Math.min(1.6, 0.45 + l * 0.25)) : 1;
         dx += (ox / l) * k; dz += (oz / l) * k;
       }
     }
@@ -221,7 +222,7 @@
     if (l < 1e-3) return { kind: B.kind, power: B.power, dx: 0, dz: 0 };
     const v = new THREE.Vector3(dx / l, 0, dz / l).transformDirection(inv);
     const m = Math.hypot(v.x, v.z) || 1;
-    return { kind: B.kind, power: B.power * (B.kind === 'blast' ? Math.max(0.6, 1 - Math.hypot(toWorld.elements[12] - B.x, toWorld.elements[14] - B.z) / 25) : 1), dx: v.x / m, dz: v.z / m };
+    return { out: B.kind === 'blast' && !!D.FPShock && D.FPShock.on && !!D.FPIdle && !!D.FPIdle.hulls, kind: B.kind, power: B.power * (B.kind === 'blast' ? Math.max(0.6, 1 - Math.hypot(toWorld.elements[12] - B.x, toWorld.elements[14] - B.z) / 25) : 1), dx: v.x / m, dz: v.z / m };
   }
 
   function beginFall(s, set, terrain, live) {
@@ -240,7 +241,8 @@
 
     const speed = s.cur === 'rifle-run' || s.cur === 'rifle-walk' ? s.mps || 0 : 0;
     // How far down on his belly he was.
-    const gnd = s.idle && s.idle.fight && s.idle.fight.w > 0.5 && s.idle.fight.gnd, belly = gnd ? gnd.u : 0;
+    const gnd = s.idle && s.idle.fight && s.idle.fight.w > 0.5 && s.idle.fight.gnd, belly = Math.max(gnd ? gnd.u : 0, s.idle && s.idle.shock && D.FPShock ? D.FPShock.belly(s) : 0);
+    const supine = !!(s.idle && s.idle.shock && D.FPShock && D.FPShock.supine(s));
     if (s.idle && D.FPIdle) D.FPIdle.release(s);
     if (live && D.FPGrip) D.FPGrip.fall(s);
     if (s.mixer) { delete s.mixer.update; s.mixer.stopAllAction(); }
@@ -262,7 +264,7 @@
     let own = null;
     if (live && D.FPFall && D.FPFall.on && (fromP.y >= 0.4 || belly > 0)) {
       const inv0 = toWorld.clone().invert();
-      own = D.FPFall.plan({ three: THREE, off, from, fromP, speed: belly > 0.3 ? 0 : speed, belly, g, blow: blowOn(s, toWorld, inv0), room: roomAbout(s, toWorld, inv0, terrain) });
+      own = D.FPFall.plan({ three: THREE, off, from, fromP, speed: belly > 0.3 ? 0 : speed, belly, supine, g, blow: blowOn(s, toWorld, inv0), room: roomAbout(s, toWorld, inv0, terrain) });
       s.fell = own.kind;
     }
 

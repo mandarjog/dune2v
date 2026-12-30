@@ -180,14 +180,16 @@
     // Where he ends: chest flat, cheek to the ground, arms fallen loose.
     const yaw = Math.atan2(along.x, along.z), side = coin();
     const Q1 = off.map(Q);
-    Q1[0].setFromAxisAngle(Y, yaw + rnd(-0.1, 0.1)).multiply(Q().setFromAxisAngle(K.X, Math.PI / 2)).multiply(Q().setFromAxisAngle(Y, side * rnd(0, 0.25)));
+    // Knocked onto his back already, he stays face up.
+    const supine = !!c.supine;
+    Q1[0].setFromAxisAngle(Y, yaw + (supine ? Math.PI : 0) + rnd(-0.1, 0.1)).multiply(Q().setFromAxisAngle(K.X, supine ? -Math.PI / 2 : Math.PI / 2)).multiply(Q().setFromAxisAngle(Y, side * rnd(0, 0.25)));
     bend(Q1[1], -0.02, 0, rnd(-0.1, 0.1)); bend(Q1[2], -0.04, rnd(-0.15, 0.15), rnd(-0.1, 0.1));
     const look = side * rnd(0.9, 1.25);
     bend(Q1[3], -0.05, look * 0.4, 0); bend(Q1[4], -0.1, look * 0.6, rnd(-0.15, 0.15));
     const P1 = V().set(fromP.x + dx * go, 0.15, fromP.z + dz * go);
     const W1 = off.map(V), WQ1 = off.map(Q);
     fk(Q1, P1, W1, WQ1);
-    const dir = (a, o, sg) => V().addScaledVector(along, -Math.cos(a)).addScaledVector(left, Math.sin(a) * sg * o);
+    const dir = (a, o, sg) => V().addScaledVector(along, -Math.cos(a)).addScaledVector(left, Math.sin(a) * sg * o * (supine ? -1 : 1));
     for (const [b, sg, arm] of [[5, 1, true], [8, -1, true], [11, 1, false], [14, -1, false]]) {
       const l1 = off[b + 1].length(), l2 = off[b + 2].length(), r1 = off[b + 1].clone().normalize(), r2 = off[b + 2].clone().normalize();
       const hinge = V().set(arm ? 1 : -1, 0, 0);
@@ -201,12 +203,13 @@
       const u1 = E.clone().sub(S).normalize(), u2 = H.clone().sub(E).normalize();
       // Hinge across the limb, on the side the joint bends.
       const d = H.clone().sub(S).normalize(), e = u1.clone().addScaledVector(d, -u1.dot(d));
+      if (supine && !arm) e.set(0, 1, 0).addScaledVector(d, -d.y);
       if (e.lengthSq() < 1e-4) e.copy(left).multiplyScalar(sg);
       const n = V().crossVectors(d, e.normalize()).normalize();
       frame(WQ1[b], r1, hinge, u1, n); frame(WQ1[b + 1], r2, hinge, u2, n);
       Q1[b].copy(WQ1[UP[b]]).invert().multiply(WQ1[b]);
       Q1[b + 1].copy(WQ1[b]).invert().multiply(WQ1[b + 1]);
-      if (arm) bend(Q1[b + 2], 0.2, 0, 0); else bend(Q1[b + 2], 0.9, 0, 0);
+      if (arm) bend(Q1[b + 2], 0.2, 0, 0); else bend(Q1[b + 2], supine ? 0.2 : 0.9, 0, 0);
     }
     const fallT = blast ? 0.5 : rnd(0.32, 0.45), dur = fallT + 0.45;
     const n = Math.ceil(dur * HZ) + 2, tq = new Float32Array(n * NB * 4), tp = new Float32Array(n * 3);
@@ -232,7 +235,7 @@
       P.toArray(tp, i * 3);
     }
     const v = blast ? 1.4 : 0.5;
-    return { q: tq, p: tp, n, dur, land: fallT, kind: blast ? 'blast' : 'slump', prone: true, go, dx, dz, vx: dx * v, vz: dz * v, vy: blast ? 1.2 : 0.2, F: { from: 0, rush: [0, 0, 1], to: (n - 1) / HZ, lift: 0, fwd: true } };
+    return { q: tq, p: tp, n, dur, land: fallT, kind: blast ? 'blast' : 'slump', prone: !supine, go, dx, dz, vx: dx * v, vz: dz * v, vy: blast ? 1.2 : 0.2, F: { from: 0, rush: [0, 0, 1], to: (n - 1) / HZ, lift: 0, fwd: !supine } };
   }
 
   function plan(c) {
@@ -283,7 +286,7 @@
           for (let s = -0.7; s <= 0.75; s += 0.35) r = Math.min(r, c.room(fromP.x + ux * (g + s), fromP.z + uz * (g + s)));
           for (let s = 0.4; s < g - 0.7; s += 0.5) r = Math.min(r, c.room(fromP.x + ux * s, fromP.z + uz * s, true) + 0.1);
           // Momentum is shed only when there is no way round.
-          const sc = Math.min(r, 0.4) * 6 - Math.abs(o) * (go > 1 ? 0.7 : 0.9) - (1 - k) * (go > 1 ? 3.2 : 1.2);
+          const sc = Math.min(r, 0.4) * 6 - Math.abs(o) * (go > 1 ? (B && B.out ? 2.4 : 0.7) : 0.9) - (1 - k) * (go > 1 ? 3.2 : 1.2);
           if (sc > best) { best = sc; ba = a; bg = g; }
           if (r >= 0.4) break;
         }

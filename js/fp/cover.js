@@ -253,7 +253,7 @@
     const W = game && game.wrecks && game.wrecks.list;
     if (W) for (let i = 0; i < W.length; i++) {
       const r = W[i].key, v = r && r.v;
-      if (!v || !v.obj || !v.u || r.sink >= SOLID || r.out || r.age < 1.5 || r.left < 6) continue;
+      if (!v || !v.obj || !v.u || r.sink >= SOLID || r.out || r.age < 1.5 || r.left < 6 || (D.FPShock && D.FPShock.hot(r))) continue;
       const p = v.obj.position;
       if (Math.abs(p.x - q.px) > 12 || Math.abs(p.z - q.pz) > 12) continue;
       const o = wreckShape(r);
@@ -1094,6 +1094,12 @@
     duck(C, rr(0.8, 1.4), delay + rr(0, 0.15) + m.i * 0.12);
     return true;
   }
+  /** A big blast: everyone behind cover gets down, whatever his mate does. */
+  function brace(m, t, delay) {
+    const C = m.cover;
+    if (!C || !C.on || !C.there) return;
+    if (C.duckFor > 0) C.duckFor = Math.max(C.duckFor, t); else duck(C, t, delay);
+  }
   /** One man of a squad keeps watch while the other is down behind cover. */
   function mateDown(m) {
     for (const s of m.ss) { const c = s !== m.s && s.idle && s.idle.cover; if (c && c.on && (c.duckFor > 0 || c.loading || c.duck > 0.3)) return true; }
@@ -1216,7 +1222,7 @@
   }
 
   const api = (D.FPCover = {
-    on: true, steady: true, REACH, stats, squad, move, stance, holds, stepping, muzzle, seeking, face, flinch, fired, step, body, tucked, tilt, reset, forget,
+    on: true, steady: true, REACH, stats, squad, move, stance, holds, stepping, muzzle, seeking, face, flinch, brace, fired, step, body, tucked, tilt, reset, forget,
     count: () => taken.size,
     /** For inspection: hold a man ducked (1), out (0), or let him be (undefined). */
     pin(s, v) { if (s.idle && s.idle.cover) s.idle.cover.pin = v; },

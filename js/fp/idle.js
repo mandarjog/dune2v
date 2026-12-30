@@ -805,6 +805,7 @@
     if (m.dodge) m.dodge.on = m.dodge.rock = false;
     if (m.rock) D.FPDetour.reset(m.rock);
     if (D.FPCover) D.FPCover.reset(m);
+    if (m.shock) D.FPShock.reset(m);
     m.low = 0; m.rest = null; m.act = null; m.w = 0; m.planted = false; m.tilt = 0;
     if (m.gait) m.gait.w = 0;
     m.rush = 0;
@@ -841,7 +842,7 @@
         m.x = m.tx = X * c - Z * sn; m.z = m.tz = X * sn + Z * c;
         h.position.x = m.x; h.position.z = m.z; moved = true;
       }
-      if ((q.busy || (g && g.go)) && m.low <= 0.3 && !(m.fight && m.fight.gnd && m.fight.gnd.u > 0.12 && !(g && g.go))) {
+      if ((q.busy || (g && g.go)) && m.low <= 0.3 && !(m.fight && m.fight.gnd && m.fight.gnd.u > 0.12 && !(g && g.go)) && !(m.shock && m.shock.held && m.shock.on)) {
         const was = m.yaw;
         comeRound(m, m.tyaw, g, g ? g.go : q.moving, dt);
         if (m.yaw !== was) { h.rotation.y = m.yaw; moved = true; }
@@ -853,7 +854,8 @@
   function stepMan(m, dt, q, near) {
     m.clock += dt;
     const g = m.dodge && m.dodge.on ? m.dodge : null;
-    const busy = q.busy || !!(g && g.go), alert = q.alert > 0 && !busy;
+    const struckBy = !!(m.shock && m.shock.held && m.shock.on);
+    const busy = q.busy || struckBy || !!(g && g.go), alert = q.alert > 0 && !busy;
     const moving = g ? g.go : q.moving;
     if (busy || alert) { m.calm = 0; if (m.act) { m.act = null; m.wait = rr(0.5, 2.5); } m.down = false; m.tx = g ? m.x : m.homeX; m.tz = g ? m.z : m.homeZ;
       m.tyaw = alert ? clamp(wrap(faceTo(m, q.tx, q.tz)), -1.2, 1.2) : moving ? (g ? g.yaw : 0) : m.cover && m.cover.on ? D.FPCover.face(m, m.homeYaw) : m.homeYaw; }
@@ -929,7 +931,8 @@
       m.sp = 0;
       if (d <= 0.01) { m.x = m.tx; m.z = m.tz; if (m.fight && m.fight.gnd) m.fight.gnd.lag = false; }
     }
-    if (m.fight && m.fight.gnd && m.fight.gnd.u > 0.12 && !(g && g.go)) m.spin = 0; // no pivoting on his belly
+    if (struckBy) { m.tyaw = m.yaw; m.spin = 0; } // thrown where the blast sends him
+    else if (m.fight && m.fight.gnd && m.fight.gnd.u > 0.12 && !(g && g.go)) m.spin = 0; // no pivoting on his belly
     else if (busy && m.low <= 0.3 && dt > 0) {
       comeRound(m, goal, g, moving, q.pre ? Math.max(0, dt - q.pre) : dt);
     } else if (m.low <= 0 || urgent) {
@@ -1195,6 +1198,7 @@
 
   /** A shell bursts; (dx, dz) points away from it in asset space. */
   function cower(m, dx, dz, k) {
+    if (m.shock && m.shock.on) k *= 0.35; // his whole body is answering already
     const r = reactor(m);
     knock(r, DUCK, k);
     knock(r, JOLTX, dx * 0.12 * k);
@@ -2191,7 +2195,12 @@
   function flashAt(q, lead) {
     const m = lead.idle, F = m.fight, p = q.muzzle.position;
     if (q.mzy === undefined) q.mzy = p.y;
-    if (!F || F.w <= 0 || !F.held) { p.x = m.x + q.mzx; p.y = q.mzy; p.z = m.z + q.mzz; }
+    if (m.shock && m.shock.on && m.shock.w > 0 && !(F && F.w > 0 && F.held)) {
+      const f = fighter(m), w = m.shock.w;
+      barrelEnd(m, f);
+      p.x = lerp(m.x + q.mzx, toRootX(m, f.tip.x, f.tip.z), w); p.z = lerp(m.z + q.mzz, toRootZ(m, f.tip.x, f.tip.z), w);
+      p.y = lerp(q.mzy, lead.holder.position.y + f.tip.y * lead.holder.scale.y, w);
+    } else if (!F || F.w <= 0 || !F.held) { p.x = m.x + q.mzx; p.y = q.mzy; p.z = m.z + q.mzz; }
     else {
       const h = lead.holder, w = F.k;
       if (m.posed) barrelEnd(m, F);
@@ -2391,6 +2400,7 @@
   function wantsProne(m, F, q) {
     if (!proneOn() || F.pin || q.dist > PRONE_IN || (m.cover && (m.cover.on || m.cover.back))) return false;
     if (q.cover && D.FPCover.seeking(m, q)) return false;
+    if (m.shock && m.shock.held) return false;
     const G = proneOf(m, F);
     if (G.cool > 0) return false;
     const o = mateOf(m), og = o && o.fight.gnd;
@@ -2411,14 +2421,21 @@
   }
 
   /** Caught in the open by a burst or a stream of fire: throw down, or hug the ground if already there. */
-  function takeCover(m, k, delay) {
+  function takeCover(m, k, delay, burst) {
+    if (m.shock && m.shock.held) return;
+    if (burst && D.FPShock && D.FPShock.on && D.FPIdle.hulls) {
+      // Bursts are answered by D.FPShock. Men already down hug the ground, and no longer stay pinned.
+      const G = m.fight && m.fight.gnd;
+      if (G && G.u > 0.5 && !m.hold) G.hug = Math.max(G.hug, rr(0.8, 1.4) * k);
+      return;
+    }
     if (m.cover && m.cover.on && D.FPCover.flinch(m, k, delay)) return;
     if (!proneOn() || !m.s.holder.visible) return;
     const q = m.ss[0].squadIdle;
     if (!q || q.moving || q.dist > PRONE_IN || (m.dodge && m.dodge.on && m.dodge.go) || m.low > 0.05 || m.hold) return;
     const F = fighter(m), G = proneOf(m, F);
     if (F.pin && !G.pin) return;
-    if (G.u > 0.5 || G.want) { G.hug = Math.max(G.hug, rr(0.8, 1.6) * k); if (!G.keep) G.lie = Math.max(G.lie, rr(1.5, 3)); return; }
+    if (G.u > 0.5 || G.want) { G.hug = Math.max(G.hug, rr(0.8, 1.6) * k); if (!G.keep && !(D.FPShock && D.FPShock.on)) G.lie = Math.max(G.lie, rr(1.5, 3)); return; }
     if (G.cool > 0 || G.u > 0) return;
     for (const o of m.ss) { const og = o !== m.s && o.idle && o.idle.fight && o.idle.fight.gnd; if (og && og.want) k *= 0.5; }
     if (rnd() > k * (0.55 + G.nerve * 0.6)) { G.cool = rr(2, 4); return; }
@@ -2464,7 +2481,7 @@
         const R = 13 * e.blast;
         if (d > R * 1.6) continue;
         q.heat = Math.min(4, q.heat + 1.5);
-        if (d < R) for (const s of ss) takeCover(s.idle, clamp(1.2 - d / R, 0.25, 0.95), 0.05 + d / 60);
+        if (d < R) for (const s of ss) takeCover(s.idle, clamp(1.2 - d / R, 0.25, 0.95), 0.05 + d / 60, true);
       }
     }
     q.pseq = battle.seq;
@@ -3184,6 +3201,9 @@
     }
   }
 
+  // What D.FPShock borrows to move and pose a man.
+  const SHOCK = { three: () => T, K: () => K, rot, place, solve, gunFrame, keepPose, dodger, tip, reachTo, stride, PARENT };
+
   D.FPIdle = {
     three: null,
     prone: true, // men go to ground and run low under fire, where hulls are known
@@ -3269,6 +3289,7 @@
       q.ter = terrain; q.dist = life;
       if (proneOn()) { if (fresh) { q.pseq = undefined; q.heat = 0; } underFire(ss, q, u, q.hurtNow, dt); }
       if (D.FPCover) D.FPCover.squad(ss, q, u, game, hulls, rockL, folk, dt, fresh, dodger, dist);
+      if (D.FPShock) D.FPShock.squad(ss, q, u, game, hulls, rockL, folk, dt, fresh, SHOCK, dist);
       q.aside = false;
       let away = false;
       for (const s of ss) {
@@ -3276,11 +3297,12 @@
         if (!s.holder.visible) {
           if (m.w > 0 || m.posed) { restore(m); home(m); m.down = false; }
           calm(m);
+          if (m.shock && (m.shock.on || m.shock.held)) D.FPShock.reset(m);
           if (m.dodge && m.dodge.on) home(m);
           continue;
         }
         restore(m);
-        const shel = !!q.cover && D.FPCover.move(m, q, dt);
+        const shel = (!!m.shock && D.FPShock.move(m, q, dt)) || (!!q.cover && D.FPCover.move(m, q, dt));
         const aside = shel || skirt(m, q, dt, fresh, fresh && !!lead.afar && !!lead.afar.walked);
         // A way round stones rides along with the root, so distant squads keep their sparser pace.
         if (aside && m.dodge.go && !m.dodge.rock && !shel) q.aside = true;
@@ -3306,11 +3328,12 @@
         leadTurn(m, dt, q);
         if (fights) fightApply(m);
         react(m, dt, q);
+        if (m.shock && m.shock.on) D.FPShock.pose(m, q, dt);
         if (D.FPGrip && s.grip && (s.grip.on || dist < 130)) {
           // Which hands hold the rifle, for the fingers drawn round it.
           const F = m.fight, fk = fights && F.k > 0 ? F.k : 0, iw = m.w > 0 ? ease(m.w) : 0;
           const l = lerp(1, Math.max(m.P[C.onGun], m.rest === 'sit' ? m.P[C.hold + 1] : 0), iw), r = lerp(1, 1 - ((F && F.offR) || 0), fk);
-          D.FPGrip.step(s, dt, lerp(l, 1 - ((F && F.offL) || 0), fk), r, 1 - r);
+          D.FPGrip.step(s, dt, lerp(l, 1 - ((F && F.offL) || 0), fk) * (m.shock && m.shock.on ? 1 - m.shock.offL : 1), r, 1 - r);
         }
       }
       q.pre = 0;
@@ -3410,6 +3433,7 @@
       if (!m) return;
       m.gone = true;
       if (D.FPCover) D.FPCover.reset(m);
+      if (m.shock) D.FPShock.reset(m);
       if (m.folk) folk.delete(m.folk);
       easeOut(m); restore(m); unmount(m); calm(m);
       m.w = 0; m.low = 0;
