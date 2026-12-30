@@ -2609,6 +2609,11 @@
     const low = Math.min(...hi.treads[0].pts.map((q) => q[1]));
     const grip = hi.treads[0].pts.filter((q) => q[1] < low + 0.2).map((q) => q[0]);
     root.userData = Object.assign({ key, peek: built.get(key).peek || null, grip: [Math.min(...grip), Math.max(...grip)], tread: hi.treads[0].x, treadW: hi.treads[0].w, model: BUILD[id][type][0], nation: id, vents: hi.vents, exhaust: hi.exhaust, staff: hi.staff, flag: flag.toArray(), half: (box.max.x - box.min.x) / 2 }, hi.info);
+    if (piloted && D.FPOwnHull) {
+      // The tank being driven gets richer tracks and fittings, laid around its numbers.
+      if (lazy && D.FPOwnHull.fits(id, type)) while (!D.FPNumbers.prepare(key, root.userData, spotSource(root), 3)) yield;
+      yield* D.FPOwnHull.dressing(THREE, root, { id, type, N: livery(id), treads: hi.treads, spots: () => numberSpots(root) });
+    }
     return root;
   }
 

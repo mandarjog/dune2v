@@ -112,7 +112,7 @@
             float w = sin(dot(p, vec2(0.9, -1.3)));
             return (a * cos(dot(p, a) + w * 1.5) * 0.4 + b * cos(dot(p, b) + 1.7 - w) * 0.3 + c * cos(dot(p, c) + w * 2.0) * 0.1 + d * cos(dot(p, d) + 4.0) * 0.08);
           }`;
-  const GROUND_BODY = `
+  let GROUND_BODY = `
           float kind = floor(vS.x + 0.5);
           vec3 col = diffuseColor.rgb;
           vec2 uv = vMapUv;
@@ -712,6 +712,7 @@
     });
   }
 
+  let shod = false;
   function material(scheme) {
     const T = D.FPAssets.tex.ww1;
     const m = new THREE.MeshStandardMaterial({
@@ -770,6 +771,7 @@
     }
     const ground = !!scheme.ground;
     if (ground) {
+      if (D.FPOwnHull && !shod) (GROUND_BODY = D.FPOwnHull.finish(GROUND_BODY)), (shod = true);
       U.vary = m.userData.vary = { value: new THREE.Vector4(0, 0, 0.5, 0.5) };
       const W = D.FPAssets.tex.ww1wear || {}, M = D.FPAssets.tex.ww1mud || {};
       U.tWear = { value: W.arm || U.tDet.value };
