@@ -161,4 +161,36 @@ describe('sky held back around buildings and hulls in flight', () => {
     assert.equal(A.building('void main(){}', b), 'void main(){}');
     A.leave();
   });
+
+  it('bakes the same field ahead of a flight, in slices, and bakes anew what changed since', () => {
+    const fresh = () => { const f = require.resolve(path.join(__dirname, '..', 'js', 'fp', 'airshade.js')); delete require.cache[f]; require(f); return D.AirShade; };
+    const list = () => [bld(1, 10, 10), bld(2, 12, 10, { type: 'low' })];
+    const take = (S, buildings) => {
+      const camera = new THREE.PerspectiveCamera(70, 1.6, 1, 5000), K = kind();
+      S.enter(THREE, { game: { buildings }, world: W, scene: new THREE.Scene(), camera, budget: 1e9 });
+      S.begin(); S.hull(K, new THREE.Matrix4().setPosition(50, 2, 60));
+      const { cur, U: u } = S.debug();
+      const out = { tiles: [...cur.tiles.values()].map((t) => [t.key, Array.from(t.cur)]), hulls: Buffer.from(u.tShH.value.image.data).toString('base64') };
+      S.leave();
+      return out;
+    };
+    const units = new Map([[1, { obj: { crowd: { K: kind() } } }]]);
+    try {
+      const want = take(fresh(), list());
+      assert.ok(want.tiles.length > 0);
+      const S = fresh(), game = { buildings: list() };
+      let slices = 0;
+      while (!S.prepare(THREE, W, game, units, 0)) slices++;
+      assert.ok(slices > 10 && S.stats.models === 1 && S.debug() === null);
+      assert.equal(S.probe(W).length, 1);
+      assert.deepEqual(take(S, list()), want);
+      assert.deepEqual(take(S, list()), want, 'and again on the next flight');
+      // Cut short, or overtaken by a new building.
+      const T = fresh();
+      for (let i = 0; i < 8; i++) T.prepare(THREE, W, game, units, 0);
+      assert.deepEqual(take(T, list()), want);
+      const more = () => list().concat(bld(3, 10, 12));
+      assert.deepEqual(take(S, more()), take(fresh(), more()));
+    } finally { D.AirShade = A; }
+  });
 });

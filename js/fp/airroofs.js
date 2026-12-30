@@ -441,9 +441,9 @@
     const g = new THREE.BufferGeometry();
     for (const name in src.attributes) {
       const A = src.attributes[name], w = A.itemSize, out = new Float32Array((kept + n1) * w);
-      if (keep) keep.forEach((i, k) => out.set(A.array.subarray(i * w, (i + 3) * w), k * 3 * w));
+      if (keep) { const from = A.array, n3 = 3 * w; for (let k = 0; k < keep.length; k++) for (let q = 0, s = keep[k] * w, o = k * n3; q < n3; q++) out[o + q] = from[s + q]; }
       else out.set(A.array);
-      if (n1 && B[name]) out.set(B[name], kept * w);
+      if (n1 && B[name]) { const more = B[name], o = kept * w; for (let i = 0; i < more.length; i++) out[o + i] = more[i]; }
       g.setAttribute(name, new THREE.BufferAttribute(out, w));
     }
     if (roof && src.attributes.bPart) {
@@ -470,8 +470,22 @@
 
   /** Highest surface over each cell of the model's plan. */
   function heights(L, lists, lo = 1, hi = 1e9) {
-    const ext = Math.max(L.w, L.d) + 2, cell = ext / CELL, H = new Float32Array(CELL * CELL);
-    for (const P of lists) for (let i = 0; i < P.length; i += 9) {
+    const F = plan(L);
+    for (const P of lists) raise(F, P, 0, P.length, lo, hi);
+    return F;
+  }
+  /** The same, resting now and then. */
+  function* raising(L, lists, lo = 1, hi = 1e9) {
+    const F = plan(L), PIECE = 9 * 5000;
+    for (const P of lists) for (let i = 0; i < P.length; i += PIECE) { raise(F, P, i, Math.min(P.length, i + PIECE), lo, hi); yield; }
+    return F;
+  }
+  function plan(L) {
+    const ext = Math.max(L.w, L.d) + 2;
+    return { H: new Float32Array(CELL * CELL), ext, cell: ext / CELL };
+  }
+  function raise({ H, ext, cell }, P, from, to, lo, hi) {
+    for (let i = from; i < to; i += 9) {
       const ax = (P[i] + ext / 2) / cell, az = (P[i + 2] + ext / 2) / cell, bx = (P[i + 3] + ext / 2) / cell - ax, bz = (P[i + 5] + ext / 2) / cell - az, cx = (P[i + 6] + ext / 2) / cell - ax, cz = (P[i + 8] + ext / 2) / cell - az;
       const d = bx * cz - cx * bz, top = Math.max(P[i + 1], P[i + 4], P[i + 7]);
       if (top < lo || Math.min(P[i + 1], P[i + 4], P[i + 7]) > hi) continue;
@@ -492,7 +506,6 @@
         if (y > H[j * CELL + c]) H[j * CELL + c] = y;
       }
     }
-    return { H, ext, cell };
   }
 
   function blur(src, r) {
@@ -514,9 +527,22 @@
   }
 
   /** R: height of the deck each cell belongs to. G, B: tight and wide shade from what stands on it. A: soot. */
-  function bake(L, F) {
+  const whole = (job) => { for (;;) { const s = job.next(); if (s.done) return s.value; } };
+  const bake = (L, F) => whole(baking(L, F));
+  function* baking(L, F) {
     if (slots >= COLS * COLS || !L.blocks.length) return null;
-    const { H, ext, cell } = F, n = CELL * CELL;
+    const { ext, cell } = F, { deck, occ } = decks(L, F);
+    yield;
+    const tight = blur(occ, Math.max(1, Math.round(0.45 / cell)));
+    yield;
+    const wide = blur(occ, Math.max(2, Math.round(1.5 / cell)));
+    yield;
+    // Another layout may have taken the last slot meanwhile.
+    if (slots >= COLS * COLS) return null;
+    return store(L, ext, cell, deck, tight, wide);
+  }
+  function decks(L, { H, ext, cell }) {
+    const n = CELL * CELL;
     const deck = new Float32Array(n), occ = new Float32Array(n);
     const blocks = L.blocks.slice().sort((a, b) => a.bh - b.bh);
     for (const B of blocks) {
@@ -529,7 +555,9 @@
         occ[k] = Math.max(0, Math.min(1, (H[k] - y - 0.12) / 0.9));
       }
     }
-    const tight = blur(occ, Math.max(1, Math.round(0.45 / cell))), wide = blur(occ, Math.max(2, Math.round(1.5 / cell)));
+    return { deck, occ };
+  }
+  function store(L, ext, cell, deck, tight, wide) {
     const tex = roofAtlas(), data = tex.image.data, ox = (slots % COLS) * CELL, oy = Math.floor(slots / COLS) * CELL;
     slots++;
     for (let j = 0; j < CELL; j++) for (let i = 0; i < CELL; i++) {
@@ -709,7 +737,7 @@
     windtrap: ['handler', 'duct', 'rack', 'cooler', 'vents', 'hatch', 'cooler', 'duct', 'vents'],
   };
 
-  function furnish(K, C, L, B, F, R, blocks, variant) {
+  function* furnish(K, C, L, B, F, R, blocks, variant) {
     const G = floorOf(B, F, blocks);
     const menu = (MENU[L.type] || ['light', 'handler', 'cooler', 'duct', 'vents', 'hatch']).slice();
     const cols = [C.grey, C.cream, C.olive, C.clad];
@@ -727,6 +755,7 @@
       }
     }
     if (best && best.length > 5 && G.hx * G.hz > 30) for (const [x, z] of best) { K.box(C.paver, 0.8, 0.05, 0.8, x, G.y, z); G.take(x, z, 0.8, 0.8); }
+    yield;
     if (variant) menu.reverse();
     const area = G.hx * G.hz * 4;
     let budget = Math.min(menu.length, Math.max(3, Math.round(area / 11)));
@@ -744,6 +773,7 @@
         G.take(x, z, w, d);
         budget--; done = true;
       }
+      yield;
     }
     // Fill what is left with smaller fittings.
     let more = Math.round(area / 25) + 2;
@@ -846,10 +876,11 @@
   }
 
   const works = (L) => !!D.AirWorks && D.AirWorks.has(L.type);
-  function build(L, obj, variant) {
-    const t0 = performance.now();
+  /** Lays out one model, resting between its stages. `took` tells the time spent on it so far. */
+  function* build(L, obj, variant, took) {
     if (works(L)) {
-      const V = D.AirWorks.build({ THREE, merge, blank, heights, bake }, L, variant), ms = performance.now() - t0;
+      const T = { THREE, merge, blank, heights, bake, raising, baking };
+      const V = D.AirWorks.steps ? yield* D.AirWorks.steps(T, L, variant, took) : D.AirWorks.build(T, L, variant), ms = took();
       stats.built++; stats.ms += ms; stats.worst = Math.max(stats.worst, ms); stats.tris += V.tris;
       return V;
     }
@@ -884,18 +915,20 @@
         blocks.push({ x: u.x, z: u.z, hx: r + 0.4, hz: r + 0.4 });
       }
       V.gear.push({ path: [i, 0, 0], g: merge(blank(g), J.out.get(M.bsteel)) });
+      yield;
     }
 
 
-    if (L.crane) crane(K, C, L, obj, V);
+    if (L.crane) { crane(K, C, L, obj, V); yield; }
 
     for (const B of L.blocks) {
       coping(K, C, B);
       if (factory) continue;
       // Only what rises from the deck itself is in the way.
       const y = BASE + B.bh + 0.2;
-      furnish(K, C, L, B, heights(L, src, y + 0.12, y + 2.2), R, blocks, variant);
+      yield* furnish(K, C, L, B, yield* raising(L, src, y + 0.12, y + 2.2), R, blocks, variant);
     }
+    yield;
 
     // Windtrap mouths stand open over their fans.
     if (L.funnels.length) {
@@ -912,6 +945,7 @@
           K.bar(C.iron, [x, y + 5.1, z], [x + Math.cos(a) * 2.3, y + 5.1, z + Math.sin(a) * 2.3], 0.14, 0.14);
         }
         for (const [r, yy] of [[1.7, 2], [2.2, 4.5]]) K.lathe(C.galv, x, y + yy, z, [[r - 0.05, -0.14], [r + 0.16, -0.08], [r + 0.18, 0.06], [r, 0.14]], 28);
+        yield;
       }
     }
 
@@ -947,6 +981,7 @@
         // Gutter along the eave and a flashing at each gable.
         K.box(C.iron, 0.4, 0.16, sl, tx - sw / 2 - 0.15, ry + 0.36, 0);
         for (const s of [-1, 1]) slope(C.galv, tx, -sw / 2, sw / 2, s * (sl / 2) - 0.1, s * (sl / 2) + 0.1, 0.03, 0.12);
+        yield;
       }
     }
 
@@ -970,6 +1005,7 @@
       const a = R() * TAU, p = dome(a, 0.75, 0);
       K.post(C.steel, p[0], p[1] - 0.2, p[2], 0.4, 0.4, 0.4, 12);
       K.post(C.galv, p[0], p[1] + 0.2, p[2], 0.06, 0.46, 0.46, 12);
+      yield;
     }
     for (let i = 0; i < (L.silos.length === 2 ? 1 : 0); i++) for (let j = i + 1; j < L.silos.length; j++) {
       const A = L.silos[i], B = L.silos[j];
@@ -1010,16 +1046,20 @@
 
     if (!K.n && !V.gear.length) return null;
     const lists = src.concat([...K.out.values()].map((b) => b.position));
-    const roof = bake(L, heights(L, lists));
+    yield;
+    const roof = yield* baking(L, yield* raising(L, lists));
+    yield;
     const face = D.AirFacade ? D.AirFacade.add(L, variant, K) : null;
-    L.body.children.forEach((o, i) => {
+    yield;
+    for (const o of L.body.children) {
       const B = K.out.get(o.material), crude = L.crane && o.geometry.userData.crude;
       const cut = crude ? (P, N, i) => crude.some(([s0, c]) => i / 3 >= s0 && i / 3 < s0 + c) : V.cut && o.material.userData.aux ? V.cut : null;
       V.swap.push(B || cut || (roof && o.geometry.attributes.bPart) ? merge(o.geometry, B, cut, roof) : null);
-    });
+      yield;
+    }
     if (face) D.AirFacade.finish(L, V, face);
     V.tris = K.n / 3;
-    const ms = performance.now() - t0;
+    const ms = took();
     stats.built++; stats.ms += ms; stats.worst = Math.max(stats.worst, ms); stats.tris += V.tris;
     return V;
   }
@@ -1060,7 +1100,28 @@
   // Elevations of the walls lie in rows of their own past the roofs (js/fp/airfacade.js).
   const walls = { atlas: roofAtlas, cell: CELL, reserve: (n) => (COLS * COLS + spare + n > COLS * rows ? -1 : (spare += n, COLS * COLS + spare - n)) };
   const ready = (L, k) => !D.AirFacade || works(L) || (D.AirFacade.host(THREE, walls), D.AirFacade.prepare(L, k, 1.5));
-  const make = (L, obj, k) => { if (D.AirFacade) D.AirFacade.host(THREE, walls); try { return build(L, obj, k); } catch (e) { console.warn('roofs skipped', e); return null; } };
+  // Layouts under way, begun ahead of a flight or wanted at once.
+  const begun = new WeakMap();
+  /** Carry on with a layout for about `ms`. True once it is finished. */
+  function carry(L, obj, k, ms) {
+    if (D.AirFacade) D.AirFacade.host(THREE, walls);
+    let list = begun.get(L);
+    if (!list) begun.set(L, (list = []));
+    let J = list[k];
+    if (!J) { J = list[k] = { ms: 0, t0: 0, v: null }; J.job = build(L, obj, k, () => J.ms + performance.now() - J.t0); }
+    if (!J.job) return true;
+    J.t0 = performance.now();
+    try {
+      for (;;) {
+        const s = J.job.next();
+        if (s.done) { J.v = s.value; break; }
+        if (performance.now() - J.t0 > ms) { J.ms += performance.now() - J.t0; return false; }
+      }
+    } catch (e) { console.warn('roofs skipped', e); J.v = null; }
+    J.job = null;
+    return true;
+  }
+  const make = (L, obj, k) => { carry(L, obj, k, Infinity); const list = begun.get(L), V = list[k].v; list[k] = null; return V; };
 
   const api = {
     stats, off: false, ungate,
@@ -1115,20 +1176,29 @@
       if (list[k] === undefined) list[k] = make(L, obj, k);
       return list[k];
     },
-    /** Work ahead of a flight on the walls a building will wear (js/fp/airahead.js). True once nothing is left to do. */
+    /** Work ahead of a flight on the walls and roofs a building will wear (js/fp/airahead.js). True once nothing is left to do. */
     prepare(three, b, obj, ms) {
       THREE = three;
       const L = obj && D.FPModels.layout && D.FPModels.layout(obj);
       if (!L) return true;
       const k = variantOf(b);
       if (listOf(L)[k] !== undefined) return true;
-      if (works(L)) {
-        const T = D.FPFrame ? D.FPFrame.TILE : 10;
-        return !D.FPModels.prepareNumbers || !D.FPNumbers || D.FPModels.prepareNumbers(L.type, 'player', Math.round(L.w / T), Math.round(L.d / T), ms);
+      const t0 = performance.now(), half = begun.get(L);
+      if (!(half && half[k])) {
+        if (works(L)) {
+          const T = D.FPFrame ? D.FPFrame.TILE : 10;
+          if (D.FPModels.prepareNumbers && D.FPNumbers && !D.FPModels.prepareNumbers(L.type, 'player', Math.round(L.w / T), Math.round(L.d / T), ms)) return false;
+        } else if (D.AirFacade && !D.AirFacade.off && D.AirFacade.has(L.type)) {
+          D.AirFacade.host(THREE, walls);
+          if (!D.AirFacade.prepare(L, k, ms)) return false;
+        }
+        if (api.off) return true;
       }
-      if (!D.AirFacade || D.AirFacade.off || !D.AirFacade.has(L.type)) return true;
-      D.AirFacade.host(THREE, walls);
-      return D.AirFacade.prepare(L, k, ms);
+      const left = ms - (performance.now() - t0);
+      if (left <= 0 && ms > 0) return false;
+      if (!carry(L, obj, k, left)) return false;
+      listOf(L)[k] = make(L, obj, k);
+      return true;
     },
     /** Give every building back its shared look. */
     leave() {

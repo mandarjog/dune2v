@@ -1005,13 +1005,14 @@
         console.warn('flyover terrain unavailable', e);
         return;
       }
-      if (D.AirAhead && D.AirAhead.prepareBefore) D.AirAhead.prepareBefore(handles.THREE, idling.ctx || (idling.ctx = { game: g, units: handles.units, buildings: handles.buildings }));
+      if (D.AirAhead && D.AirAhead.prepareBefore) D.AirAhead.prepareBefore(handles.THREE, idling.ctx || (idling.ctx = { game: g, units: handles.units, buildings: handles.buildings, world: making ? null : world, view: handles }));
     },
     /** Take over the scene for a flight. Returns the handle or null to fall back. */
     enter(g) {
       if (!ready || !D.Flyover.usable()) return null;
       game = g;
       idling = null;
+      if (D.AirAhead && D.AirAhead.settle) D.AirAhead.settle();
       try {
         D.FP.command.init();
         const ground = D.Command.lend(g.map);

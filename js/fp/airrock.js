@@ -874,5 +874,6 @@
 
   const api = (D.AirRock = { build, steps, enter, leave, light, update, probe, dispose, clear, show, off: false, debug: () => cur,
     ready: () => !!(shared && shared.uRkOn.value.x && shared.uRkOn.value.y),
+    maps: () => (shared ? [shared.tRkN.value, shared.tRkA.value, shared.tRkR.value] : []),
     util: { readPlate, wornOutline, plate, stone, store, template, fitOf, splice } });
 })(typeof window !== 'undefined' ? window : globalThis);

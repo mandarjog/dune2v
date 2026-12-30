@@ -738,6 +738,13 @@
   const api = {
     stats, off: false, broken: false, plain: null, U, MAX, LIFE, STRIDE,
     dress, splice, record, profile, left, churnOf, curve,
+    /** What draws the field, whose shaders may be linked ahead of a flight. */
+    probe(three) {
+      if (C || kit || !dressed || !three) return [];
+      THREE = three;
+      try { kit = build(); } catch (e) { kit = null; return []; }
+      return kit.scene.children.map((m) => [m.geometry, m.material, m, kit.scene]);
+    },
     /** ctx: { game, scene, camera, renderer, terrain, fx, sun, units, breeze }. */
     enter(three, ctx) {
       THREE = three;

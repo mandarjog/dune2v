@@ -876,6 +876,11 @@
 
   /** Stand-ins for what first shows on a hit or a collapse, drawn once out of sight so their shaders are ready. */
   function warm() {
+    gather();
+    for (const m of probe.children) m.visible = true;
+    C.scene.add(probe);
+  }
+  function gather() {
     if (!probe) {
       probe = new THREE.Group(); probe.name = 'air-wreck-probe';
       const tex = (srgb) => { const t = new THREE.DataTexture(new Uint8Array(16).fill(128), 2, 2, THREE.RGBAFormat); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.needsUpdate = true; return t; };
@@ -899,8 +904,6 @@
         probe.add(m);
       }
     }
-    for (const m of probe.children) m.visible = true;
-    C.scene.add(probe);
   }
 
   const safe = (fn, dflt) => (...a) => { try { return fn(...a); } catch (e) { console.warn('air ruin skipped', e); return dflt; } };
@@ -908,6 +911,13 @@
   const api = {
     stats, off: false, patch, sync, smoke, plan, sizeOf, sitesOf,
     fall: safe(fall, false), prepare: safe(prepare, true), blast: safe(blast, false),
+    /** Those stand-ins, whose shaders and the ones `patch` dresses may be linked ahead of a flight. */
+    probe(three) {
+      if (C) return [];
+      THREE = three; uniforms();
+      gather();
+      return probe.children.map((o) => [o.geometry, o.material, o]);
+    },
     /** ctx: { game, scene, camera, ground(x, z), fx, sun, hemi, dir }. */
     enter(three, ctx) {
       THREE = three; uniforms();

@@ -71,23 +71,15 @@
   // ---------- baking ----------
   let THREE = null, lib = null, failed = false, bakeMs = 0;
 
-  function seeded(seed, fn) {
-    const was = Math.random;
-    let s = seed >>> 0;
-    Math.random = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
-    try { return fn(); } finally { Math.random = was; }
-  }
-
-  function bake(owner) {
-    const t0 = performance.now();
+  function* bake(owner) {
     const clips = nominal(), rows = [], meta = [];
-    const I = D.FPIdle, hulls0 = I.hulls, prone0 = I.prone;
+    const I = D.FPIdle;
     const m4 = new THREE.Matrix4(), inv = new THREE.Matrix4(), pre = new THREE.Matrix4(), v3 = new THREE.Vector3();
     const put = (out, o, e) => { for (let r = 0; r < 3; r++) { out[o + r * 4] = e[r]; out[o + r * 4 + 1] = e[4 + r]; out[o + r * 4 + 2] = e[8 + r]; out[o + r * 4 + 3] = e[12 + r]; } };
-    let made = 0, gunLen = 0.8;
+    let made = 0, gunLen = 0.8, posing = null;
 
     /** A private soldier on level ground, driven as in the tank view. */
-    function actor(order) {
+    function* actor(order) {
       const s = D.FPSoldiers.create(owner, 'infantry');
       s.holder.scale.set(1, 1, 1); s.holder.rotation.y = 0; s.still = 1;
       const root = new THREE.Group(); root.add(s.holder);
@@ -102,10 +94,13 @@
         root.position.z -= speed * dt; u.y = root.position.z / TILE;
         I.update(A.ss, dt, speed, aim, u, A.game, root, A.ter, 10);
       };
-      A.run = (secs, aim = true, speed = 0, dt = 0.05) => { for (let t = 0; t < secs - 1e-6; t += dt) A.step(dt, aim, speed); };
-      A.done = () => { I.release(s); s.mixer.stopAllAction(); };
+      A.run = function* (secs, aim = true, speed = 0, dt = 0.05) { for (let t = 0, n = 0; t < secs - 1e-6; t += dt) { A.step(dt, aim, speed); if (++n % 6 === 0) yield; } };
+      A.done = () => { I.release(s); s.mixer.stopAllAction(); posing = null; };
+      posing = A;
+      yield;
       A.step(0.02, !!order);
       const m = s.idle; m.homeYaw = m.yaw = m.tyaw = 0;
+      yield;
       return A;
     }
     const calmF = (F) => { F.sway = F.swayTo = 0; F.swayIn = 99; F.aimX = F.aimY = F.aimTX = F.aimTY = 0; F.stay = 99; };
@@ -142,46 +137,45 @@
     const mixRow = (a, b, k) => { const row = new Float32Array(STRIDE); for (let i = 0; i < STRIDE; i++) row[i] = a.row[i] + (b.row[i] - a.row[i]) * k; return Object.assign({}, k < 0.5 ? a : b, { row }); };
 
     /** What he does between shots, leaving from and coming back to `base`. */
-    function act(A, name, what, base, n = 10) {
+    function* act(A, name, what, base, n = 10) {
       I.drill(A.s, null, what);
       const F = A.s.idle.fight; calmF(F);
       A.step(0.02);
       const dur = F.dur, list = [base];
       for (let i = 1; i < n - 1; i++) {
-        A.run(dur / (n - 1), true, 0, dur / (n - 1) / 2); calmF(F);
+        yield* A.run(dur / (n - 1), true, 0, dur / (n - 1) / 2); calmF(F);
         const g = grab(A), edge = Math.min(i, n - 1 - i);
         list.push(edge === 1 ? mixRow(base, g, 0.6) : g);
       }
       list.push(base);
-      A.run(0.3); F.act = F.next = null;
+      yield* A.run(0.3); F.act = F.next = null;
       keep(name, list, { dur });
     }
     /** Aiming, and the kick of a shot: two frames to blend between. */
-    function aim(A, name) {
+    function* aim(A, name) {
       const F = A.s.idle.fight; calmF(F); A.step(0.02);
       const base = grab(A);
       A.u.weapon.cooldownLeft = 3; A.step(0.03); A.step(0.03);
       const kick = grab(A);
       F.next = F.act = null; A.u.weapon.cooldownLeft = 0;
-      A.run(0.8); F.next = F.act = null; calmF(F);
+      yield* A.run(0.8); F.next = F.act = null; calmF(F);
       keep(name, [base, kick], { dur: 1, kick: true }, base);
       return base;
     }
 
     let standJ, proneJ = [], runJ;
     try {
-      I.hulls = { gather: () => [] }; I.prone = true;
       const fight = { type: 'attack', targetId: -999 };
       // Stances.
       for (const st of STANCES) {
-        const A = actor(fight);
+        const A = yield* actor(fight);
         if (st === 'stand') {
           const g = A.s.rifle.geometry; if (g) { if (!g.boundingBox) g.computeBoundingBox(); gunLen = clamp(g.boundingBox.max.z - 0.26, 0.6, 1.1); }
         }
-        I.drill(A.s, st); A.run(1.4);
-        const base = aim(A, st);
+        I.drill(A.s, st); yield* A.run(1.4);
+        const base = yield* aim(A, st);
         if (st === 'stand') standJ = joints(A);
-        for (const a of ACTS) act(A, st + ':' + a, a, base);
+        for (const a of ACTS) yield* act(A, st + ':' + a, a, base);
         if (st === 'heel') {
           // Ducking: folded over the knee with the head down.
           const b = A.bones, q = new THREE.Quaternion(), e = new THREE.Euler();
@@ -190,35 +184,38 @@
           keep('duck', [grab(A)], { dur: 1 });
         }
         A.done();
+        yield;
       }
       // Going to ground.
       for (let w = 0; w < WAYS; w++) {
-        const A = actor(fight);
-        I.drill(A.s, 'crouch'); A.run(1.2);
+        const A = yield* actor(fight);
+        I.drill(A.s, 'crouch'); yield* A.run(1.2);
         const F = A.s.idle.fight; calmF(F);
         I.drill(A.s, 'prone');
         const G = F.gnd; G.side = w ? -1 : 1; G.draw = w ? 0.15 : 0.85; G.splay = w ? 0.8 : 0.3; G.pace = 1;
         const N = 16, list = [grab(A)];
         for (let i = 0; i < 200 && list.length < N; i++) {
           A.step(0.02); calmF(F);
+          if (i % 6 === 5) yield;
           if (G.u >= (list.length / (N - 1)) - 1e-6 || G.u >= 1) list.push(grab(A));
         }
-        A.run(0.8); calmF(F); A.step(0.02);
+        yield* A.run(0.8); calmF(F); A.step(0.02);
         const base = grab(A);
         while (list.length < N) list.push(base);
         list[N - 1] = base;
         proneJ.push(joints(A));
         keep('way' + w, list, { dur: 1 });
-        act(A, 'prone' + w + ':bolt', 'bolt', base, 9);
-        act(A, 'prone' + w + ':peer', 'peer', base, 9);
-        G.hug = 5; A.run(0.6); calmF(F);
+        yield* act(A, 'prone' + w + ':bolt', 'bolt', base, 9);
+        yield* act(A, 'prone' + w + ':peer', 'peer', base, 9);
+        G.hug = 5; yield* A.run(0.6); calmF(F);
         keep('hug' + w, [grab(A)], { dur: 1 });
         A.done();
+        yield;
       }
       // Running, and running low under fire.
       for (const two of ['', '2']) for (const hot of [false, true]) {
-        const A = actor(hot ? fight : { type: 'move' });
-        A.run(1.6, hot, 6);
+        const A = yield* actor(hot ? fight : { type: 'move' });
+        yield* A.run(1.6, hot, 6);
         const a = A.s.actions['rifle-run'], dur = a.getClip().duration, N = 20, list = [];
         if (hot && !two) runJ = joints(A);
         for (let i = 0; i < N; i++) {
@@ -229,50 +226,56 @@
           const ts = a.timeScale || 1;
           A.step(Math.max(1e-4, d / ts), hot, 6);
           list.push(grab(A));
+          if (i % 6 === 5) yield;
         }
         keep((hot ? 'rush' : 'run') + two, list, { dur, once: false });
         A.done();
+        yield;
       }
       // Waiting.
       {
-        const A = actor(null), m = A.s.idle;
-        A.run(1.2, false);
-        const pose = (what, look, shift) => {
+        const A = yield* actor(null), m = A.s.idle;
+        yield* A.run(1.2, false);
+        const pose = function* (what, look, shift) {
           I.force(A.s, what);
           m.tyaw = m.yaw = 0; m.tx = m.x = 0; m.tz = m.z = 0;
-          for (let i = 0; i < 12; i++) { m.lookTo = m.look = look; m.lookIn = 9; m.shiftTo = m.shift = shift; m.shiftIn = 9; m.tyaw = 0; A.step(0.05, false); }
+          for (let i = 0; i < 12; i++) { m.lookTo = m.look = look; m.lookIn = 9; m.shiftTo = m.shift = shift; m.shiftIn = 9; m.tyaw = 0; A.step(0.05, false); if (i === 5) yield; }
           return grab(A);
         };
-        for (const h of IDLES) keep('idle:' + h, [pose(h, -0.8, -1), pose(h, 0.8, 1)], { dur: 1 });
-        for (const h of HABITS) { I.force(A.s, 'low'); keep('habit:' + h, [pose(h, 0, 0)], { dur: 1 }); }
+        for (const h of IDLES) keep('idle:' + h, [(yield* pose(h, -0.8, -1)), (yield* pose(h, 0.8, 1))], { dur: 1 });
+        for (const h of HABITS) { I.force(A.s, 'low'); keep('habit:' + h, [(yield* pose(h, 0, 0))], { dur: 1 }); }
         for (const [n, what] of [['sit', 'sit'], ['restKneel', 'kneel']]) {
-          pose('low', 0, 0);
+          (yield* pose('low', 0, 0));
           I.force(A.s, what); m.tyaw = m.yaw = 0; m.tx = m.x = 0; m.tz = m.z = 0;
           m.hold = false; m.low = 0.001; m.down = true; m.restFor = 99; m.wait = 99; m.act = null; m.rate = 1; A.s.squadIdle.alert = 0;
           const N = 10, list = [];
           for (let i = 0; i < 200 && list.length < N; i++) {
             m.lookTo = m.look = 0; m.lookIn = 9; m.shiftTo = m.shift = 0; m.shiftIn = 9; m.tyaw = 0; m.wait = 99;
             A.step(0.04, false);
+            if (i % 6 === 5) yield;
             if (m.low >= list.length / (N - 1) - 1e-6) list.push(grab(A));
           }
-          A.run(0.5, false);
+          yield* A.run(0.5, false);
           const base = grab(A);
           while (list.length < N) list.push(base);
           list[N - 1] = base;
           keep(n + ':way', list, { dur: 1 });
-          keep(n, [base, pose(what, 0.8, 0)], { dur: 1 });
+          keep(n, [base, (yield* pose(what, 0.8, 0))], { dur: 1 });
           m.hold = false; m.down = false; m.low = 0; m.rest = null; m.rester = false;
         }
         A.done();
+        yield;
       }
       // Falls.
       {
-        const A = actor(fight);
+        const A = yield* actor(fight);
         A.done();
+        yield;
         const off = A.bones.map((b) => b.position.clone());
         const gunM = new THREE.Matrix4(), p0 = new THREE.Vector3(), q0 = new THREE.Quaternion(), s0 = new THREE.Vector3(), p1 = new THREE.Vector3(), q1 = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1);
         const pp = new THREE.Vector3(), qq = new THREE.Quaternion(), eu = new THREE.Euler();
-        FALLS.forEach(([name, kind, a, speed], idx) => {
+        for (let idx = 0; idx < FALLS.length; idx++) {
+          const [name, kind, a, speed] = FALLS[idx];
           const src = kind === 'slump' ? proneJ[+name.slice(5)] : kind === 'dive' ? runJ : standJ;
           const blow = { kind: kind === 'blast' ? 'blast' : 'shot', power: kind === 'blast' ? 0.5 : 0.25, dx: Math.sin(a), dz: Math.cos(a) };
           const T = D.FPFall.plan({ three: THREE, off, from: src.from, fromP: src.fromP, speed, belly: kind === 'slump' ? 1 : 0, blow });
@@ -300,15 +303,15 @@
             list.push(grab(A, f === 0 ? null : gunM.compose(pp, qq, one)));
           }
           keep(name, list, { dur, land: T.land, dx, dz, go: T.go, hip0: list[0].hip[1], warp: true });
-        });
+          yield;
+        }
       }
-    } finally { I.hulls = hulls0; I.prone = prone0; }
+    } finally { if (posing) posing.done(); }
 
     const data = new Float32Array(rows.length * STRIDE);
     rows.forEach((r, i) => data.set(r, i * STRIDE));
     const tex = new THREE.DataTexture(data, STRIDE / 4, rows.length, THREE.RGBAFormat, THREE.FloatType);
     tex.needsUpdate = true;
-    bakeMs = performance.now() - t0;
     return { clips, data, meta, tex, rows: rows.length };
   }
 
@@ -894,13 +897,41 @@
     return sets[key] || makeSet(key, lightFigure(D.FPSoldiers.rig(owner, 'infantry')), lightMat || (lightMat = lightMaterial()), 128, true);
   }
 
+  const canBake = () => !!(D.FPIdle && D.FPIdle.drill && D.FPFall && D.FPSoldiers && D.FPSoldiers.create && D.AirMen.kit && D.FPFrame);
+  let baking = null, unheard = false;
+  const alone = { gather: () => [] };
+  /** Carry the bake on for about `ms`, on ground of its own and with its own run of chance. */
+  function bakeOn(owner, ms) {
+    if (!baking) {
+      let s = 153;
+      baking = { job: bake(owner), rnd: () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296), at: performance.now() };
+    }
+    const I = D.FPIdle, was = Math.random, hulls0 = I.hulls, prone0 = I.prone, t0 = performance.now();
+    Math.random = baking.rnd; I.hulls = alone; I.prone = true; I.held = baking.at;
+    try {
+      for (;;) {
+        const s = baking.job.next();
+        if (s.done) { lib = s.value; baking = null; return true; }
+        if (performance.now() - t0 > ms) return false;
+      }
+    } finally { Math.random = was; I.hulls = hulls0; I.prone = prone0; I.held = 0; bakeMs += performance.now() - t0; }
+  }
   function ready(owner) {
+    unheard = false;
     if (lib) return true;
     if (failed || !THREE) return false;
     try {
-      if (!D.FPIdle || !D.FPIdle.drill || !D.FPFall || !D.FPSoldiers || !D.FPSoldiers.create || !D.AirMen.kit || !D.FPFrame) throw new Error('no soldiers to pose');
-      lib = seeded(153, () => bake(owner));
-    } catch (e) { failed = true; lib = null; console.warn('air soldiers kept plain', e); return false; }
+      if (!canBake()) throw new Error('no soldiers to pose');
+      bakeOn(owner, Infinity);
+    } catch (e) { failed = true; lib = null; baking = null; console.warn('air soldiers kept plain', e); return false; }
+    return true;
+  }
+  /** Bake the poses ahead of a flight, a little at a time. True once nothing is left to do. */
+  function prepare(three, owner, ms) {
+    if (lib || failed || !API.on || !three || !D.AirMen || !canBake() || !D.FPIdle.three) return true;
+    THREE = THREE || three;
+    // Left for the first flight to report, should it fail.
+    try { if (!bakeOn(owner, ms)) return false; unheard = true; } catch (e) { baking = null; API.prepare = null; }
     return true;
   }
 
@@ -1008,13 +1039,13 @@
   }
 
   const API = (D.AirFight = {
-    on: true, FALLS, STANCES,
+    on: true, FALLS, STANCES, prepare,
     logic: { nominal, enlist, think, fell, sink, listen, go, flatOf, sample, reseed: (s) => { seed = s; log = []; field = null; } },
     begin(three, g, cam, heightAt) {
       THREE = three; group = g; eye = cam; groundAt = heightAt; frame++; open = true;
       if (!W && three) { W = new THREE.Matrix4(); W2 = new THREE.Matrix4(); nrm = new THREE.Vector3(); qt = new THREE.Quaternion(); qy = new THREE.Quaternion(); Y = new THREE.Vector3(0, 1, 0); pos = new THREE.Vector3(); scl = new THREE.Vector3(); tip = new THREE.Vector3(); }
       near = 0;
-      if (lib) listen(game(), clock);
+      if (lib && !unheard) listen(game(), clock);
     },
     /** Meshes made ahead so their shaders compile before they are needed. */
     standIns(owner) {

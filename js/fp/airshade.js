@@ -38,6 +38,15 @@
   function raster(P, I, x0, z0, cell, nx, nz, hi, lo, skip) {
     const n = I ? I.length : P.length / 3;
     let s = 0;
+    const put = (k, y) => { if (y > hi[k]) hi[k] = y; if (lo && y < lo[k]) lo[k] = y; };
+    // Walk the edges too, so upright and thin faces leave no gaps.
+    const edge = (ex, ez, ey, ox, oz, oy) => {
+      const m = Math.min(64, Math.ceil(Math.max(Math.abs(ex), Math.abs(ez)) * 2));
+      for (let q = 0; q <= m; q++) {
+        const f = m ? q / m : 0, i = Math.floor(ox + ex * f), j = Math.floor(oz + ez * f);
+        if (i >= 0 && j >= 0 && i < nx && j < nz) put(j * nx + i, oy + ey * f);
+      }
+    };
     for (let t = 0; t + 2 < n; t += 3) {
       if (skip) {
         while (s < skip.length && t >= skip[s][0] + skip[s][1]) s++;
@@ -47,15 +56,6 @@
       const ax = (P[a] - x0) / cell, az = (P[a + 2] - z0) / cell, ay = P[a + 1];
       const bx = (P[b] - x0) / cell - ax, bz = (P[b + 2] - z0) / cell - az, by = P[b + 1] - ay;
       const cx = (P[c] - x0) / cell - ax, cz = (P[c + 2] - z0) / cell - az, cy = P[c + 1] - ay;
-      const put = (k, y) => { if (y > hi[k]) hi[k] = y; if (lo && y < lo[k]) lo[k] = y; };
-      // Walk the edges too, so upright and thin faces leave no gaps.
-      const edge = (ex, ez, ey, ox, oz, oy) => {
-        const m = Math.min(64, Math.ceil(Math.max(Math.abs(ex), Math.abs(ez)) * 2));
-        for (let q = 0; q <= m; q++) {
-          const f = m ? q / m : 0, i = Math.floor(ox + ex * f), j = Math.floor(oz + ez * f);
-          if (i >= 0 && j >= 0 && i < nx && j < nz) put(j * nx + i, oy + ey * f);
-        }
-      };
       const d = bx * cz - cx * bz;
       const i0 = Math.max(0, Math.floor(ax + Math.min(0, bx, cx))), i1 = Math.min(nx - 1, Math.floor(ax + Math.max(0, bx, cx)));
       const j0 = Math.max(0, Math.floor(az + Math.min(0, bz, cz))), j1 = Math.min(nz - 1, Math.floor(az + Math.max(0, bz, cz)));
@@ -94,7 +94,8 @@
    * Returns the patch's center and half size in model meters, and two channels:
    * the broad loss of sky and the tight loss where tracks and belly nearly touch.
    */
-  function hullField(parts) {
+  const hullField = (parts) => { const job = hulling(parts); for (;;) { const s = job.next(); if (s.done) return s.value; } };
+  function* hulling(parts) {
     let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9, top = 0;
     for (const { P, o } of parts) for (let i = 0; i < P.length; i += 3) {
       const x = P[i] + o[0], y = P[i + 1] + o[1], z = P[i + 2] + o[2];
@@ -109,6 +110,7 @@
       const Q = new Float32Array(P.length);
       for (let i = 0; i < P.length; i += 3) { Q[i] = P[i] + o[0]; Q[i + 1] = P[i + 1] + o[1]; Q[i + 2] = P[i + 2] + o[2]; }
       raster(Q, I, cx - half, cz - half, cell, HC, HC, hi, lo);
+      yield;
     }
     // Fill pinholes left between faces.
     const H2 = hi.slice(), L2 = lo.slice();
@@ -125,7 +127,21 @@
     for (let d = 0; d < DIRS; d++) { const a = ((d + 0.5) / DIRS) * Math.PI * 2; dirs.push([Math.cos(a), Math.sin(a)]); }
     const off = dirs.map(([dx, dz]) => steps.map((t) => [Math.round((dx * t) / cell), Math.round((dz * t) / cell), t, 1 - sm(reach * 0.5, reach, t)]));
     const broad = new Float32Array(n), tight = new Float32Array(n);
+    yield;
+    for (let j = 0; j < HC; j += 8) { hullRows(H2, L2, off, broad, tight, j, j + 8); yield; }
+    const B = blur(blur(broad, HC, HC, 1), HC, HC, 1), tr = Math.max(1, Math.round(0.4 / cell)), T = blur(blur(blur(tight, HC, HC, tr), HC, HC, tr), HC, HC, tr);
+    let ex = 0, ez = 0;
     for (let j = 0; j < HC; j++) for (let i = 0; i < HC; i++) {
+      const e = sm(0, 5, Math.min(i, j, HC - 1 - i, HC - 1 - j)), k = j * HC + i;
+      B[k] *= e; T[k] = sat(T[k] * 1.4) * e;
+      if (B[k] > 0.006 || T[k] > 0.006) { ex = Math.max(ex, Math.abs(i + 0.5 - HC / 2)); ez = Math.max(ez, Math.abs(j + 0.5 - HC / 2)); }
+    }
+    // Only the part of the square that holds any shade is drawn.
+    return { cx, cz, half, broad: B, tight: T, top, fx: Math.min(1, (ex + 1.5) / (HC / 2)), fz: Math.min(1, (ez + 1.5) / (HC / 2)) };
+  }
+  function hullRows(H2, L2, off, broad, tight, j0, j1) {
+    const DIRS = off.length;
+    for (let j = j0; j < j1; j++) for (let i = 0; i < HC; i++) {
       const k = j * HC + i;
       let sum = L2[k] < 1e8 ? 0.6 * (1 - sm(0.5, 4, L2[k])) : 0;
       for (let d = 0; d < DIRS; d++) {
@@ -147,21 +163,13 @@
       broad[k] = sat(sum / DIRS);
       tight[k] = L2[k] < 1e8 ? 1 - sm(0.3, 1.8, L2[k]) : 0;
     }
-    const B = blur(blur(broad, HC, HC, 1), HC, HC, 1), tr = Math.max(1, Math.round(0.4 / cell)), T = blur(blur(blur(tight, HC, HC, tr), HC, HC, tr), HC, HC, tr);
-    let ex = 0, ez = 0;
-    for (let j = 0; j < HC; j++) for (let i = 0; i < HC; i++) {
-      const e = sm(0, 5, Math.min(i, j, HC - 1 - i, HC - 1 - j)), k = j * HC + i;
-      B[k] *= e; T[k] = sat(T[k] * 1.4) * e;
-      if (B[k] > 0.006 || T[k] > 0.006) { ex = Math.max(ex, Math.abs(i + 0.5 - HC / 2)); ez = Math.max(ez, Math.abs(j + 0.5 - HC / 2)); }
-    }
-    // Only the part of the square that holds any shade is drawn.
-    return { cx, cz, half, broad: B, tight: T, top, fx: Math.min(1, (ex + 1.5) / (HC / 2)), fz: Math.min(1, (ez + 1.5) / (HC / 2)) };
   }
 
   // ---------- around buildings ----------
 
   /** Heights of a building model over its own plan, in model meters. */
-  function modelField(obj) {
+  const modelField = (obj) => { const job = modelling(obj); for (;;) { const s = job.next(); if (s.done) return s.value; } };
+  function* modelling(obj) {
     const body = obj && obj.children && obj.children.find((c) => c.name === 'body');
     if (!body) return null;
     const geos = body.children.filter((o) => o.isMesh && o.geometry && o.geometry.attributes.position).map((o) => o.geometry);
@@ -173,7 +181,9 @@
     for (const g of geos) {
       const P = g.attributes.position.array, I = g.index ? g.index.array : null, skip = g.userData && g.userData.crude;
       raster(P, I, o, o, CELL, n, n, H, null, skip);
+      yield;
       walls(P, I, o, n, low, skip);
+      yield;
     }
     openUnder(H, low, n);
     // Thin masts and flues hold back little sky: take the lower of a cell and its surroundings' middle.
@@ -244,24 +254,25 @@
    * Bake rows [j0, j1) of a tile. H: heights above the floor over the window.
    * out: SLOT*SLOT*3 of broad loss at the floor, tight loss, loss 3.5 m up.
    */
+  const NS = STEPS.length, ROFF = new Int32Array(BDIRS * NS), RT = new Float64Array(NS), RF = new Float64Array(NS), RW = new Float64Array(NS);
+  for (let d = 0; d < BDIRS; d++) for (let s = 0; s < NS; s++) { const R = RAYS[d][s]; ROFF[d * NS + s] = R[1] * WIN + R[0]; RT[s] = R[2]; RF[s] = R[3]; RW[s] = 1 - R[2] / 2.2; }
   function bakeRows(H, out, j0, j1) {
     for (let j = j0; j < j1; j++) for (let i = 0; i < SLOT; i++) {
       const k = (j + PADN) * WIN + i + PADN, o = (j * SLOT + i) * 3;
       if (H[k] > 1.6) { out[o] = -1; out[o + 1] = 1; out[o + 2] = -1; continue; }
       const r = H[k];
       let low = 0, mid = 0, near = 0;
-      for (let d = 0; d < BDIRS; d++) {
-        const S = RAYS[d];
+      for (let d = 0, q = 0; d < BDIRS; d++, q += NS) {
         let a = 0, b = 0, c = 0;
-        for (let s = 0; s < S.length; s++) {
-          const R = S[s], h = H[k + R[1] * WIN + R[0]] - r;
+        for (let s = 0; s < NS; s++) {
+          const h = H[k + ROFF[q + s]] - r;
           if (h <= 0.3) continue;
-          const t = R[2], f = R[3];
+          const t = RT[s], f = RF[s];
           const u = (h * f) / t;
           if (u > a) a = u;
           const v = ((h - 3.5) * f) / t;
           if (v > b) b = v;
-          if (t <= 1.5) { const w = Math.min(h, 2.5) / (t + 0.25) * (1 - t / 2.2); if (w > c) c = w; }
+          if (t <= 1.5) { const w = Math.min(h, 2.5) / (t + 0.25) * RW[s]; if (w > c) c = w; }
         }
         low += (a * a) / (1 + a * a);
         mid += (b * b) / (1 + b * b);
@@ -542,7 +553,7 @@
     if (kit && kit.W === W) return kit;
     if (kit) drop();
     uniforms();
-    kit = { W, group: new THREE.Group(), mat: material(W.mats.land) };
+    kit = { W, group: new THREE.Group(), mat: material(W.mats.land), kept: new Map() };
     kit.group.name = 'air-shade';
     kit.tiles = layer(8, SLOTS * SLOTS, 'air-shade-tiles');
     kit.hulls = layer(6, MAXH, 'air-shade-hulls');
@@ -575,30 +586,35 @@
 
   // ---------- hulls ----------
 
+  const hullKey = (K) => K.type + ':' + (K.info && K.info.nation);
+  const hullParts = (K) => K.parts.map((p) => {
+    let o = [0, 0, 0];
+    if (p.path && p.path.length && K.tree) { const c = K.tree.children[p.path[0]]; if (c) o = [c.position.x, c.position.y, c.position.z]; }
+    return { P: p.geo.attributes.position.array, I: p.geo.index ? p.geo.index.array : null, o };
+  });
   function hullOf(K) {
-    const key = K.type + ':' + (K.info && K.info.nation);
-    let h = hulls.get(key);
+    const key = hullKey(K);
+    const h = hulls.get(key);
     if (h !== undefined) return h;
-    h = null;
     if (hulls.size < HSLOTS * HSLOTS && K.parts && K.parts[0]) {
       const t0 = now();
-      const parts = K.parts.map((p) => {
-        let o = [0, 0, 0];
-        if (p.path && p.path.length && K.tree) { const c = K.tree.children[p.path[0]]; if (c) o = [c.position.x, c.position.y, c.position.z]; }
-        return { P: p.geo.attributes.position.array, I: p.geo.index ? p.geo.index.array : null, o };
-      });
-      const F = hullField(parts);
-      if (F) {
-        const s = stats.models++, ox = (s % HSLOTS) * HC, oy = Math.floor(s / HSLOTS) * HC, d = shared.H.image.data;
-        for (let j = 0; j < HC; j++) for (let i = 0; i < HC; i++) {
-          const k = j * HC + i, o = ((oy + j) * HATLAS + ox + i) * 4;
-          d[o] = sat(F.broad[k]) * 255; d[o + 1] = sat(F.tight[k]) * 255; d[o + 3] = 255;
-        }
-        shared.H.needsUpdate = true;
-        h = { cx: F.cx, cz: F.cz, half: F.half, fx: F.fx, fz: F.fz, u: (ox + HC / 2) / HATLAS, v: (oy + HC / 2) / HATLAS };
-      }
-      stats.hullMs += now() - t0;
+      return keepHull(key, hullField(hullParts(K)), t0);
     }
+    hulls.set(key, null);
+    return null;
+  }
+  function keepHull(key, F, t0) {
+    let h = null;
+    if (F) {
+      const s = stats.models++, ox = (s % HSLOTS) * HC, oy = Math.floor(s / HSLOTS) * HC, d = shared.H.image.data;
+      for (let j = 0; j < HC; j++) for (let i = 0; i < HC; i++) {
+        const k = j * HC + i, o = ((oy + j) * HATLAS + ox + i) * 4;
+        d[o] = sat(F.broad[k]) * 255; d[o + 1] = sat(F.tight[k]) * 255; d[o + 3] = 255;
+      }
+      shared.H.needsUpdate = true;
+      h = { cx: F.cx, cz: F.cz, half: F.half, fx: F.fx, fz: F.fz, u: (ox + HC / 2) / HATLAS, v: (oy + HC / 2) / HATLAS };
+    }
+    stats.hullMs += now() - t0;
     hulls.set(key, h);
     return h;
   }
@@ -652,13 +668,12 @@
 
   // ---------- the field around buildings ----------
 
+  const modelKey = (b) => b.type + ':' + b.owner + ':' + b.tileW + 'x' + b.tileH;
+  function keepModel(key, M) { if (M) M.key = key; models.set(key, M); return M; }
   function modelOf(b) {
-    const key = b.type + ':' + b.owner + ':' + b.tileW + 'x' + b.tileH;
+    const key = modelKey(b);
     let M = models.get(key);
-    if (M === undefined) {
-      M = D.FPModels && D.FPModels.building ? modelField(D.FPModels.building(b.type, b.owner, b.tileW, b.tileH)) : null;
-      models.set(key, M);
-    }
+    if (M === undefined) M = keepModel(key, D.FPModels && D.FPModels.building ? modelField(D.FPModels.building(b.type, b.owner, b.tileW, b.tileH)) : null);
     return M;
   }
 
@@ -711,6 +726,19 @@
     for (const [id, B] of cur.built) if (!seen.has(id)) { cur.built.delete(id); touch(B); }
   }
 
+  /** What a tile's window holds, to know a tile baked before. */
+  function signOf(t) {
+    const x0 = t.i * TILE - (PADN + 1) * CELL, z0 = t.j * TILE - (PADN + 1) * CELL, span = WIN * CELL;
+    let s = '';
+    for (const B of cur.built.values()) {
+      const M = B.M, bx = B.x + M.o, bz = B.z + M.o, w = M.n * CELL;
+      if (bx > x0 + span || bz > z0 + span || bx + w < x0 || bz + w < z0) continue;
+      s += M.key + '@' + bx + ',' + bz + ',' + B.lv + ';';
+    }
+    return s;
+  }
+  const remember = (t, sign, goal) => { if (kit.kept.size > 2 * SLOTS * SLOTS) kit.kept.clear(); kit.kept.set(t.key, { sign, goal }); };
+
   function windowOf(t) {
     const H = cur.win; H.fill(0);
     const x0 = t.i * TILE - (PADN + 1) * CELL, z0 = t.j * TILE - (PADN + 1) * CELL, span = WIN * CELL;
@@ -748,7 +776,9 @@
         }
         if (!next) break;
         next.dirty = false;
-        cur.job = { t: next, H: windowOf(next), out: new Float32Array(SLOT * SLOT * 3), row: 0, instant };
+        const sign = signOf(next), was = kit.kept.get(next.key);
+        if (was && was.sign === sign) cur.job = { t: next, out: was.goal, row: SLOT, instant, sign, known: true };
+        else cur.job = { t: next, H: windowOf(next), out: new Float32Array(SLOT * SLOT * 3), row: 0, instant, sign };
       }
       const J = cur.job;
       while (J.row < SLOT) {
@@ -758,7 +788,8 @@
       }
       if (J.row >= SLOT) {
         const t = J.t;
-        t.goal = settle(J.out);
+        t.goal = J.known ? J.out : settle(J.out);
+        if (!J.known) remember(t, J.sign, t.goal);
         if (J.instant) { t.cur.set(t.goal); t.moving = false; write(t); if (!t.goal.some((v) => v > 0.004)) free(t); } else { t.from = t.cur.slice(); t.k = 0; t.moving = true; }
         stats.baked++;
         cur.job = null;
@@ -823,6 +854,7 @@
   /** ctx: { game, world, scene, camera, renderer, composer }. */
   function enter(three, ctx) {
     if (cur) leave();
+    fore = null;
     const W = ctx && ctx.world;
     if (api.broken || !W || !W.mats || !W.mats.land || !W.ground || !W.U || !W.U.uMap) return;
     try {
@@ -851,6 +883,63 @@
         if (r.initTexture) for (const t of [shared.F, shared.H, kit.I, kit.G]) r.initTexture(t);
       }
     } catch (e) { fail(e); leave(); }
+  }
+
+  // ---------- ahead of a flight ----------
+  const usable = (W) => !api.broken && !!W && !!W.mats && !!W.mats.land && !!W.ground && !!W.U && !!W.U.uMap;
+  let fore = null; // { W, game, job, sign }
+  function* foresee(W, game, units) {
+    ensure(W);
+    yield;
+    const C = { game, tiles: new Map(), built: new Map(), free: [], job: null, win: new Float32Array(WIN * WIN), slabs: new Set() };
+    for (let s = SLOTS * SLOTS - 1; s >= 0; s--) C.free.push(s);
+    for (const b of game.buildings || []) {
+      if (b.type === 'concrete' || (b.buildProgress != null && b.buildProgress < 0.25) || models.has(modelKey(b)) || !(D.FPModels && D.FPModels.building)) continue;
+      if (D.Renderer && D.Renderer.shouldDrawBuilding && game.map && !D.Renderer.shouldDrawBuilding(game, b)) continue;
+      const key = modelKey(b), M = yield* modelling(D.FPModels.building(b.type, b.owner, b.tileW, b.tileH));
+      if (!models.has(key)) keepModel(key, M);
+    }
+    within(C, () => { for (const b of game.buildings || []) if (b.type !== 'concrete' && !models.has(modelKey(b)) && (b.buildProgress == null || b.buildProgress >= 0.25) && !(D.Renderer && D.Renderer.shouldDrawBuilding && game.map && !D.Renderer.shouldDrawBuilding(game, b))) return; survey(); });
+    yield;
+    for (const t of C.tiles.values()) {
+      const sign = within(C, () => signOf(t)), was = kit.kept.get(t.key);
+      if (was && was.sign === sign) continue;
+      const H = within(C, () => windowOf(t)), out = new Float32Array(SLOT * SLOT * 3);
+      for (let row = 0; row < SLOT; row += 3) { bakeRows(H, out, row, Math.min(SLOT, row + 3)); yield; }
+      remember(t, sign, settle(out));
+    }
+    for (const v of units ? units.values() : []) {
+      const K = v.obj && v.obj.crowd && v.obj.crowd.K;
+      if (!K || v.aloft || !K.parts || !K.parts[0] || hulls.has(hullKey(K)) || hulls.size >= HSLOTS * HSLOTS / 2) continue;
+      const key = hullKey(K), F = yield* hulling(hullParts(K));
+      if (!hulls.has(key)) keepHull(key, F, now());
+    }
+  }
+  function within(C, fn) { cur = C; try { return fn(); } finally { cur = null; } }
+  function signAll(game) {
+    let s = '';
+    for (const b of game.buildings || []) if (b.type !== 'concrete' && !(D.Renderer && D.Renderer.shouldDrawBuilding && game.map && !D.Renderer.shouldDrawBuilding(game, b))) s += b.id + ':' + (b.buildProgress >= 1 ? 4 : Math.floor(sat(b.buildProgress) * 4)) + ',';
+    return s;
+  }
+  /** Bake ahead of takeoff what `enter` and the first frame would. True once nothing is left to do. */
+  function prepare(three, W, game, units, ms) {
+    if (cur || api.off || !game || !usable(W)) return true;
+    const t0 = now();
+    try {
+      THREE = three;
+      if (!fore || fore.W !== W || fore.game !== game) fore = { W, game, job: null, sign: null, n: -1 };
+      if (!fore.job) {
+        const sign = signAll(game), n = units ? units.size : 0;
+        if (sign === fore.sign && n <= fore.n) return true;
+        fore.sign = sign; fore.n = n;
+        if (U && !U.tShF.value) U = null;
+        fore.job = foresee(W, game, units);
+      }
+      for (;;) {
+        if (fore.job.next().done) { fore.job = null; return true; }
+        if (now() - t0 > ms) return false;
+      }
+    } catch (e) { cur = null; fore = null; api.prepare = null; return true; }
   }
 
   function begin() { if (cur) kit.hulls.n = 0; }
@@ -897,7 +986,9 @@
   }
 
   const api = (D.AirShade = {
-    off: false, broken: false, stats, tune, enter, begin, update, light, leave, hull, wreck, building,
+    off: false, broken: false, stats, tune, prepare, enter, begin, update, light, leave, hull, wreck, building,
+    /** A stand-in whose shader may be linked ahead. */
+    probe: (W) => (kit && kit.W === W ? [[kit.hulls.g, kit.mat]] : []),
     debug: () => cur && { cur, kit, U },
     util: { raster, hullField, modelField, bakeRows, settle, weights, splice, CELL, TN, TILE, SLOT, WIN, PADN, HC, STRIDE },
   });

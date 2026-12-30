@@ -3160,7 +3160,7 @@
 
   /** One look over the battlefield every half second, paced by whichever squad asks first. */
   function survey(game, q, dt) {
-    if (world.by && world.by !== q && world.by.seen > performance.now() - 1000) return;
+    if (world.by && world.by !== q && world.by.seen > (D.FPIdle.held || performance.now()) - 1000) return;
     world.by = q;
     if ((world.left -= dt) > 0) return;
     world.left = 0.4;
@@ -3207,6 +3207,7 @@
   D.FPIdle = {
     three: null,
     prone: true, // men go to ground and run low under fire, where hulls are known
+    held: 0, // a clock held still while poses are baked over several frames (js/fp/airfight.js)
     hulls: null, // crowd of drawn hulls (D.FPDrive.crowd) that men keep clear of
     init(three) { D.FPIdle.three = three; },
 
@@ -3243,7 +3244,7 @@
       if (swing) holdGround(ss, q, swing);
 
       q.alert = Math.max(0, q.alert - dt);
-      q.seen = performance.now();
+      q.seen = D.FPIdle.held || performance.now();
       survey(game, q, dt);
       if ((q.scan -= dt) <= 0) { q.scan = rr(0.4, 0.6) * (kept && dist > FAR ? 2 : 1); danger(q, u, game, root); }
       if (u.hp < q.hp - 0.01 || aiming) q.alert = 8;

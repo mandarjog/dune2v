@@ -672,6 +672,7 @@
         try { return render.call(this, scene, camera); } finally { renderer.renderBufferDirect = was; }
       };
       const begin = (group) => {
+        if (D.AirAhead && D.AirAhead.settle) D.AirAhead.settle();
         left = WALKS;
         ahead = group || null;
         job = jobScene = watchFor = side = null;

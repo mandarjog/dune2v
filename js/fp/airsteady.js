@@ -336,6 +336,12 @@ float lodCell(vec2 p) {
 
   const api = {
     FADE, FADING, STALE, BUILT, step, splice, take, fittings, stats, off: false,
+    /** The dissolving twins of building materials, whose shaders may be linked ahead of a flight. */
+    twins(list) {
+      const seen = new Set(), out = [];
+      for (const [g, m] of list) { const kind = kindOf(m); if (warmB[kind] || seen.has(kind)) continue; seen.add(kind); out.push([g, skinOf(m)]); }
+      return out;
+    },
     /** ctx: { scene, camera, renderer, composer, units }. */
     enter(three, ctx) {
       THREE = three;

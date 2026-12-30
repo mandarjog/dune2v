@@ -169,4 +169,75 @@ describe('work done ahead of takeoff', () => {
     } finally { D.AirForm = keepF; D.AirRoofs = keepR; }
     assert.ok(read('js/fp/command.js').includes('D.Flyover.tend('));
   });
+
+  const reload = (f) => { delete require.cache[require.resolve(fp(f))]; require(fp(f)); };
+  it('lays out the same roofs in slices as at once, also when cut short', () => {
+    const type = 'heavyFactory', { tileW, tileH } = D.DATA.buildings[type];
+    const b = { id: 5, type, owner: 'player', tileX: 0, tileY: 0, tileW, tileH, hp: 100, hpMax: 100, buildProgress: 1 };
+    const lay = (most) => {
+      reload('airroofs');
+      const obj = D.FPModels.building(type, 'player', tileW, tileH);
+      let n = 0;
+      while (n < most && !D.AirRoofs.prepare(THREE, b, obj, 0)) n++;
+      const early = D.AirRoofs.stats.built, V = D.AirRoofs.ahead(THREE, b, obj);
+      assert.equal(D.AirRoofs.stats.built, 1);
+      return { n, early, look: V.swap.concat(V.gear.map((g) => g.g)).map((g) => g && print(g)).join() };
+    };
+    const now = lay(0), ahead = lay(1e9), cut = lay(4);
+    assert.ok(ahead.n > 8 && ahead.early === 1 && cut.early === 0);
+    assert.equal(ahead.look, now.look);
+    assert.equal(cut.look, now.look);
+  });
+
+  it('prepares what every flight needs first and links each shader once', async () => {
+    const keepA = D.AirAhead, keepR = D.AirRoofs, keepP = D.FPPrelink, keepC = D.Command;
+    reload('airahead');
+    const A = D.AirAhead, seen = [], links = [];
+    const geo = new THREE.BoxGeometry(), mat = new THREE.MeshStandardMaterial();
+    let left = 2, target = null, cmd = true, drawn = 0;
+    D.AirShade = { prepare: () => (seen.push('shade'), --left <= 0), probe: () => [[geo, mat]] };
+    D.AirRoofs = { prepare: () => (seen.push('roof'), true) };
+    D.Command = { active: () => cmd };
+    const pic = () => { const t = new THREE.Texture({ width: 8, height: 8 }); t.needsUpdate = true; return t; };
+    const p1 = pic(), p2 = pic(), props = new Map(), rows = [];
+    let closed = 0;
+    D.FPPrelink = { bitmapOf: () => Promise.resolve({ width: 8, height: 8, close: () => closed++ }), bands: () => [[0, 4], [4, 4]] };
+    const gl = { isContextLost: () => false, pixelStorei() {}, generateMipmap() {}, texSubImage2D: (...a) => rows.push(a[3]) };
+    const render = () => drawn++;
+    const r = {
+      render, properties: { get: (t) => props.get(t) || (props.set(t, {}), props.get(t)) }, initTexture: (t) => { r.properties.get(t).__webglTexture = {}; },
+      getContext: () => gl, state: { activeTexture() {}, bindTexture() {}, unbindTexture() {} }, capabilities: { maxTextureSize: 4096 },
+      getRenderTarget: () => target, setRenderTarget: (t) => { target = t; }, compileAsync: (g) => (links.push(g.children[0].material), Promise.resolve()),
+    };
+    const view = { renderer: r, composer: { readBuffer: {} }, scene: new THREE.Scene(), camera: camera(), backdrop: { sky: { material: { uniforms: { gPano: { value: p1 }, gPano2: { value: p2 } } } } } };
+    const game = { buildings: [{ id: 1, type: 'silo', owner: 'player', buildProgress: 1 }] };
+    const ctx = { game, units: new Map(), buildings: new Map([[1, { obj: {} }]]), world: {}, view };
+    try {
+      A.prepareBefore(THREE, ctx);
+      assert.ok(A.sending());
+      await Promise.resolve(); await Promise.resolve();
+      A.prepareBefore(THREE, ctx);
+      assert.deepEqual(rows, [0], 'one band a frame');
+      r.render();
+      assert.deepEqual(rows, [0]);
+      // Another view taking over finds the picture whole.
+      cmd = false; r.render();
+      assert.deepEqual(rows, [0, 4]);
+      assert.equal(r.render, render); assert.equal(drawn, 2);
+      cmd = true;
+      A.prepareBefore(THREE, ctx);
+      assert.deepEqual(rows, [0, 4, 0]);
+      A.settle();
+      assert.deepEqual(rows, [0, 4, 0, 4]);
+      assert.ok(!A.sending() && closed === 2 && A.before.maps === 2);
+      for (let i = 0; i < 300; i++) A.prepareBefore(THREE, ctx);
+      assert.deepEqual(seen.slice(0, 3), ['shade', 'shade', 'roof']);
+      assert.equal(links.filter((m) => m === mat).length, 1);
+      assert.equal(target, null);
+      assert.ok(read('js/fp/flyover.js').includes('D.AirAhead.settle()'));
+    } finally {
+      Object.assign(D, { AirAhead: keepA, AirRoofs: keepR, FPPrelink: keepP, Command: keepC });
+      delete D.AirShade;
+    }
+  });
 });

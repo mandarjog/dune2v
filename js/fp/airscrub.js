@@ -692,6 +692,7 @@
   const api = (D.AirScrub = {
     off: false, STRIDE, CHUNK, SCALE, FAR, HIGH, reachOf, shown, reader, stones, sow, body, build, enter, update, leave, probe, dispose, census, blast,
     ready: () => !!tex,
+    maps: () => (tex ? [tex.diff, tex.mask] : []),
     /** For tests: stand in for the loaded atlas. */
     use(t) { tex = t; if (shared && t) { shared.tScC.value = t.diff; shared.tScM.value = t.mask; } },
     debug: () => cur,

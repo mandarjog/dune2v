@@ -1307,8 +1307,39 @@
     A.wait = (dist < 120 ? 0.04 : dist < 300 ? 0.1 : 0.4) * (1 + sites.size / 10);
   }
 
+  // The materials a finished building wears, so that the first site waits for no shader.
+  const WORN = ['refinery', 'radar'];
+  function wear(kt, game, type) {
+    if (!D.AirRoofs || !D.AirRoofs.skin || !D.FPModels) return;
+    const owner = D.Game && D.Game.me ? D.Game.me(game) : 'player';
+    const def = D.config && D.config.buildings && D.config.buildings[type];
+    if (!def) return;
+    D.FPModels.building(type, owner, def.tileW, def.tileH).traverse((o) => {
+      if (!o.isMesh || kt.seen.has(o.material)) return;
+      kt.seen.add(o.material);
+      const m = new THREE.Mesh(o.geometry, D.AirRoofs.skin(THREE, o.material));
+      m.castShadow = m.receiveShadow = true; m.frustumCulled = false; m.scale.setScalar(1e-4);
+      kt.probe.add(m);
+    });
+  }
+  let foreseen = null, foreAt = 0;
+
   const api = {
     stats, off: false,
+    /** Gather ahead of a flight the stand-ins whose shaders its first frame links. True once done. */
+    prepare(three, game) {
+      if (C || !D.FPSite || !D.FPSite.kit) return true;
+      THREE = three;
+      if (foreseen !== game) (foreseen = game), (foreAt = 0);
+      if (foreAt > WORN.length) return true;
+      try {
+        const kt = makeKit();
+        if (foreAt) wear(kt, game, WORN[foreAt - 1]);
+        foreAt++;
+        return foreAt > WORN.length;
+      } catch (e) { api.prepare = null; return true; }
+    },
+    probe: () => (kit ? kit.probe.children.map((o) => [o.geometry, o.material]) : []),
     /** ctx: { game, scene, camera, state, views }. */
     enter(three, ctx) {
       THREE = three;
@@ -1316,19 +1347,8 @@
       K = D.FPSite.kit;
       C = Object.assign({ budget: 1.5, age: 0, opened: 0 }, ctx);
       try {
-        const kt = makeKit(), owner = D.Game && D.Game.me ? D.Game.me(C.game) : 'player';
-        // The materials a finished building wears, so that the first site waits for no shader.
-        if (D.AirRoofs && D.AirRoofs.skin && D.FPModels) for (const type of ['refinery', 'radar']) {
-          const def = D.config && D.config.buildings && D.config.buildings[type];
-          if (!def) continue;
-          D.FPModels.building(type, owner, def.tileW, def.tileH).traverse((o) => {
-            if (!o.isMesh || kt.seen.has(o.material)) return;
-            kt.seen.add(o.material);
-            const m = new THREE.Mesh(o.geometry, D.AirRoofs.skin(THREE, o.material));
-            m.castShadow = m.receiveShadow = true; m.frustumCulled = false; m.scale.setScalar(1e-4);
-            kt.probe.add(m);
-          });
-        }
+        const kt = makeKit();
+        for (const type of WORN) wear(kt, C.game, type);
         for (const m of kt.probe.children) {
           m.visible = true;
           m.onAfterRender = (r, sc) => { if (!(D.FPPrelink && D.FPPrelink.walking) && !sc.overrideMaterial) m.visible = false; };

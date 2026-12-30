@@ -385,7 +385,27 @@
 
   // ---------- scorched ground ----------
   /** Two burn marks side by side: soot, churned earth, and the slope of that earth. */
+  let marking = null, marked = null;
+  /** Carry the burn marks on for about `ms`. True once they are done. */
+  function markOn(ms) {
+    if (marked) return true;
+    if (!marking) marking = markPixels();
+    const t0 = performance.now();
+    for (;;) {
+      const s = marking.next();
+      if (s.done) { marked = s.value; marking = null; return true; }
+      if (performance.now() - t0 > ms) return false;
+    }
+  }
   function bakeMarks() {
+    markOn(Infinity);
+    const out = marked, S = 256, W = S * 2;
+    marked = null;
+    const t = new THREE.DataTexture(out, W, S);
+    t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true;
+    return t;
+  }
+  function* markPixels() {
     const S = 256, W = S * 2, out = new Uint8Array(W * S * 4);
     let s = 913;
     const r = () => ((s = (s * 16807) % 2147483647) / 2147483647);
@@ -399,7 +419,7 @@
     const H = new Float32Array(S * S);
     for (let k = 0; k < 2; k++) {
       const o = k * 23 + 5;
-      for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+      const rows = (j0, j1) => { for (let j = j0; j < j1; j++) for (let i = 0; i < S; i++) {
         const u = ((i + 0.5) / S) * 2 - 1, v = ((j + 0.5) / S) * 2 - 1, d = Math.hypot(u, v) + 1e-5, ca = u / d, sa = v / d;
         const n1 = F(u * 2.5 + o, v * 2.5 + o) - 0.5, n2 = F(u * 7 + o, v * 7 + 30) - 0.5, n3 = N(u * 26 + o, v * 26) - 0.5;
         // Streaks of burnt fuel and blast thrown outward, heavier to one side.
@@ -412,17 +432,17 @@
         H[j * S + i] = (N(u * 5 + o, v * 5 + 30) - 0.5 + n1 * 1.2 + ray * 0.8) * earth;
         const q = (j * W + k * S + i) * 4;
         out[q] = soot * 255; out[q + 1] = earth * 255;
-      }
+      } };
+      for (let j = 0; j < S; j += 16) { rows(j, j + 16); yield; }
       for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
         const at = (a, b) => H[Math.max(0, Math.min(S - 1, b)) * S + Math.max(0, Math.min(S - 1, a))];
         const q = (j * W + k * S + i) * 4;
         out[q + 2] = 128 + Math.max(-127, Math.min(127, (at(i + 1, j) - at(i - 1, j)) * 700));
         out[q + 3] = 128 + Math.max(-127, Math.min(127, (at(i, j + 1) - at(i, j - 1)) * 700));
       }
+      yield;
     }
-    const t = new THREE.DataTexture(out, W, S);
-    t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true;
-    return t;
+    return out;
   }
 
   const blend2x = () => ({
@@ -965,6 +985,8 @@
       return { wrecks: C.live.size, marks: kit.marks.list.filter((m) => m && !m.gone).length, craters: C.dug.length + C.wait.length };
     },
     probe: () => (C && kit ? kit.probes[0] : null),
+    /** Bake the burn marks ahead of a flight (js/fp/airahead.js). True once nothing is left to do. */
+    prepare: (ms) => !!kit || markOn(ms),
     /** For comparison. */
     toggle(on) { api.off = !on; if (root) root.visible = on; },
   };

@@ -168,12 +168,19 @@
   };
 
   /** Write the collected parts out as js/fp/airroofs.js merges them. */
-  KP.write = function () {
-    const O = this.opt, plan = !this.lift && this.L.plan;
+  KP.write = function () { const job = this.writing(); for (;;) { const s = job.next(); if (s.done) return s.value; } };
+  KP.writing = function* () {
+    const O = this.opt;
     // Smaller fittings go last, so that from afar a shorter draw leaves them out.
     const minor = (P) => (O.minor ? O.minor(P) : false);
     const parts = this.parts.filter((P) => !minor(P)).concat(this.parts.filter(minor));
-    for (const P of parts) {
+    for (let q = 0; q < parts.length; q += 40) { this.writeParts(parts, q, Math.min(parts.length, q + 40), minor); yield; }
+    return this.out;
+  };
+  KP.writeParts = function (parts, from, to, minor) {
+    const O = this.opt, plan = !this.lift && this.L.plan;
+    for (let at = from; at < to; at++) {
+      const P = parts[at];
       const { kind, t, seed, lo, hi, frame: F, shade, wear, sheet } = P;
       const mat = O.remap ? O.remap(P.mat) : P.mat, m = mat.m, col = mat.c;
       let B = this.out.get(m);
@@ -223,7 +230,6 @@
       }
       if (minor(P)) B.minor += (B.position.length - n0) / 3;
     }
-    return this.out;
   };
 
   function wallFrame(K, cx, cz, hx, hz, f) {
@@ -675,8 +681,12 @@
    * { THREE, merge, blank, heights, bake }. Returns { swap, gear, tris }.
    */
   function build(T, L, variant) {
+    const t0 = performance.now(), job = steps(T, L, variant, () => performance.now() - t0);
+    for (;;) { const s = job.next(); if (s.done) return s.value; }
+  }
+  /** The same, resting between its stages. */
+  function* steps(T, L, variant, took) {
     THREE = T.THREE;
-    const t0 = performance.now();
     const M = L.mats, root = L.body.parent, C = paints(L), type = L.type;
     const of = (m, c, k = 1) => ({ m, c: new THREE.Color(c).multiplyScalar(k) });
     Object.assign(C, {
@@ -688,6 +698,7 @@
     });
     const arm = M.barmor || M.armor, A = armour(L, arm);
     const tile = D.FPFrame ? D.FPFrame.TILE : 10;
+    yield;
     const spots = D.FPModels.numbers ? D.FPModels.numbers(type, 'player', Math.round(L.w / tile), Math.round(L.d / tile)) : [];
     const marks = spots.map((s) => { const e = s.m.elements; return { p: [e[12], e[13], e[14]], n: [e[8], 0, e[10]], hw: Math.max(s.w, 1.3) / 2 + 0.4, hh: s.h * 0.75 + 0.3 }; });
     let hsh = 7; for (const ch of type) hsh = (hsh * 31 + ch.charCodeAt(0)) % 9973;
@@ -729,6 +740,7 @@
     if (type === 'wall') K.noPlan = true;
     K.mine = true;
     const V = { swap: [], gear: [], tris: 0, works: true };
+    yield;
 
     if (turret) {
       emplacement(K, L, C, A, lrt, R2);
@@ -739,12 +751,14 @@
         G.make(J);
         J.mine = true;
         if (name === 'turretBody') roofOf(J, H, lrt, variant);
-        const B = J.write().get(o.material);
+        const B = (yield* J.writing()).get(o.material);
         if (B) { V.gear.push({ path: G.path, g: lod(T.merge(T.blank(o.geometry), B), B) }); V.tris += J.n / 3; }
+        yield;
       }
     } else if (type === 'wall') rampart(K, L, C, A, variant, R2);
     else {
       yard(K, L, C, variant, R2);
+      yield;
       const i = root.children.findIndex((c) => c.name === 'mover'), body = root.children[i].children[0];
       const yel = C.yellow.c;
       const J = new Kit(L, W.jib.lift, {
@@ -756,11 +770,12 @@
       W.jib.make(J);
       J.mine = true;
       bridge(J, L, C);
-      J.write();
+      yield* J.writing();
       body.children.forEach((o, j) => { const B = J.out.get(o.material); if (B) V.gear.push({ path: [i, 0, j], g: lod(T.merge(T.blank(o.geometry), B), B) }); });
       V.tris += J.n / 3;
     }
-    K.write();
+    yield;
+    yield* K.writing();
 
     // Shade at the foot of what stands on the slab or the walk, baked once for each kind.
     const key = type + (type === 'wall' ? variant : '');
@@ -768,23 +783,28 @@
     if (roof === undefined) {
       const lists = [...K.out.values()].map((b) => b.position);
       const y = type === 'wall' ? 4.08 : type === 'repairYard' ? BASE + 0.2 : BASE;
-      const F = T.heights(L, lists, y - 0.1, type === 'repairYard' ? 5.5 : 1e9);
+      const top = type === 'repairYard' ? 5.5 : 1e9;
+      const F = T.raising ? yield* T.raising(L, lists, y - 0.1, top) : T.heights(L, lists, y - 0.1, top);
       if (turret) {
         // The octagon's inside is solid.
         for (let j = 0; j < 128; j++) for (let i = 0; i < 128; i++) if (Math.hypot((i + 0.5) * F.cell - F.ext / 2, (j + 0.5) * F.cell - F.ext / 2) < 3.6) F.H[j * 128 + i] = 4;
       }
       const span = type === 'wall' ? 1.6 : -0.6;
-      roof = T.bake({ blocks: [{ x: 0, z: 0, bw: L.w - span, bd: L.d - span, bh: y - BASE - 0.2 }], stacks: [] }, F);
-      shades.set(key, roof);
+      const slab = { blocks: [{ x: 0, z: 0, bw: L.w - span, bd: L.d - span, bh: y - BASE - 0.2 }], stacks: [] };
+      roof = T.baking ? yield* T.baking(slab, F) : T.bake(slab, F);
+      // Another variant may have been finished meanwhile.
+      if (shades.has(key)) roof = shades.get(key); else shades.set(key, roof);
     }
 
-    L.body.children.forEach((o, i) => {
+    yield;
+    for (const o of L.body.children) {
       const B = K.out.get(o.material), cut = W.cut ? W.cut(o) : null;
       const drop = cut ? (P, N, q) => cut.some(([s, c]) => q / 3 >= s && q / 3 < s + c) : null;
       V.swap.push(B || drop || (roof && o.geometry.attributes.bPart) ? lod(T.merge(o.geometry, B, drop, roof), B) : null);
-    });
+      yield;
+    }
     V.tris += K.n / 3;
-    const ms = performance.now() - t0;
+    const ms = took();
     stats.built++; stats.ms += ms; stats.worst = Math.max(stats.worst, ms); stats.tris += V.tris;
     return V;
   }
@@ -825,31 +845,47 @@
   // ---------- ahead of need ----------
 
   /** One speck of each material these structures wear, drawn once as the flight opens so that no shader waits for the first of them. */
+  let gathering = null;
+  function* gather(game) {
+    const G = new THREE.Group(); G.name = 'air-works-probe';
+    const g = new THREE.BufferGeometry();
+    for (const [k, n] of [['position', 3], ['normal', 3], ['uv', 2], ['color', 3], ['bPart', 4], ['bBox', 4], ['bPlan', 4], ['aux', 4]]) g.setAttribute(k, new THREE.BufferAttribute(new Float32Array(n * 3), n));
+    const seen = new Set(), owner = D.Game && D.Game.me ? D.Game.me(game) : 'player';
+    for (const type of ['gunTurret', 'repairYard']) {
+      const def = D.config && D.config.buildings && D.config.buildings[type];
+      if (!def) continue;
+      D.FPModels.building(type, owner, def.tileW, def.tileH).traverse((o) => {
+        if (!o.isMesh || seen.has(o.material)) return;
+        seen.add(o.material);
+        const m = new THREE.Mesh(g, D.AirRoofs.skin(THREE, o.material));
+        m.castShadow = m.receiveShadow = true; m.frustumCulled = false;
+        m.onAfterRender = (r, sc) => { if (!(D.FPPrelink && D.FPPrelink.walking) && !sc.overrideMaterial) m.visible = false; };
+        G.add(m);
+      });
+      yield;
+    }
+    return G;
+  }
+  function gatherOn(game) {
+    if (!gathering) gathering = gather(game);
+    const s = gathering.next();
+    if (s.done) (probe = s.value), (gathering = null);
+    return s.done;
+  }
+  /** Gather those specks ahead of a flight, one model a call. True once done. */
+  function prepare(three, game) {
+    if (probe || !D.AirRoofs || !D.AirRoofs.skin || !D.FPModels) return true;
+    THREE = three;
+    try { return gatherOn(game); } catch (e) { gathering = null; D.AirWorks.prepare = null; return true; }
+  }
   function enter(three, scene, game) {
     THREE = three;
     if (!D.AirRoofs || !D.AirRoofs.skin || !D.FPModels) return;
     try {
-      if (!probe) {
-        probe = new THREE.Group(); probe.name = 'air-works-probe';
-        const g = new THREE.BufferGeometry();
-        for (const [k, n] of [['position', 3], ['normal', 3], ['uv', 2], ['color', 3], ['bPart', 4], ['bBox', 4], ['bPlan', 4], ['aux', 4]]) g.setAttribute(k, new THREE.BufferAttribute(new Float32Array(n * 3), n));
-        const seen = new Set(), owner = D.Game && D.Game.me ? D.Game.me(game) : 'player';
-        for (const type of ['gunTurret', 'repairYard']) {
-          const def = D.config && D.config.buildings && D.config.buildings[type];
-          if (!def) continue;
-          D.FPModels.building(type, owner, def.tileW, def.tileH).traverse((o) => {
-            if (!o.isMesh || seen.has(o.material)) return;
-            seen.add(o.material);
-            const m = new THREE.Mesh(g, D.AirRoofs.skin(THREE, o.material));
-            m.castShadow = m.receiveShadow = true; m.frustumCulled = false;
-            m.onAfterRender = (r, sc) => { if (!(D.FPPrelink && D.FPPrelink.walking) && !sc.overrideMaterial) m.visible = false; };
-            probe.add(m);
-          });
-        }
-      }
+      while (!probe) gatherOn(game);
       for (const m of probe.children) m.visible = true;
       scene.add(probe);
-    } catch (e) { probe = null; console.warn('air works warm-up skipped', e); }
+    } catch (e) { probe = gathering = null; console.warn('air works warm-up skipped', e); }
   }
   function leave() { if (probe) probe.removeFromParent(); }
 
@@ -867,5 +903,5 @@
     }
   }
 
-  D.AirWorks = { stats, has, build, update, enter, leave, toggle, VARIANTS: 3, probe: () => (probe ? probe.children : []) };
+  D.AirWorks = { stats, has, build, steps, update, prepare, enter, leave, toggle, VARIANTS: 3, probe: () => (probe ? probe.children : []) };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -9,7 +9,10 @@
  * the spot, and the result is the same either way. Work left half done is dropped on landing.
  *
  * Before takeoff, while the command view runs, the same is done for what the first frame
- * of a flight would otherwise build at once: the form shading of hulls and the walls of buildings.
+ * of a flight would otherwise build at once: the form shading of hulls, the walls and roofs of
+ * buildings, the shade around them, the poses of soldiers and burn marks. The large pictures
+ * only a flight or the ground view shows go up to the GPU a band at a time meanwhile, and a
+ * few shaders are linked.
  */
 (function (global) {
   'use strict';
@@ -98,10 +101,150 @@
   const IDLE = 2; // ms of work per frame of the command view
   const WALLS = 24; // most layouts prepared ahead per session
   let B = null, walled = 0;
-  const before = { ms: 0, worst: 0, slices: 0, hulls: 0, walls: 0 };
+  const before = { ms: 0, worst: 0, slices: 0, hulls: 0, walls: 0, maps: 0, links: 0 };
+
+  // ---------- pictures and shaders before takeoff ----------
+  const BAND = 1 << 18; // pixels of a picture sent up in one frame
+  const asked = new WeakSet(), linked = new WeakSet();
+  let copies = [], half = null, coming = 0, unguard = null, rutted = false, order = 0;
+
+  const fresh = (r, t) => !!t && t.isTexture && !t.isDataTexture && !t.isRenderTargetTexture && t.version > 0 && !!t.image && !asked.has(t) && !r.properties.get(t).__webglTexture;
+
+  /** Ask for decoded copies of the pictures the first frame of a flight would send up. */
+  function askMaps() {
+    const V = B.view, r = V.renderer, P = D.FPPrelink;
+    if (!P || !P.bitmapOf || !r || !r.properties || !r.initTexture) return;
+    const ask = (t, lone) => {
+      if (!fresh(r, t)) return;
+      asked.add(t);
+      const copy = P.bitmapOf(B.three, t);
+      if (!copy) return;
+      coming++;
+      const rank = ++order;
+      copy.then((bm) => { coming--; if (bm) { copies.push({ t, bm, lone, r, rank }); copies.sort((a, b) => a.rank - b.rank); } });
+    };
+    const U = V.backdrop && V.backdrop.sky && V.backdrop.sky.material.uniforms;
+    // Scrub first: takeoff itself waits for it.
+    if (B.world.scrub && D.AirScrub && D.AirScrub.maps) for (const t of D.AirScrub.maps()) ask(t, true);
+    if (U && U.gPano) { ask(U.gPano.value, true); ask(U.gPano2.value, true); }
+    if (B.world.rock && D.AirRock && D.AirRock.maps) for (const t of D.AirRock.maps()) ask(t, true);
+    // Shared with the walls of the ground view, so these go up whole.
+    const X = (D.FPAssets && D.FPAssets.tex) || {};
+    if (X.bldgcast) ask(X.bldgcast.nor, false);
+    if (X.bldgwear) { ask(X.bldgwear.arm, false); ask(X.bldgwear.nor, false); }
+  }
+
+  /** Send the next band of the picture under way, or all that is left of it. */
+  function fill(all) {
+    const H = half, r = H.r, gl = r.getContext(), st = r.state, tex = r.properties.get(H.t).__webglTexture;
+    if (tex && !gl.isContextLost()) {
+      st.activeTexture(gl.TEXTURE0);
+      st.bindTexture(gl.TEXTURE_2D, tex, gl.TEXTURE0);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, H.t.unpackAlignment);
+      do {
+        const [y, n] = H.list[H.i++];
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, H.bm.width, n, gl.RGBA, gl.UNSIGNED_BYTE, H.bm);
+      } while (all && H.i < H.list.length);
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+      if (H.i >= H.list.length && H.t.generateMipmaps) gl.generateMipmap(gl.TEXTURE_2D);
+      st.unbindTexture();
+      if (H.i < H.list.length) return;
+      before.maps++;
+    }
+    H.bm.close();
+    half = null;
+    if (unguard) { unguard(); unguard = null; }
+  }
+
+  /** Finish a picture part way up, before anything may draw with it. */
+  function settle() {
+    if (!half) return;
+    try { fill(true); } catch (e) { abandon(); }
+  }
+  function abandon() {
+    if (half) { half.t.needsUpdate = true; try { half.bm.close(); } catch (e) { /* gone */ } }
+    half = null; copies = [];
+    if (unguard) { unguard(); unguard = null; }
+    api.noMaps = true;
+  }
+
+  /** One step of sending pictures up. True if it took this frame's share. */
+  function send() {
+    if (api.noMaps) return false;
+    try {
+      if (half) { fill(false); return true; }
+      while (copies.length) {
+        const { t, bm, lone, r } = copies.shift();
+        // Drawn meanwhile, or too large to go up as it is.
+        if (r.properties.get(t).__webglTexture || Math.max(bm.width, bm.height) > r.capabilities.maxTextureSize) { bm.close(); continue; }
+        // three.js sets the storage aside and we fill it from the copy, as js/fp/prelink.js does.
+        t.source.dataReady = false;
+        try { r.initTexture(t); } finally { t.source.dataReady = true; }
+        half = { t, bm, r, list: D.FPPrelink.bands(bm.width, bm.height, BAND), i: 0 };
+        if (lone) {
+          // Whatever else takes the scene over, it finds the picture whole.
+          const was = r.render;
+          const guard = function (...a) { if (!D.Command || !D.Command.active || !D.Command.active()) settle(); return was.apply(this, a); };
+          r.render = guard;
+          unguard = () => { if (r.render === guard) r.render = was; };
+        }
+        fill(!lone);
+        return true;
+      }
+    } catch (e) { abandon(); }
+    return false;
+  }
+
+  /** Chores that start the link of one shader each, under the lights of the scene. list: [geo, mat, like, scene]. */
+  function links(list) {
+    const V = B.view, r = V.renderer;
+    if (!r || !r.compileAsync || !V.composer || !V.scene) return [];
+    const out = [];
+    for (const [geo, m, like, scene] of list) {
+      if (!geo || !m || linked.has(m)) continue;
+      linked.add(m);
+      out.push(() => {
+        const g = new B.three.Group(), prev = r.getRenderTarget();
+        let o;
+        if (like && like.isInstancedMesh) { o = new B.three.InstancedMesh(geo, m, 1); if (like.instanceColor) o.setColorAt(0, new B.three.Color(1, 1, 1)); }
+        else o = new B.three.Mesh(geo, m);
+        o.receiveShadow = like ? like.receiveShadow : true; g.add(o);
+        r.setRenderTarget(V.composer.readBuffer);
+        try { r.compileAsync(g, V.camera, scene || V.scene).catch(() => {}); before.links++; } catch (e) { /* linked at first use */ } finally { r.setRenderTarget(prev); }
+        return true;
+      });
+    }
+    return out;
+  }
+  const then = (list, fn) => (ms) => { if (!fn(ms)) return false; B.todo.splice(1, 0, ...links(list())); return true; };
+
+  /** What every flight's first frame builds, whatever stands on the map. */
+  function common(out) {
+    const W = B.world, Sh = D.AirShade, Fi = D.AirFight, Si = D.AirSite, Fd = D.AirField, g = B.game;
+    askMaps();
+    const Wr = D.AirWreck;
+    if (Wr && Wr.probe) out.push(() => { B.todo.splice(1, 0, ...links(Wr.probe(B.three))); return true; });
+    if (Sh && Sh.prepare) out.push(then(() => (Sh.probe ? Sh.probe(W) : []), (ms) => !Sh.prepare || Sh.prepare(B.three, W, g, B.units, ms)));
+    if (Fi && Fi.prepare) {
+      const me = D.Game && D.Game.me ? D.Game.me(g) : 'player';
+      out.push((ms) => !Fi.prepare || Fi.prepare(B.three, me || 'player', ms));
+    }
+    if (Si && Si.prepare && Si.probe) out.push(then(Si.probe, () => !Si.prepare || Si.prepare(B.three, g)));
+    if (Fd && Fd.prepare) out.push((ms) => Fd.prepare(ms));
+    const Wk = D.AirWorks, St = D.AirSteady, Ru = D.AirRuts;
+    if (Wk && Wk.prepare && Wk.probe) out.push(then(() => {
+      const list = Wk.probe().map((o) => [o.geometry, o.material]);
+      return St && St.twins ? list.concat(St.twins(list)) : list;
+    }, () => !Wk.prepare || Wk.prepare(B.three, g)));
+    if (Ru && Ru.probe && !rutted) out.push(() => { rutted = true; B.todo.splice(1, 0, ...links(Ru.probe(B.three))); return true; });
+  }
 
   function waiting() {
     const out = [], F = D.AirForm, R = D.AirRoofs;
+    if (B.world && B.view) common(out);
     if (F && F.prepare && B.units) {
       const seen = new Set();
       for (const v of B.units.values()) {
@@ -137,13 +280,13 @@
   }
 
   function idle() {
-    if (!B.todo.length) {
-      if (B.idle-- > 0) return;
-      B.idle = 90;
-      B.todo = waiting();
-      if (!B.todo.length) return;
-    }
     const t0 = performance.now(), end = t0 + IDLE;
+    // A band costs the main thread little, so other work goes on in the same frame.
+    const sent = (half || copies.length) && send();
+    if (!B.todo.length) {
+      if (B.idle-- <= 0) { B.idle = 90; B.todo = waiting(); }
+      if (!B.todo.length && !sent) return;
+    }
     own(() => {
       while (B.todo.length) {
         const left = end - performance.now();
@@ -159,15 +302,19 @@
 
   const api = (D.AirAhead = {
     off: false, stats, before, MODELS, REACH,
-    /** A little work ahead of takeoff, once a frame of the command view. ctx: { game, units, buildings }. */
+    settle,
+    /** True while pictures are still on their way up. */
+    sending: () => coming > 0 || !!half || copies.length > 0,
+    /** A little work ahead of takeoff, once a frame of the command view. ctx: { game, units, buildings, world, view }. */
     prepareBefore(three, ctx) {
       if (C || api.off || api.broken || !ctx || !ctx.game) return;
       if (!B || B.game !== ctx.game) B = { game: ctx.game, idle: 0, todo: [], done: new Set() };
-      B.three = three; B.units = ctx.units; B.buildings = ctx.buildings;
+      B.three = three; B.units = ctx.units; B.buildings = ctx.buildings; B.world = ctx.world; B.view = ctx.view;
       try { idle(); } catch (e) { console.warn('build-ahead before flight skipped', e); api.broken = true; B = null; }
     },
     /** ctx: { game, camera, units, buildings }. */
     enter(three, ctx) {
+      settle();
       api.leave();
       if (B) (B.todo = []), (B.idle = 0);
       if (ctx && ctx.game && ctx.camera) C = Object.assign({ wait: SETTLE, idle: 0, todo: [], model: null }, ctx);
