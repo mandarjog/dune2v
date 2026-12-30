@@ -709,6 +709,7 @@
     if (world.outer.land) world.outer.land.mat.dispose();
     if (world.outer.escarp) world.outer.escarp.mat.dispose();
     if (world.rock) D.AirRock.dispose(world.rock);
+    if (world.scrub) D.AirScrub.dispose(world.scrub);
     for (const m of Object.values(world.mats)) if (m.dispose) m.dispose();
     for (const t of world.tex) t.dispose();
     world = null;
@@ -749,6 +750,7 @@
     });
     world = { ground, map, U, mats, outer, parts, veil, tamed, veilNow: new Float32Array(map.width * map.height), tex: [tVeil, tF, tG].concat(tRel !== G.tRel.value ? [tRel] : [], outer.land ? [outer.land.tex] : [], outer.escarp ? [outer.escarp.tex] : [], tamed ? [tamed.drop] : []), ms: performance.now() - t0 };
     if (D.AirRock) world.rock = D.AirRock.build(THREE, world);
+    if (D.AirScrub) world.scrub = D.AirScrub.build(THREE, world);
     return world;
   }
 
@@ -947,6 +949,7 @@
           const st = W.parts.find((P) => P.stone);
           if (st) add(st.o.geometry, W.mats.stone);
           if (W.rock) D.AirRock.probe(W.rock).forEach(([g, m]) => add(g, m));
+          if (W.scrub) D.AirScrub.probe(W.scrub).forEach(([g, m]) => add(g, m));
           for (const o of [W.outer.group.children[0], W.outer.group.children[W.outer.group.children.length - 1]]) add(o.geometry, o.material);
           if (W.outer.land && W.outer.land.group.children[0]) probe.add(new THREE.Mesh(W.outer.land.group.children[0].geometry, W.outer.land.mat));
           if (W.outer.escarp && W.outer.escarp.group.children[0]) probe.add(new THREE.Mesh(W.outer.escarp.group.children[0].geometry, W.outer.escarp.mat));
@@ -1028,6 +1031,7 @@
       if (D.AirSink) D.AirSink.enter(THREE, { scene: S.scene, camera: S.camera, ground: W.ground, U: W.U, sun: S.sun, hemi: S.hemi, dir, units: S.units, breeze: S.breeze });
       if (D.AirYard) D.AirYard.enter(THREE, { game, views: S.buildings, world: W, renderer: S.renderer, camera: S.camera, scene: S.scene, composer: S.composer });
       if (D.AirGust) D.AirGust.enter(THREE, { game, world: W, scene: S.scene, camera: S.camera, weather: S.weather, sun: S.sun, hemi: S.hemi });
+      if (W.scrub) D.AirScrub.enter(THREE, { game, world: W, scene: S.scene, camera: S.camera, renderer: S.renderer, composer: S.composer, fx: S.fx, sun: S.sun, units: S.units, remains: D.FP.command.handles().remains });
       return owner;
     },
 
@@ -1057,6 +1061,7 @@
       if (D.AirYard) D.AirYard.update(dt);
       if ((cullIn -= dt) <= 0) (cullIn = 0.25), cull();
       if (world.rock) D.AirRock.update(dt, sunX, sunZ);
+      if (world.scrub) D.AirScrub.update(dt);
     },
 
     /** Undress the ground for a moment so the command camera can look at it. Call the result to dress it again. */
@@ -1094,6 +1099,7 @@
       W.ground.kit.far.visible = true;
       W.ground.U.uFogOn.value = saved.fog;
       D.CmdUnits.end(0);
+      if (W.scrub) D.AirScrub.leave();
       if (D.AirGust) D.AirGust.leave();
       if (W.rock) D.AirRock.leave();
       if (D.AirSink) D.AirSink.leave();
