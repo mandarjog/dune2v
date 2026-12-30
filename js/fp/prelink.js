@@ -423,7 +423,8 @@
             s.userData.shade = true;
             yield s;
           }
-        }
+          if (D.AirFight) for (const o of D.AirFight.standIns(foot.owner).slice(1)) if (!o.visible) { const s = one(o); s.userData.shade = true; yield s; }
+        } else if (D.AirFight) for (const o of D.AirFight.standIns('player')) if (!o.visible) { const s = one(o); s.userData.shade = true; yield s; }
         yield* built(S);
         yield* skies();
       }

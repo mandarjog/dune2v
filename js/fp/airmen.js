@@ -227,7 +227,7 @@
       return transpose(mat4(r0, r1, r2, vec4(0.0, 0.0, 0.0, 1.0)));
     }`;
 
-  function material(R, U, tex) {
+  function material(R, U, tex, skin, dither) {
     const src = R.model.getObjectByName('soldierBody').material;
     const m = new THREE.MeshStandardMaterial({ map: R.map, normalMap: src.normalMap || null, vertexColors: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
     if (m.normalMap) m.normalScale.set(1.2, 1.2);
@@ -239,7 +239,7 @@
     m.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, uni);
       sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\n' + SKIN + '\nattribute vec4 region; attribute vec4 look; varying vec4 vR; varying vec3 vRest; varying vec4 vLook; varying vec3 vSide;')
+        .replace('#include <common>', '#include <common>\n' + (skin || SKIN) + '\nattribute vec4 region; attribute vec4 look; varying vec4 vR; varying vec3 vRest; varying vec4 vLook; varying vec3 vSide;')
         .replace('#include <color_vertex>', 'vColor = vec3(color.rgb); vSide = instanceColor; vLook = look; vR = region; vRest = position;')
         .replace('#include <beginnormal_vertex>', `mat4 skinM = boneAt(bones.x);
           if (hold < 0.99) skinM = skinM * hold + boneAt(bones.y) * (1.0 - hold);
@@ -285,8 +285,15 @@
           reflectedLight.directDiffuse *= mix(0.7, 1.0, open);
           reflectedLight.indirectSpecular *= 0.3 * open;
           reflectedLight.directSpecular *= mix(0.4, 0.6, kit);`);
+      if (dither) {
+        sh.vertexShader = sh.vertexShader.replace('varying vec4 vR;', 'varying float vFade; varying vec4 vR;').replace('vLook = look;', 'vLook = look; vFade = mixB.w;');
+        sh.fragmentShader = sh.fragmentShader.replace('varying vec4 vR;', 'varying float vFade; varying vec4 vR;').replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n' + dither)
+          // A wider mark of his side, seen from above whether he stands or lies.
+          .replace('o = mix(o, vSide * 1.0', 'band = max(band, step(0.5, vR.w) * (1.0 - kit) * (1.0 - smoothstep(0.04, 0.05, abs(y - 1.27))));\n          o = mix(o, vSide * 1.0')
+          .replace('shell * 0.45', 'shell * 0.55');
+      }
     };
-    m.customProgramCacheKey = () => 'air-soldier';
+    m.customProgramCacheKey = () => (skin ? 'air-fight-soldier' : 'air-soldier');
     return m;
   }
 
@@ -364,10 +371,25 @@
       asked.length = 0; used = 0; frame++;
       reachT = budget(askedT, TANKS, TANK_REACH);
       askedT.length = 0; usedT = 0; builtT = false;
+      if (D.AirFight) D.AirFight.begin(three, g, cam, heightAt);
     },
     /** The mesh of soldiers seen up close, made ahead so its shaders can be compiled early. */
-    standIn(owner) { return eye ? setFor(owner, false).mesh : null; },
-    leave() { eye = null; asked.length = askedT.length = 0; reach = REACH; reachT = TANK_REACH; },
+    standIn(owner) {
+      if (!eye) return null;
+      const L = D.AirFight && D.AirFight.standIns(owner);
+      return L && L.length ? L[0] : setFor(owner, false).mesh;
+    },
+    /** Body and paint for the soldiers of js/fp/airfight.js, posed by its own skinning. */
+    kit(owner, heavy, skin, dither, tex) {
+      const R = D.FPSoldiers.rig(owner, 'infantry');
+      if (!body) (body = thin(R.geo, 0.042)), (shade = thin(R.geo, 0.1));
+      const had = poses;
+      if (!had) poses = { nb: R.model.getObjectByName('soldierBody').skeleton.bones.length };
+      const geo = figure(R, heavy ? D.FPSoldiers.rig(owner, 'trooper') : null);
+      poses = had;
+      return { geo, mat: material(R, R.uniform, tex, skin, dither) };
+    },
+    leave() { if (D.AirFight) D.AirFight.leave(); eye = null; asked.length = askedT.length = 0; reach = REACH; reachT = TANK_REACH; },
     stats: () => ({ reach, tris: body ? body.idx.length / 3 : 0, drawn: Object.values(sets).reduce((n, s) => n + s.mesh.count, 0) }),
 
     /** Whether this squad is drawn in full this frame. */
@@ -418,7 +440,8 @@
       S.look.setXYZW(i, m.look[0], m.look[1], m.look[2], m.look[3]);
     },
 
-    end() {
+    end(dt) {
+      if (D.AirFight) D.AirFight.end(dt);
       for (const k in sets) {
         const S = sets[k];
         S.mesh.count = S.n; S.mesh.visible = S.n > 0;

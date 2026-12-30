@@ -1146,7 +1146,7 @@
       else if (air && dt > 0) airFrame++;
       drawn.U.uT.value = (drawn.U.uT.value + dt) % 1000;
       for (const b of batches) b.end();
-      if (D.AirMen) D.AirMen.end();
+      if (D.AirMen) D.AirMen.end(dt);
       numbers.end();
     },
 
@@ -1275,6 +1275,7 @@
       for (let i = 0; i < Q.men.length; i++) { const M = Q.men[i]; M.dx = M.dz = 0; M.step *= Math.max(0, 1 - dt * 8); }
       roundRocks(Q, Math.max(0, dt), F);
     }
+    if (air && C.owner && !v.held && !v.aloft && !v.fallen && D.AirFight && D.AirFight.draw(v, o, C, Q, dt, reach(o.position, 300, 1.7), F, drawn.foot.add)) return;
     const name = C.dead >= 0 ? 'die' : C.anim;
     const list = C.set[name], dur = crowd.dur[name];
     const grow = air ? reach(o.position, 300, 1.7) : 1;
