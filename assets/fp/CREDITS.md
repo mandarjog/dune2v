@@ -27,6 +27,8 @@ Skies seen from the ground (pano_sunset.jpg, pano_overcast.jpg) are tonemapped a
 
 Thunderstorm sky seen from the ground (pano_storm.jpg) is tonemapped and regraded from the [Poly Haven](https://polyhaven.com) HDRI [farmland_overcast](https://polyhaven.com/a/farmland_overcast), CC0.
 
+Dust masses inside a sandstorm seen from the ground (haboob_body.jpg) are derived from the [Poly Haven](https://polyhaven.com) HDRIs [mud_road_puresky](https://polyhaven.com/a/mud_road_puresky) and [farmland_overcast](https://polyhaven.com/a/farmland_overcast), CC0. haboob_flow.jpg is generated.
+
 Soldier model (soldier_ww1): ["World War I Soldier" by Mint](https://mint.gg/free-3d-models/world-war-i-soldier), CC0, re-rigged.
 Soldier animations: [Mesh2Motion](https://github.com/Mesh2Motion/mesh2motion-app), CC0, retargeted.
 

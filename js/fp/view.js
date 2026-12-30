@@ -563,6 +563,7 @@
     ao = new A.GTAOPass(scene, camera, 1, 1);
     ao.updateGtaoMaterial({ radius: 1.6, distanceExponent: 1.5, thickness: 1.5, scale: 1.1, samples: 12 });
     ao.blendIntensity = 0.85;
+    if (weather.haboob) weather.haboob.occlusion(ao);
     reuseSceneWork(ao);
     // Keep the sky, horizon, smoke and falling sand out of the ambient occlusion depth pass.
     const hide = ao.overrideVisibility.bind(ao);
