@@ -1160,13 +1160,13 @@
    * Single player: a unit that new buildings have walled into a small gap walks
    * out by the shortest crossing instead of crawling against the walls forever.
    */
-  function leavePocket(game, u, order) {
+  function leavePocket(game, u, order, to = order) {
     const map = game.map, w = map.width;
     const x = Math.floor(u.x), y = Math.floor(u.y);
     if (!D.Map.isWalkable(map, x, y) || !D.Path.resolveGoal || !ownOrders(game)) return false;
     const here = groundAt(map, x, y);
     if (here.size > 40) return false;
-    const goal = D.Path.resolveGoal(map, order.x, order.y);
+    const goal = D.Path.resolveGoal(map, to.x, to.y);
     if (!goal || here.has(goal.gy * w + goal.gx)) return false;
     const there = groundAt(map, goal.gx, goal.gy);
     if (there.size <= POCKET) return false;
@@ -1191,7 +1191,7 @@
         if (!open && !crossable.has(i)) continue;
         from.set(i, q[h]);
         if (!open || here.has(i)) { q.push(i); continue; }
-        const way = D.Path.find(map, nx + 0.5, ny + 0.5, order.x, order.y);
+        const way = D.Path.find(map, nx + 0.5, ny + 0.5, to.x, to.y);
         if (!way || !way.length) continue;
         const out = [];
         for (let k = i; k !== start; k = from.get(k)) out.unshift({ x: (k % w) + 0.5, y: Math.floor(k / w) + 0.5 });
@@ -1616,6 +1616,56 @@
       if (o.harvest.refineryId === refId && o.harvest.state !== 'idle') n++;
     }
     return n;
+  }
+
+  const docks = new WeakMap(); // refinery -> { at, n, ground }: how much ground its dock opens onto
+
+  /**
+   * Single player, every side alike: a dock that a later building covers or
+   * walls in moves to another free side of the same refinery. Returns the size
+   * of the ground the dock opens onto (POCKET + 1 for open ground, 0 for none).
+   */
+  function tendDock(game, ref) {
+    const map = game.map, now = game.tick | 0, n = game.buildings.length;
+    const c = dockCenter(ref), cx = Math.floor(c.x), cy = Math.floor(c.y);
+    const free = D.Map.isWalkable(map, cx, cy);
+    const seen = docks.get(ref);
+    if (seen && seen.n === n && now >= seen.at && now - seen.at < 100 && (free || !seen.ground)) return seen.ground;
+    const known = new Map();
+    const size = (x, y) => {
+      if (!D.Map.isWalkable(map, x, y)) return 0;
+      let k = known.get(y * map.width + x);
+      if (k == null) {
+        const g = groundAt(map, x, y);
+        k = g.size;
+        for (const i of g) known.set(i, k);
+      }
+      return k;
+    };
+    let ground = size(cx, cy);
+    if (ground <= POCKET) {
+      const x0 = ref.tileX, x1 = x0 + ref.tileW, y0 = ref.tileY, y1 = y0 + ref.tileH;
+      const mid = x0 + Math.floor(ref.tileW / 2);
+      // The order of D.Entities.assignDock first, then the rest of the rim.
+      const spots = [[mid, y1], [mid - 1, y1], [mid + 1, y1], [x0 - 1, y0 + 1], [x1, y0 + 1], [x0 - 1, y0], [x1, y0],
+        [mid, y0 - 1], [mid - 1, y0 - 1], [mid + 1, y0 - 1], [x0 - 1, y1], [x1, y1], [x0 - 1, y0 - 1], [x1, y0 - 1]];
+      for (const [x, y] of spots) {
+        const k = size(x, y);
+        if (k <= ground) continue;
+        ground = k;
+        ref.dockTileX = x;
+        ref.dockTileY = y;
+        if (k > POCKET) break;
+      }
+    }
+    docks.set(ref, { at: now, n, ground });
+    return ground;
+  }
+
+  /** Cheap test that the dock was lately found on open ground and nothing has been built since. */
+  function dockOpen(game, ref) {
+    const seen = docks.get(ref), now = game.tick | 0;
+    return !!seen && seen.ground > POCKET && seen.n === game.buildings.length && now >= seen.at && now - seen.at < 100 && D.Map.isWalkable(game.map, ref.dockTileX, ref.dockTileY);
   }
 
   /** Flag unit stuck + throttle a sidebar message (SP / local sim only). */
@@ -2501,8 +2551,11 @@
     tickHarvester(game, u, dt, allowRepath) {
       const h = u.harvest;
       const eco = D.config.economy;
+      const mend = () => !!game.map && ownOrders(game);
+      let lost = false; // no way found to where the harvester is going
 
       function pathTo(x, y) {
+        if (leaving.has(u) && mend() && walkOut(game, u, dt)) return;
         // Recover from dead paths (stuck harvesters)
         const dist = Math.hypot(u.x - x, u.y - y);
         const prevX = u.x;
@@ -2514,6 +2567,10 @@
             h.stuckT = 0;
             const path = D.Path.find(game.map, u.x, u.y, x, y);
             u.path = path || [];
+            if (!u.path.length && mend()) {
+              lost = true;
+              if (u.order && leavePocket(game, u, u.order, { x, y })) return;
+            }
             if (!u.path.length) {
               // Nudge goal slightly and try again next cycle
               h.nudge = ((h.nudge || 0) + 1) % 4;
@@ -2544,7 +2601,16 @@
 
       if (h.state === 'idle') {
         // auto-seek spice if empty cargo and no order? only if harvest order
-        if (u.order && u.order.type === 'harvest') {
+        if (u.order && u.order.type === 'harvest' && u.cargo >= u.cargoMax && mend()) {
+          // Full with nowhere to unload: wait here instead of shuffling on the spot.
+          if (!game.buildings.some((b) => b.owner === u.owner && b.type === 'refinery' && b.buildProgress >= 1 && b.hp > 0)) {
+            u.path = [];
+            return;
+          }
+          h.state = 'moveToRefinery';
+          h.refineryId = null;
+          h.stuckT = 0;
+        } else if (u.order && u.order.type === 'harvest') {
           h.state = 'moveToSpice';
           h.stuckT = 0;
         } else if (u.cargo > 0.5) {
@@ -2629,6 +2695,15 @@
           ref = D.Orders.findBestRefinery(game, u);
           h.refineryId = ref ? ref.id : null;
           h.wait = 0;
+        } else if (!dockOpen(game, ref) && mend() && tendDock(game, ref) <= POCKET) {
+          // Walled in on every side: take the load to another refinery.
+          const alt = D.Orders.findBestRefinery(game, u, ref.id);
+          if (alt && tendDock(game, alt) > tendDock(game, ref)) {
+            ref = alt;
+            h.refineryId = alt.id;
+            h.wait = 0;
+            u.path = [];
+          }
         }
         if (!ref) {
           // No refinery — hold cargo and idle (player may build one)
@@ -2691,6 +2766,16 @@
         // Pad free — drive in
         clearStuck(u);
         pathTo(dock.x, dock.y);
+        if (lost && !leaving.has(u)) {
+          const alt = D.Orders.findBestRefinery(game, u, ref.id);
+          const to = alt && dockCenter(alt);
+          const way = to && D.Path.find(game.map, u.x, u.y, to.x, to.y);
+          if (way && way.length) {
+            h.refineryId = alt.id;
+            u.path = way;
+            clearStuck(u);
+          }
+        }
         return;
       }
 
@@ -2753,16 +2838,20 @@
     findBestRefinery(game, u, excludeId) {
       let best = null;
       let bestScore = Infinity;
+      const mend = !!game.map && ownOrders(game);
       for (const b of game.buildings) {
         if (b.owner !== u.owner || b.type !== 'refinery' || b.buildProgress < 1 || b.hp <= 0)
           continue;
         if (excludeId != null && b.id === excludeId) continue;
+        const ground = mend ? tendDock(game, b) : POCKET + 1;
         const c = dockCenter(b);
         const d = Math.hypot(u.x - c.x, u.y - c.y);
         const load = refineryLoad(game, b.id);
         const unloading = dockUnloader(game, b.id) ? 1 : 0;
         // Distance + congestion; mild bias toward primary
         let score = d + load * 5 + unloading * 3;
+        // A refinery walled in on every side comes last.
+        if (ground <= POCKET) score += (POCKET + 1 - ground) * 1000;
         if (b.primary) score -= 1.5;
         if (score < bestScore) {
           bestScore = score;
