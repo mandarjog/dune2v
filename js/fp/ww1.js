@@ -1660,38 +1660,547 @@
     return { eye: [0, 4.5, -1.6], radius: 3.0, height: 3.4, len: 8.4 };
   }];
 
-  /** Turntable, cradle and braced shield of the commander's roof gun. */
-  function roofMount(t, N, c) {
-    t.spun(N.trim, [[0.48, 0], [0.48, 0.04], [0.45, 0.07], [0.43, 0.1], [0.41, 0.12], [0, 0.12]], 0, 0, 0, 24);
-    t.spun(N.gun, [[0.2, 0.11], [0.2, 0.16], [0.13, 0.2], [0.12, 0.3], [0, 0.3]], 0, 0, -0.05, 16);
-    // Cheeks carrying the trunnions.
-    for (const s of [-1, 1]) {
-      t.side(N.gun, [[0.12, 0.14], [-0.36, 0.2], [-0.4, 0.38], [-0.36, 0.45], [-0.3, 0.47], [-0.24, 0.45], [-0.1, 0.3]], 0.05, s * c, 0.01);
-      t.disc(N.steel, [[0.06, c + 0.01], [0.06, c + 0.045], [0.045, c + 0.06], [0, c + 0.06]], 0, 0.38, -0.3, s, 12);
-    }
-    t.box(N.gun, c * 2 + 0.02, 0.08, 0.3, 0, 0.2, -0.08, 0, 0, 0, 0.015);
-    both((s) => {
-      const p = D.FPArmor.kit(N.mat, 0, false);
-      // Shield wing with its outer corners cut away.
-      const out = [[-0.25, -0.21], [0.17, -0.21], [0.25, -0.13], [0.25, 0.09], [0.13, 0.21], [-0.2, 0.21], [-0.25, 0.16]].map(([x, y]) => [x * s, y]);
-      p.front(N.plain, out, 0.05, 0, 0.01);
-      p.box(N.strap, 0.4, 0.05, 0.05, 0, -0.1, 0.03, 0, 0, 0, 0.01);
-      p.rivets(N.trim, [-0.19, 0.15, 0.027], [0.19, 0.15, 0.027], 0.095, 0.014);
-      t.place(p, s * 0.38, 0.36, -0.35, -s * 0.35, -0.2);
-      // Braces back to the cradle.
-      t.rod(N.gun, 0.022, [s * c, 0.24, -0.05], [s * 0.46, 0.27, -0.29], 8);
-      t.rod(N.gun, 0.022, [s * c, 0.3, -0.33], [s * 0.34, 0.3, -0.35], 8);
-    });
+  // ---------- the commander's own gun ----------
+  // Only the tank being driven carries this roof gun, and its gunner looks at it from
+  // arm's length, so it alone is built and finished at a finer level.
+
+  /** Finishes of that gun. `camo` beyond ±2.5 marks painted parts for the finer finish. */
+  const ownFinish = (N) => N.own || (N.own = {
+    paint: Object.assign({}, N.plain, { camo: 3 }),
+    trim: Object.assign({}, N.trim, { camo: -3 }),
+    strap: Object.assign({}, N.strap, { camo: -3 }),
+    gun: N.gun, steel: N.steel, hole: N.hole, brass: N.brass, wood2: N.wood2,
+  });
+
+  /** Collects triangles, one part per finish, each corner with its own wear. */
+  function bench(k, N) {
+    const bins = new Map();
+    const own = ownFinish(N), nameOf = new Map(Object.keys(own).map((q) => [own[q], q]));
+    let M = new THREE.Matrix4(), E = M.elements;
+    const stack = [];
+    const grow = (b, cap) => {
+      for (const [key, w] of [['p', 3], ['n', 3], ['e', 4], ['uv', 2], ['w', 1]]) {
+        const a = new Float32Array(cap * w);
+        if (b[key]) a.set(b[key]);
+        b[key] = a;
+      }
+      b.cap = cap;
+    };
+    let last = null, lastMat = null;
+    const bin = (mat) => {
+      if (mat === lastMat) return last;
+      let b = bins.get(mat);
+      if (!b) { bins.set(mat, (b = { c: 0, kind: mat.kind })); grow(b, 1024); }
+      lastMat = mat;
+      return (last = b);
+    };
+    // One corner in the current frame. For steel: polish, crevice, turned, heat. For paint: e0..e3 rim distances and wear.
+    const emit = (b, x, y, z, nx, ny, nz, u, v, e0, e1, e2, e3, w) => {
+      if (b.c === b.cap) grow(b, b.cap * 2);
+      const i = b.c++, i3 = i * 3, i4 = i * 4, P = b.p, Q = b.n, R = b.e;
+      P[i3] = E[0] * x + E[4] * y + E[8] * z + E[12];
+      P[i3 + 1] = E[1] * x + E[5] * y + E[9] * z + E[13];
+      P[i3 + 2] = E[2] * x + E[6] * y + E[10] * z + E[14];
+      const l = 1 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1);
+      nx *= l; ny *= l; nz *= l;
+      Q[i3] = E[0] * nx + E[4] * ny + E[8] * nz;
+      Q[i3 + 1] = E[1] * nx + E[5] * ny + E[9] * nz;
+      Q[i3 + 2] = E[2] * nx + E[6] * ny + E[10] * nz;
+      b.uv[i * 2] = u; b.uv[i * 2 + 1] = v;
+      R[i4] = e0; R[i4 + 1] = e1; R[i4 + 2] = e2; R[i4 + 3] = e3;
+      b.w[i] = w;
+    };
+    // A corner: { p, n, uv, pol, cav, turn, heat, e4, edge, wear }.
+    const put = (b, c) => {
+      const p = c.p, n = c.n, u = c.uv[0], v = c.uv[1];
+      if (b.kind === 2) emit(b, p[0], p[1], p[2], n[0], n[1], n[2], u, v, c.pol || 0, c.cav || 0, c.turn || 0, 40 + (c.heat || 0), 0.3);
+      else if (b.kind > 2) emit(b, p[0], p[1], p[2], n[0], n[1], n[2], u, v, 9, 9, 9, 9, 0.3);
+      else if (c.e4) emit(b, p[0], p[1], p[2], n[0], n[1], n[2], u, v, c.e4[0], c.e4[1], c.e4[2], c.e4[3], c.wear || 0);
+      else emit(b, p[0], p[1], p[2], n[0], n[1], n[2], u, v, c.edge != null ? c.edge : 9, 9, 9, 9, c.wear || 0);
+    };
+    const tri = (mat, A, B, C) => {
+      const b = bin(mat);
+      const ux = B.p[0] - A.p[0], uy = B.p[1] - A.p[1], uz = B.p[2] - A.p[2], wx = C.p[0] - A.p[0], wy = C.p[1] - A.p[1], wz = C.p[2] - A.p[2];
+      const nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+      if (nx * nx + ny * ny + nz * nz < 1e-16) return;
+      const d = nx * (A.n[0] + B.n[0] + C.n[0]) + ny * (A.n[1] + B.n[1] + C.n[1]) + nz * (A.n[2] + B.n[2] + C.n[2]);
+      put(b, A);
+      if (d < 0) put(b, C), put(b, B);
+      else put(b, B), put(b, C);
+    };
+    const quad = (mat, A, B, C, F) => (tri(mat, A, B, C), tri(mat, A, C, F));
+    const set = (m) => ((M = m), (E = m.elements));
+    const within = (m, make) => { stack.push(M); set(m.premultiply(M)); make(); set(stack.pop()); };
+    const UP = new THREE.Vector3(0, 1, 0), dirV = new THREE.Vector3(), quat = new THREE.Quaternion(), eul = new THREE.Euler();
+    const circles = {};
+
+    const T = {
+      own,
+      /** Build `make` in a frame moved to `at` and turned by Euler angles (YXZ). */
+      in(at, rot, make) {
+        within(new THREE.Matrix4().makeRotationFromEuler(eul.set(rot[0] || 0, rot[1] || 0, rot[2] || 0, 'YXZ')).setPosition(at[0], at[1], at[2]), make);
+      },
+      /** Build `make` with its +y axis pointing from `at` along `dir`. */
+      along(at, dir, make) {
+        quat.setFromUnitVectors(UP, dirV.set(dir[0], dir[1], dir[2]).normalize());
+        within(new THREE.Matrix4().makeRotationFromQuaternion(quat).setPosition(at[0], at[1], at[2]), make);
+      },
+      /**
+       * Solid turned about +y. Profile points are [r, y, polish, crevice], listed up the
+       * outside. Convex corners are rubbed bright and concave ones gather grime.
+       * o: { pol, heat(y), turn, flat, even, edge }.
+       */
+      lathe(mat, pts, seg, o) {
+        o = o || {};
+        const b = bin(mat), kind = b.kind;
+        const n = pts.length - 1, D = [], L = [];
+        for (let i = 0; i < n; i++) {
+          const dr = pts[i + 1][0] - pts[i][0], dy = pts[i + 1][1] - pts[i][1], l = Math.hypot(dr, dy) || 1e-6;
+          D.push([dr / l, dy / l]); L.push(l);
+        }
+        const base = o.pol || 0.08, turn = o.turn != null ? o.turn : 1, mid = [base, 0];
+        // Bend at each corner: positive turns outward over an edge.
+        const fin = pts.map((p, i) => {
+          const bend = i && i < n && p[0] > 1e-4 ? D[i - 1][1] * D[i][0] - D[i - 1][0] * D[i][1] : 0;
+          return [p[2] != null ? p[2] : Math.min(1, base + Math.max(0, bend) * 0.9), p[3] != null ? p[3] : Math.min(0.85, Math.max(0, -bend) * 1.1)];
+        });
+        const nrm = (i, j) => {
+          const a = D[i];
+          if (j < 0 || j >= n || a[0] * D[j][0] + a[1] * D[j][1] < 0.8) return [a[1], -a[0]];
+          const x = a[1] + D[j][1], y = -a[0] - D[j][0], l = Math.hypot(x, y);
+          return [x / l, y / l];
+        };
+        let R = 0;
+        for (const p of pts) R = Math.max(R, p[0]);
+        let C = circles[seg];
+        if (!C) { C = circles[seg] = []; for (let s = 0; s <= seg * 2; s++) C.push(Math.sin((s / seg) * Math.PI), Math.cos((s / seg) * Math.PI)); }
+        const arc = (TAU * R) / seg;
+        let run = 0, fs = 0, fc = 0;
+        const V = (q, s) => {
+          const cs = C[s * 4], cc = C[s * 4 + 1], gs = o.flat ? fs : cs, gc = o.flat ? fc : cc;
+          if (kind === 2) emit(b, q.r * cs, q.y, q.r * cc, q.x * gs, q.z, q.x * gc, q.u, s * arc, q.f[0], q.f[1], turn, q.h, 0.3);
+          else emit(b, q.r * cs, q.y, q.r * cc, q.x * gs, q.z, q.x * gc, q.u, s * arc, kind < 2 ? (o.edge != null ? o.edge : 0.3 - q.f[0] * 0.3) : 9, 9, 9, 9, kind < 2 ? 0 : 0.3);
+        };
+        for (let i = 0; i < n; i++) {
+          const na = nrm(i, i - 1), nb = nrm(i, i + 1);
+          // Split long runs so that wear and grime stay close to the corners.
+          const w = 0.018, cuts = [0], fa = fin[i], fb = fin[i + 1];
+          if (!o.even && L[i] > w * 3) {
+            if (fa[0] > base + 0.05 || fa[1] > 0.05) cuts.push(w / L[i]);
+            if (fb[0] > base + 0.05 || fb[1] > 0.05) cuts.push(1 - w / L[i]);
+          }
+          cuts.push(1);
+          const ring = cuts.map((t, ci) => {
+            const r = pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t, y = pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t;
+            const x = na[0] + (nb[0] - na[0]) * t, z = na[1] + (nb[1] - na[1]) * t, l = Math.hypot(x, z) || 1;
+            return { r, y, x: x / l, z: z / l, f: ci === 0 ? fa : ci === cuts.length - 1 ? fb : mid, u: run + L[i] * t, h: 40 + (o.heat ? o.heat(y) : 0) };
+          });
+          run += L[i];
+          for (let s = 0; s < seg; s++) {
+            fs = C[s * 4 + 2]; fc = C[s * 4 + 3];
+            for (let j = 0; j < ring.length - 1; j++) {
+              const A = ring[j], B = ring[j + 1];
+              if (A.r > 0) V(A, s), V(A, s + 1), V(B, s + 1);
+              if (B.r > 0) V(A, s), V(B, s + 1), V(B, s);
+            }
+          }
+        }
+      },
+      /** Turned solid running forward (-z) from (x, y, z). */
+      fore(mat, pts, x, y, z, seg, o) { T.in([x, y, z], [-HALF, 0, 0], () => T.lathe(mat, pts, seg, o)); },
+      /** Turned solid about x, running outward toward `s`. */
+      disc(mat, pts, x, y, z, s, seg, o) { T.in([x, y, z], [0, 0, -s * HALF], () => T.lathe(mat, pts, seg, o)); },
+      spun(mat, pts, x, y, z, seg, o) { T.in([x, y, z], [0, 0, 0], () => T.lathe(mat, pts, seg, o)); },
+      /** Domed rivet head standing out along `dir`. */
+      rivet(mat, r, at, dir) {
+        T.along(at, dir, () => T.lathe(mat, [[r, -r * 0.1, 0.1, 0.6], [r * 0.75, r * 0.48, 0.35, 0], [0, r * 0.72, 0.7, 0]], 7, { turn: 0, edge: 0.2, even: true }));
+      },
+      /** Hex bolt head on a washer. */
+      bolt(mat, r, at, dir, seg) {
+        T.along(at, dir, () => {
+          if (r > 0.0115) T.lathe(mat, [[r * 1.45, -r * 0.1, 0, 0.7], [r * 1.3, r * 0.2, 0.5, 0], [r * 0.8, r * 0.2, 0, 0.6]], 8, { turn: 0, even: true });
+          T.lathe(mat, [[r, -r * 0.1, 0.1, 0.5], [r, r * 0.7, 0.6, 0], [r * 0.8, r * 0.9, 0.7, 0], [0, r * 0.9, 0.25, 0]], seg || 6, { flat: true, turn: 0, even: true });
+        });
+      },
+      /** Round bar from a to b, both ends buried in what it joins. */
+      bar(mat, r, a, b, seg, o) {
+        const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], l = Math.hypot(...d), e = Math.min(r * 0.4, l * 0.2);
+        T.along(a, d, () => T.lathe(mat, [[r - e, 0], [r, e], [r, l - e], [r - e, l]], seg || 10, o));
+      },
+      /**
+       * Plate cut to a convex outline [[x, y]] in the xy plane, `t` thick about z = 0,
+       * with rounded corners and edges. o: { rc corner radius, b edge radius, steps, pol, wear, hide (the face, 1 or -1, left out) }.
+       */
+      slab(mat, pts, t, o) {
+        o = o || {};
+        const b = Math.min(o.b != null ? o.b : 0.006, t * 0.45);
+        let P = pts.slice();
+        let area = 0;
+        P.forEach((p, i) => { const q = P[(i + 1) % P.length]; area += p[0] * q[1] - q[0] * p[1]; });
+        if (area < 0) P.reverse();
+        const rc = Math.max(o.rc != null ? o.rc : b * 1.5, b * 1.05);
+        const steps = o.steps || (rc > 0.03 ? 6 : 3);
+        // Outline as points with outward normals.
+        const O = [];
+        const n = P.length;
+        for (let i = 0; i < n; i++) {
+          const p = P[i], a = P[(i + n - 1) % n], c = P[(i + 1) % n];
+          let ax = a[0] - p[0], ay = a[1] - p[1], cx = c[0] - p[0], cy = c[1] - p[1];
+          const la = Math.hypot(ax, ay), lc = Math.hypot(cx, cy);
+          ax /= la; ay /= la; cx /= lc; cy /= lc;
+          const half = Math.acos(Math.max(-1, Math.min(1, ax * cx + ay * cy))) / 2;
+          let r = rc, d = r / Math.tan(half);
+          const lim = Math.min(la, lc) * 0.45;
+          if (d > lim) (d = lim), (r = d * Math.tan(half));
+          let bx = ax + cx, by = ay + cy; const lb = Math.hypot(bx, by); bx /= lb; by /= lb;
+          const h = r / Math.sin(half), mx = p[0] + bx * h, my = p[1] + by * h;
+          const a0 = Math.atan2(ax, -ay), a1 = Math.atan2(-cx, cy);
+          let sweep = a1 - a0; while (sweep < 0) sweep += TAU; while (sweep > TAU) sweep -= TAU;
+          for (let s = 0; s <= steps; s++) {
+            const q = a0 + (sweep * s) / steps, nx = Math.cos(q), ny = Math.sin(q);
+            O.push({ x: mx + nx * r, y: my + ny * r, nx, ny });
+          }
+        }
+        let cx = 0, cy = 0;
+        for (const q of O) (cx += q.x / O.length), (cy += q.y / O.length);
+        const h = t / 2, pol = o.pol || 0.06;
+        const corner = (q, inset, z, k, s, uv) => {
+          // k: 0 on the face, 1 on the wall.
+          const kn = Math.sin(k * HALF), kz = Math.cos(k * HALF);
+          const lip = K.length === 2 ? k === 0 : k > 0 && k < 1;
+          return { p: [q.x - q.nx * inset, q.y - q.ny * inset, z], n: [q.nx * kn, q.ny * kn, kz * s], uv, pol: lip ? 0.6 : pol, edge: inset, wear: lip ? (o.wear != null ? o.wear : 0.5) : 0 };
+        };
+        const K = b > 0.006 ? [0, 0.5, 1] : [0, 1];
+        let arc = 0;
+        const arcs = O.map((q, i) => { if (i) arc += Math.hypot(q.x - O[i - 1].x, q.y - O[i - 1].y); return arc; });
+        const wall = (i, k, s) => {
+          const q = O[i], inset = b * (1 - Math.sin(k * HALF)), z = s * (h - b * (1 - Math.cos(k * HALF)));
+          return corner(q, inset, z, k, s, [arcs[i], z + (1 - k) * b * s]);
+        };
+        const face = (q, inset, s) => {
+          const c = corner(q, inset, s * h, 0, s, [0, 0]);
+          c.uv = [c.p[0] * s, c.p[1]];
+          c.e4 = e4(c.p[0], c.p[1]);
+          return c;
+        };
+        // Wear on a painted face is measured from its four sides.
+        const xs = P.map((p) => p[0]), ys = P.map((p) => p[1]);
+        const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+        const e4 = (x, y) => [x - x0, x1 - x, y - y0, y1 - y];
+        const sides = [1, -1].map((s) => ({
+          W: K.map((k) => O.map((q, i) => wall(i, k, s))),
+          F: O.map((q) => face(q, b, s)),
+          mid: { p: [cx, cy, s * h], n: [0, 0, s], uv: [cx * s, cy], pol, e4: e4(cx, cy) },
+        }));
+        const top = K.length - 1;
+        for (let i = 0; i < O.length; i++) {
+          const j = (i + 1) % O.length;
+          quad(mat, sides[0].W[top][i], sides[0].W[top][j], sides[1].W[top][j], sides[1].W[top][i]);
+          for (const { W, F, mid } of sides) {
+            if (o.hide === (mid.n[2] > 0 ? 1 : -1)) continue;
+            for (let k = 0; k < top; k++) quad(mat, W[k][i], W[k][j], W[k + 1][j], W[k + 1][i]);
+            tri(mat, F[i], F[j], mid);
+          }
+        }
+      },
+      /** Rounded box w x h x d centered at (x, y, z). */
+      box(mat, w, h, d, x, y, z, o) {
+        o = o || {};
+        const b = o.b != null ? o.b : Math.min(0.008, Math.min(w, h, d) * 0.25);
+        T.in([x, y, z], o.rot || [0, 0, 0], () => T.slab(mat, [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]], d, Object.assign({ b, rc: b * 1.6, steps: b > 0.006 || o.rc ? 2 : 1 }, o)));
+      },
+      /** Slab whose outline is given in (z, y), `t` thick about x. */
+      side(mat, pts, t, x, o) {
+        T.in([x, 0, 0], [0, -HALF, 0], () => T.slab(mat, pts, t, o));
+      },
+      /** Bent tube through points. */
+      tube(mat, r, pts, R, seg, o) {
+        o = o || {};
+        const V = bent(pts, R || r * 2.5, 4).map((p) => new THREE.Vector3(...p));
+        const n = V.length - 1;
+        seg = seg || 12;
+        const Tn = V.map((p, i) => V[Math.min(n, i + 1)].clone().sub(V[Math.max(0, i - 1)]).normalize());
+        let a = new THREE.Vector3(Math.abs(Tn[0].x) < 0.8 ? 1 : 0, Math.abs(Tn[0].x) < 0.8 ? 0 : 1, 0), len = 0;
+        const rings = V.map((p, i) => {
+          const t = Tn[i];
+          a = a.clone().addScaledVector(t, -a.dot(t)).normalize();
+          const c = new THREE.Vector3().crossVectors(t, a);
+          if (i) len += p.distanceTo(V[i - 1]);
+          const out = [];
+          for (let s = 0; s <= seg; s++) {
+            const q = (s / seg) * TAU, nn = a.clone().multiplyScalar(Math.cos(q)).addScaledVector(c, Math.sin(q));
+            out.push({ p: p.clone().addScaledVector(nn, r).toArray(), n: nn.toArray(), uv: [len, q * r], pol: o.pol || 0.15, cav: 0, turn: 0.5, edge: 0.2 });
+          }
+          return out;
+        });
+        for (let i = 0; i < n; i++) for (let s = 0; s < seg; s++) quad(mat, rings[i][s], rings[i][s + 1], rings[i + 1][s + 1], rings[i + 1][s]);
+      },
+      done() {
+        for (const [mat, b] of bins) {
+          const g = new THREE.BufferGeometry(), c = b.c;
+          g.setAttribute('position', new THREE.BufferAttribute(b.p.slice(0, c * 3), 3));
+          g.setAttribute('normal', new THREE.BufferAttribute(b.n.slice(0, c * 3), 3));
+          k.list.push({ g, mat, wear: b.w.slice(0, c), rim: b.e.slice(0, c * 4), uv: b.uv.slice(0, c * 2), tint: 1, finish: nameOf.get(mat) });
+        }
+      },
+    };
+    return T;
   }
 
-  /** Breech ring, block and lever behind the commander's cannon. */
-  function breech(g, N) {
-    g.fore(N.gun, [[0, -0.44], [0.1, -0.44], [0.13, -0.41], [0.14, -0.36], [0.14, -0.06], [0.128, 0]], 0, 0, 0, 20);
-    g.fore(N.steel, [[0.135, -0.16], [0.152, -0.15], [0.152, -0.1], [0.135, -0.09]], 0, 0, 0, 20);
-    g.box(N.gun, 0.22, 0.2, 0.2, 0, -0.06, 0.3, 0, 0, 0, 0.03);
-    g.disc(N.steel, [[0.05, -0.2], [0.05, 0.2]], 0, 0, 0, 1, 12);
-    // Recoil cylinder carried back under the breech.
-    g.fore(N.gun, [[0, -0.3], [0.04, -0.3], [0.053, -0.27], [0.053, 0.02]], 0, -0.085 * 1.9, 0, 16);
+  /** The commander's cannon: a built-up barrel in a cradle, with flank recuperators and sights. */
+  function ownCannon(k, N, len) {
+    const T = bench(k, N), { gun, steel } = T.own;
+    const r = 0.085, S = 24;
+    const J = len * 0.4, M = len + r * 0.1, B = r * 0.62;
+    const heat = (f) => Math.max(0, Math.min(1, (f - (M - 1.0)) / 1.0));
+    const chase = (f) => r * (1.04 - (0.2 * (f - J)) / (M - J));
+    const sw = Math.min(r * 3.2, (M - J) * 0.3), c1 = M - sw;
+    const H2 = J + (c1 - J) * 0.45; // end of the second hoop
+    const h2 = (f) => chase(f) + r * 0.2;
+
+    // The barrel itself: jacket, a second shrunk-on hoop, tapered chase and muzzle swell.
+    const P = [[r * 1.3, -0.05], [r * 1.36, J - 0.02], [r * 1.36, J], [r * 1.28, J + 0.012], [h2(J) + 0.004, J + 0.016, 0.1, 0.8]];
+    // A groove turned into the hoop, then its shoulder.
+    const g0 = J + (H2 - J) * 0.62;
+    P.push([h2(g0), g0], [h2(g0) - 0.005, g0 + 0.004, 0, 0.9], [h2(g0) - 0.005, g0 + 0.012, 0, 0.9], [h2(g0 + 0.016), g0 + 0.016]);
+    P.push([h2(H2), H2], [h2(H2) - 0.004, H2 + 0.006], [chase(H2) + 0.002, H2 + 0.03, 0.1, 0.8]);
+    for (let i = 1; i <= 3; i++) { const f = H2 + 0.03 + ((c1 - H2 - 0.03) * i) / 3; P.push([chase(f), f, 0.08, 0]); }
+    for (let i = 1; i <= 4; i++) {
+      const t = i / 4, e = t * t * (3 - 2 * t);
+      P.push([chase(c1) + (r * 1.12 - chase(c1)) * e, c1 + sw * 0.62 * t, 0.1, 0]);
+    }
+    P.push([r * 1.12, M - 0.012, 0.3, 0], [r * 1.07, M - 0.003, 0.8, 0], [r * 0.98, M, 0.6, 0], [B + 0.008, M, 0.3, 0], [B, M - 0.008, 0.1, 0.5]);
+    T.fore(gun, P, 0, 0, 0, S, { heat, pol: 0.1 });
+    T.fore(N.hole, [[B + 0.002, M - 0.008], [B, M - r * 3], [0, M - r * 3]], 0, 0, 0, 16);
+
+    // Cradle sleeve over the rear of the jacket, closed by a bolted gland.
+    const C0 = -0.06, C1 = J * 0.5, Rc = r * 1.62;
+    T.fore(gun, [
+      [r * 1.3, C0 - 0.01], [Rc - 0.008, C0 - 0.01], [Rc, C0], [Rc, C0 + 0.05], [Rc - 0.012, C0 + 0.065, 0.1, 0.6],
+      [Rc - 0.012, C1 - 0.07, 0.1, 0.6], [Rc, C1 - 0.055], [Rc, C1 - 0.008], [Rc - 0.008, C1], [r * 1.42, C1, 0.1, 0.8],
+    ], 0, 0, 0, S, { pol: 0.12 });
+    for (let i = 0; i < 10; i++) {
+      const a = ((i + 0.5) / 10) * TAU;
+      T.bolt(steel, 0.0065, [Math.sin(a) * (Rc - 0.006), Math.cos(a) * (Rc - 0.006), -(C1 - 0.03)], [Math.sin(a), Math.cos(a), 0]);
+    }
+    // Where the barrel slides in its cradle the steel is rubbed bright.
+    const rj = (f) => r * (1.3 + (0.06 * (f + 0.05)) / (J + 0.03)) + 0.0015;
+    T.fore(gun, [[rj(C1) - 0.004, C1, 0.2, 0.8], [rj(C1 + 0.01), C1 + 0.012, 0.5, 0.1], [rj(C1 + 0.08), C1 + 0.08, 0.42, 0], [rj(C1 + 0.18), C1 + 0.18, 0.2, 0], [rj(C1 + 0.24) - 0.003, C1 + 0.24, 0.1, 0]], 0, 0, 0, S, { even: true });
+    // Key rib along the top of the cradle, pinned down.
+    T.box(gun, 0.034, 0.02, C1 - C0 - 0.16, 0, Rc - 0.008, -(C0 + C1) / 2, { b: 0.005 });
+    for (const f of [0.2, 0.5, 0.8]) T.bolt(steel, 0.008, [0, Rc + 0.002, -(C0 + 0.08 + (C1 - C0 - 0.16) * f)], [0, 1, 0]);
+
+    // Locking ring at the front of the jacket, split by a groove.
+    const hoop = (f, R0, R1, w, mat, pol) => T.fore(mat, [[R0 - 0.006, f - w, 0, 0.8], [R1 - 0.004, f - w + 0.002], [R1, f - w + 0.007], [R1, f + w - 0.006, 0.8, 0], [R0 - 0.006, f + w, 0, 0.8]], 0, 0, 0, S, { pol, even: true });
+    hoop(J - 0.045, r * 1.36, r * 1.55, 0.016, steel, 0.35);
+    hoop(J - 0.012, r * 1.36, r * 1.5, 0.014, steel, 0.3);
+    // Clamp band carrying the foresight.
+    const fs = c1 - 0.06;
+    hoop(fs, chase(fs), chase(fs) + 0.012, 0.022, gun, 0.2);
+    T.side(gun, [[-fs + 0.02, chase(fs) + 0.005], [-fs - 0.02, chase(fs) + 0.005], [-fs - 0.006, chase(fs) + 0.045], [-fs + 0.004, chase(fs) + 0.045]], 0.01, 0, { b: 0.002, steps: 1 });
+    hoop(H2 - 0.03, h2(H2), h2(H2) + 0.01, 0.02, steel, 0.3);
+
+    // Twin recuperators along the upper flanks, tied to the barrel by yokes.
+    const E = J + 0.14, Rr = 0.032;
+    hoop(E - 0.1, h2(E - 0.1), h2(E - 0.1) + 0.012, 0.024, gun, 0.2);
+    for (const s of [-1, 1]) {
+      const x = s * 0.118, y = 0.078;
+      T.fore(gun, [
+        [0, -0.12], [Rr * 0.7, -0.12], [Rr, -0.1], [Rr, E - 0.05, 0.1, 0.5], [Rr + 0.006, E - 0.045], [Rr + 0.006, E - 0.012], [Rr, E - 0.006],
+        [Rr * 0.8, E + 0.008], [Rr * 0.45, E + 0.014, 0.1, 0.5],
+      ], x, y, 0, 16, { pol: 0.12 });
+      T.bolt(steel, 0.012, [x, y, -(E + 0.012)], [0, 0, -1]);
+      for (const f of [C1 - 0.03, J - 0.1, E - 0.1]) {
+        T.fore(steel, [[Rr - 0.002, f - 0.02, 0, 0.8], [Rr + 0.007, f - 0.016], [Rr + 0.007, f + 0.016], [Rr - 0.002, f + 0.02, 0, 0.8]], x, y, 0, 16, { pol: 0.3 });
+        const a = Math.atan2(y, x);
+        T.box(gun, 0.08, 0.036, 0.034, x * 0.75, y * 0.75, -f, { rot: [0, 0, a], b: 0.005 });
+      }
+      // Filler plug.
+      T.bolt(N.brass, 0.009, [x, y + Rr - 0.002, -(C1 + 0.12)], [0, 1, 0]);
+    }
+
+    // Recoil cylinder beneath, as before.
+    const yb = -r * 1.9, Rb = r * 0.62, eb = len * 0.465;
+    T.fore(gun, [[0, -0.3], [0.04, -0.3], [Rb, -0.27], [Rb, eb - Rb * 0.9], [Rb * 1.12, eb - Rb * 0.8], [Rb * 1.12, eb - Rb * 0.3], [Rb * 0.8, eb + Rb * 0.05], [0, eb + Rb * 0.15]], 0, yb, 0, 16);
+    for (const f of [C1 - 0.03, J - 0.03]) {
+      T.box(gun, r * 0.8, r * 1.3, 0.045, 0, -r * 1.35, -f);
+      T.fore(steel, [[Rb - 0.002, f - 0.03], [Rb * 1.15, f - 0.02], [Rb * 1.15, f + 0.02], [Rb - 0.002, f + 0.03]], 0, yb, 0, 16);
+    }
+
+    // Rear sight on a post over the breech ring.
+    T.box(gun, 0.05, 0.03, 0.05, 0, r * 1.66 + 0.008, 0.135, { b: 0.006 });
+    for (const s of [-1, 1]) T.box(steel, 0.012, 0.05, 0.01, s * 0.016, r * 1.66 + 0.045, 0.135, { b: 0.003, pol: 0.3 });
+    T.box(N.brass, 0.05, 0.012, 0.016, 0, r * 1.66 + 0.04, 0.135, { b: 0.003 });
+
+    // Breech ring, sliding block and operating lever.
+    T.fore(gun, [[0, -0.2], [r * 1.6, -0.2], [r * 1.66, -0.19], [r * 1.66, -0.08], [r * 1.58, -0.07]], 0, 0, 0, S);
+    T.disc(steel, [[0.05, -0.2], [0.05, 0.2]], 0, 0, 0, 1, 16, { pol: 0.4 });
+    const oct = [[-0.09, -0.17], [0.09, -0.17], [0.135, -0.125], [0.135, 0.09], [0.09, 0.135], [-0.09, 0.135], [-0.135, 0.09], [-0.135, -0.125]];
+    T.in([0, 0, 0.31], [0, 0, 0], () => {
+      T.slab(gun, oct, 0.24, { b: 0.014, rc: 0.02, steps: 2 });
+      // The wedge of the breech block, showing on the rear face and on top.
+      T.box(steel, 0.15, 0.15, 0.02, 0, 0, 0.122, { b: 0.005, pol: 0.1 });
+      T.fore(gun, [[0.04, -0.15], [0.05, -0.145], [0.05, -0.13]], 0, 0, 0, 16);
+      T.fore(steel, [[0, -0.165], [0.02, -0.165], [0.026, -0.158], [0.026, -0.145]], 0, 0, 0, 16, { pol: 0.4 });
+      T.box(gun, 0.12, 0.016, 0.13, 0, 0.137, 0.01, { b: 0.005, pol: 0.3 });
+      for (const [x, y] of [[-0.1, -0.1], [0.1, -0.1], [-0.1, 0.085], [0.1, 0.085]]) T.bolt(steel, 0.01, [x, y, 0.12], [0, 0, 1]);
+      // Lever on the right.
+      T.disc(steel, [[0.035, 0.13], [0.035, 0.16], [0.028, 0.168], [0, 0.168]], 0, -0.02, 0.02, 1, 16);
+      T.tube(steel, 0.012, [[0.16, -0.02, 0.02], [0.17, 0.06, 0.08], [0.17, 0.09, 0.14]], 0.05, 10, { pol: 0.4 });
+      T.along([0.17, 0.08, 0.12], [0, 0.45, 0.89], () => T.lathe(N.wood2, [[0.012, 0], [0.019, 0.01], [0.02, 0.07], [0.015, 0.09], [0, 0.095]], 10));
+    });
+    T.done();
+  }
+
+  /** Twin water-cooled machine guns for the commander. */
+  function ownTwin(k, N, len) {
+    const T = bench(k, N), { gun, steel } = T.own;
+    const a = len * 0.08, b = len * 0.75, R = 0.046, e = len * 1.01;
+    const heat = (f) => Math.max(0, Math.min(0.9, (f - (b - 0.3)) / (e - b + 0.3)));
+    for (const s of [-1, 1]) {
+      T.in([s * 0.14, 0, 0], [0, 0, 0], () => {
+        const P = [[R, a]];
+        const ribs = Math.round((b - a) / 0.06), st = (b - a) / ribs;
+        for (let i = 0; i < ribs; i++) {
+          const f = a + i * st;
+          P.push([R + 0.004, f + st * 0.25, 0.25, 0], [R + 0.004, f + st * 0.7, 0.25, 0], [R, f + st, 0.05, 0.4]);
+        }
+        T.fore(gun, P, 0, 0, 0, 16, { heat, even: true });
+        for (const f of [a + 0.01, b - 0.005]) T.fore(steel, [[R - 0.004, f - 0.02], [R + 0.008, f - 0.02], [R + 0.012, f - 0.015], [R + 0.012, f + 0.015], [R + 0.008, f + 0.02], [0.02, f + 0.022]], 0, 0, 0, 18, { pol: 0.25, heat });
+        T.fore(steel, [[0.02, b], [0.018, e - 0.09]], 0, 0, 0, 16, { heat, pol: 0.3 });
+        T.fore(gun, [[0.018, e - 0.1], [0.03, e - 0.065], [0.03, e - 0.05], [0.027, e - 0.004], [0.024, e], [0.012, e]], 0, 0, 0, 16, { heat });
+        T.fore(N.hole, [[0.012, e], [0.012, e - 0.04], [0, e - 0.04]], 0, 0, 0, 16);
+        T.spun(N.brass, [[0.014, 0], [0.014, 0.012], [0.018, 0.014], [0.018, 0.026], [0, 0.028]], 0, R - 0.004, -(a + 0.1), 12);
+        T.side(gun, [[-b + 0.03, R], [-b - 0.005, R], [-b, R + 0.04], [-b + 0.01, R + 0.04]], 0.008, 0, { b: 0.002, steps: 1 });
+        // Receiver, feed cover and spade grip.
+        T.box(gun, 0.12, 0.15, 0.48, 0, 0, 0.1, { b: 0.012 });
+        T.box(steel, 0.1, 0.03, 0.3, 0, 0.082, 0.14, { b: 0.008, pol: 0.1 });
+        T.disc(steel, [[0, -0.055], [0.014, -0.055], [0.014, 0.055], [0, 0.055]], 0, 0.08, -0.02, 1, 12);
+        T.box(gun, 0.13, 0.05, 0.09, 0, 0.03, -0.06, { b: 0.006 });
+        T.box(N.hole, 0.004, 0.025, 0.06, s * 0.065, 0.03, -0.06, { b: 0.001 });
+        for (const z of [0.02, 0.12, 0.22, 0.3]) T.rivet(steel, 0.008, [s * 0.06, -0.03, z], [s, 0, 0]);
+        T.tube(gun, 0.011, [[0, 0.05, 0.33], [0, 0.05, 0.42], [0, -0.06, 0.42], [0, -0.06, 0.33]], 0.02, 10);
+        T.spun(N.wood2, [[0.012, -0.05], [0.019, -0.04], [0.02, 0.03], [0.012, 0.04]], 0, 0, 0.42, 12);
+        T.box(steel, 0.03, 0.02, 0.04, 0, 0.105, 0.26, { b: 0.004, pol: 0.3 });
+      });
+    }
+    T.box(steel, 0.3, 0.06, 0.1, 0, -0.03, 0.08, { b: 0.01 });
+    T.disc(steel, [[0.04, -0.25], [0.04, 0.25]], 0, 0, 0, 1, 20, { pol: 0.4 });
+    T.done();
+  }
+
+  /** Turntable and cradle (`side` 0) or one braced shield wing of the commander's roof gun. */
+  function ownMount(k, N, c, side) {
+    const T = bench(k, N), { gun, steel, trim } = T.own;
+    if (side) return ownWing(T, c, side), T.done();
+    // Turntable with a bolted flange and a toothed race.
+    T.spun(trim, [[0.48, 0, 0.2], [0.48, 0.035, 0.9], [0.47, 0.045, 0.9], [0.44, 0.045, 0], [0.435, 0.1, 0.3], [0.425, 0.115, 0.9], [0.41, 0.12, 0.9], [0.3, 0.12, 0], [0, 0.12, 0]], 0, 0, 0, 32);
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * TAU;
+      T.bolt(steel, 0.011, [Math.cos(a) * 0.455, 0.045, Math.sin(a) * 0.455], [0, 1, 0]);
+      if (i % 2) T.bolt(steel, 0.012, [Math.cos(a) * 0.37, 0.12, Math.sin(a) * 0.37], [0, 1, 0]);
+    }
+    T.spun(gun, [[0.23, 0.115, 0, 0.8], [0.23, 0.14], [0.22, 0.15], [0.19, 0.15, 0, 0.6], [0.14, 0.2, 0.1, 0.3], [0.13, 0.26], [0, 0.26]], 0, 0, -0.05, 24);
+    for (let i = 0; i < 10; i++) { const a = (i / 10) * TAU; T.bolt(steel, 0.01, [Math.cos(a) * 0.205, 0.15, -0.05 + Math.sin(a) * 0.205], [0, 1, 0]); }
+    T.box(gun, c * 2 + 0.02, 0.07, 0.44, 0, 0.2, -0.13, { b: 0.012 });
+
+    // Cheeks carrying the trunnions, each with a bolted bearing cap.
+    for (const s of [-1, 1]) {
+      T.side(gun, [[0.13, 0.165], [-0.395, 0.17], [-0.395, 0.475], [-0.27, 0.475], [0.13, 0.25]], 0.045, s * c, { b: 0.008, rc: 0.09, steps: 5 });
+      const x = c + 0.02;
+      T.disc(gun, [[0.082, x - 0.005, 0, 0.8], [0.082, x + 0.012], [0.076, x + 0.018], [0.05, x + 0.018, 0.1, 0.6]], 0, 0.38, -0.3, s, 20);
+      T.disc(steel, [[0.052, x + 0.015, 0, 0.6], [0.05, x + 0.035], [0.042, x + 0.045], [0.025, x + 0.05], [0, x + 0.052]], 0, 0.38, -0.3, s, 20, { pol: 0.3 });
+      for (let i = 0; i < 6; i++) { const a = (i / 6) * TAU; T.bolt(steel, 0.007, [s * (x + 0.018), 0.38 + Math.sin(a) * 0.065, -0.3 + Math.cos(a) * 0.065], [s, 0, 0]); }
+      T.bolt(gun, 0.014, [s * (x + 0.048), 0.38, -0.3], [s, 0, 0]);
+      // Stiffening web down the cheek.
+      T.side(gun, [[0.04, 0.2], [-0.3, 0.21], [-0.3, 0.29]], 0.014, s * (x + 0.004), { b: 0.004, rc: 0.01 });
+    }
+    // Elevating handwheel on the left cheek.
+    const hx = -(c + 0.075), hy = 0.22, hz = 0.07;
+    T.disc(steel, [[0.012, c], [0.012, c + 0.08], [0.022, c + 0.08], [0.022, c + 0.095], [0, c + 0.1]], 0, hy, hz, -1, 16);
+    const ring = [];
+    for (let i = 0; i <= 6; i++) { const a = (i / 6) * TAU; ring.push([0.085 + Math.cos(a) * 0.01, Math.sin(a) * 0.01, 0.4, 0]); }
+    T.disc(steel, ring, hx, hy, hz, -1, 24);
+    for (let i = 0; i < 3; i++) { const a = (i / 3) * TAU + 0.4; T.bar(steel, 0.007, [hx, hy, hz], [hx, hy + Math.sin(a) * 0.085, hz + Math.cos(a) * 0.085], 8); }
+    T.disc(N.wood2, [[0.008, 0], [0.013, 0.01], [0.013, 0.05], [0, 0.058]], hx, hy + 0.085, hz, -1, 12);
+    T.done();
+  }
+  function ownWing(T, c, s) {
+    const { gun, steel, paint, trim, strap } = T.own;
+    const at = [s * 0.38, 0.36, -0.35], rot = [-0.2, -s * 0.35, 0];
+    const m = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rot[0], rot[1], 0, 'YXZ')).setPosition(...at);
+    const W = (x, y, z) => new THREE.Vector3(x * s, y, z).applyMatrix4(m).toArray();
+    T.in(at, rot, () => {
+      const out = [[-0.25, -0.21], [0.17, -0.21], [0.25, -0.13], [0.25, 0.09], [0.13, 0.21], [-0.2, 0.21], [-0.25, 0.16]].map(([x, y]) => [x * s, y]);
+      const t = 0.03, zf = t / 2;
+      T.slab(paint, out, t, { b: 0.007, rc: 0.035, steps: 4, wear: 1 });
+      // Rivets following the edge, on both faces.
+      const inset = (d) => out.map((p, i) => {
+        const n = out.length, a = out[(i + n - 1) % n], b = out[(i + 1) % n];
+        const u = new THREE.Vector2(a[0] - p[0], a[1] - p[1]).normalize(), v = new THREE.Vector2(b[0] - p[0], b[1] - p[1]).normalize();
+        const bis = u.clone().add(v).normalize(), half = Math.acos(Math.min(1, u.dot(v))) / 2;
+        return [p[0] + (bis.x * d) / Math.sin(half), p[1] + (bis.y * d) / Math.sin(half)];
+      });
+      const I = inset(0.032);
+      I.forEach((p, i) => {
+        const q = I[(i + 1) % I.length], n = Math.max(1, Math.round(Math.hypot(q[0] - p[0], q[1] - p[1]) / 0.085));
+        for (let j = 0; j < n; j++) {
+          const x = p[0] + ((q[0] - p[0]) * j) / n, y = p[1] + ((q[1] - p[1]) * j) / n;
+          T.rivet(trim, 0.011, [x, y, zf], [0, 0, 1]);
+          if (j % 2 === 0) T.rivet(trim, 0.011, [x, y, -zf], [0, 0, -1]);
+        }
+      });
+      const X = (x) => x * s;
+      // Stiffening angle across the lower back, riveted through.
+      T.box(strap, 0.36, 0.05, 0.014, X(-0.02), -0.1, zf + 0.007, { b: 0.004, hide: -1 });
+      T.box(strap, 0.36, 0.012, 0.035, X(-0.02), -0.12, zf + 0.025, { b: 0.004 });
+      for (let i = 0; i < 6; i++) T.rivet(trim, 0.009, [X(-0.17 + i * 0.06), -0.095, zf + 0.014], [0, 0, 1]);
+      // Upright stiffener near the inner edge.
+      T.box(strap, 0.04, 0.22, 0.014, X(-0.16), 0.035, zf + 0.007, { b: 0.004, hide: -1 });
+      for (let i = 0; i < 4; i++) T.rivet(trim, 0.009, [X(-0.16), -0.045 + i * 0.055, zf + 0.014], [0, 0, 1]);
+      // Vision port with a hinged flap.
+      const vx = X(0.03), vy = 0.075;
+      for (const f of [1, -1]) {
+        T.box(trim, 0.2, 0.085, 0.014, vx, vy, f * (zf + 0.007), { b: 0.004, rc: 0.015, hide: -f });
+        T.box(T.own.hole, 0.14, 0.018, 0.006, vx, vy, f * (zf + 0.0125), { b: 0.001, rc: 0.008, hide: -f });
+      }
+      T.disc(steel, [[0, -0.07], [0.009, -0.07], [0.009, 0.07], [0, 0.07]], vx, vy + 0.047, zf + 0.012, 1, 12);
+      T.box(steel, 0.05, 0.03, 0.008, vx, vy + 0.032, zf + 0.018, { b: 0.003, hide: -1 });
+      for (const dx of [-0.085, 0.085]) for (const dy of [-0.028, 0.028]) T.rivet(steel, 0.006, [vx + dx, vy + dy, zf + 0.014], [0, 0, 1]);
+      // Grab handle.
+      const gx = X(0.06), gy = -0.025;
+      T.tube(steel, 0.009, [[gx - 0.07, gy, zf], [gx - 0.07, gy, zf + 0.045], [gx + 0.07, gy, zf + 0.045], [gx + 0.07, gy, zf]], 0.02, 10, { pol: 0.45 });
+      for (const d of [-0.07, 0.07]) T.along([gx + d, gy, zf], [0, 0, 1], () => T.lathe(gun, [[0.02, -0.002, 0, 0.7], [0.02, 0.006], [0.016, 0.01], [0.008, 0.01]], 10));
+      // Lugs where the braces land.
+      for (const [x, y] of [[0.08, -0.1], [-0.12, -0.1]]) T.box(gun, 0.05, 0.06, 0.03, X(x), y, zf + 0.03, { b: 0.006, hide: -1 });
+    });
+    // Braces back to the cradle, with turnbuckles.
+    const brace = (a, b) => {
+      T.bar(gun, 0.016, a, b, 10);
+      const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], l = Math.hypot(...d);
+      T.along(a, d, () => {
+        T.lathe(steel, [[0.015, l * 0.35], [0.024, l * 0.38], [0.024, l * 0.62], [0.015, l * 0.65]], 6, { flat: true, turn: 0, pol: 0.3 });
+        if (l > 0.15) T.lathe(gun, [[0.015, 0.01], [0.026, 0.015], [0.026, 0.04], [0.015, 0.05]], 14);
+      });
+    };
+    brace([s * c, 0.21, -0.14], W(0.08, -0.1, 0.05));
+    brace([s * (c - 0.03), 0.2, -0.33], W(-0.12, -0.1, 0.05));
+  }
+
+  const ownMade = {};
+  /** Put one of these into kit `k`. Every nation's is the same shape; a lazy kit leaves the work for later. */
+  function ownPart(k, N, key, make) {
+    const get = () => {
+      if (!ownMade[key]) {
+        const s = D.FPArmor.kit(k.mat, 0, false);
+        make(s);
+        ownMade[key] = s.list;
+      }
+      const F = ownFinish(N);
+      return ownMade[key].map((e) => Object.assign({}, e, { mat: F[e.finish] }));
+    };
+    if (k.lazy) k.list.push({ make: get });
+    else k.list.push(...get());
   }
 
   // ---------- public ----------
@@ -1729,28 +2238,18 @@
       const heavy = D.config.units[type].weapon.kind === 'shell';
       const len = heavy ? (type === 'siegeTank' ? 2.6 : 2.3) : 1.5;
       V.mount(info.roof, (t) => {
-        if (!t.low) return roofMount(t, N, heavy ? 0.19 : 0.25);
+        if (!t.low) return [0, -1, 1].forEach((side) => ownPart(t, N, 'mount' + heavy + side, (s) => ownMount(s, N, heavy ? 0.19 : 0.25, side)));
         t.cyl(N.trim, 0.42, 0.48, 0.12, 0, 0.06, 0, 0, 0, 0, 18);
         t.box(N.gun, 0.3, 0.25, 0.5, 0, 0.22, 0);
         both((s) => t.box(N.plain, 0.5, 0.42, 0.04, s * 0.38, 0.36, -0.35, -0.2, -s * 0.35, 0, 0.01));
       }, [0, 0.38, -0.3], (g) => {
         if (heavy) {
-          cannon(g, N, len, 0.085);
-          if (g.low) g.box(N.gun, 0.28, 0.28, 0.5, 0, 0, 0.2);
-          else breech(g, N);
-        } else {
+          if (g.low) cannon(g, N, len, 0.085), g.box(N.gun, 0.28, 0.28, 0.5, 0, 0, 0.2);
+          else ownPart(g, N, 'gun' + len, (s) => ownCannon(s, N, len));
+        } else if (g.low) {
           twinMg(g, N, len, true);
-          if (g.low) g.box(N.gun, 0.44, 0.18, 0.35, 0, 0, 0.15);
-          else {
-            // A receiver behind each barrel, joined by a cross yoke.
-            for (const s of [-1, 1]) {
-              g.box(N.gun, 0.13, 0.16, 0.48, s * 0.14, 0, 0.1, 0, 0, 0, 0.02);
-              g.box(N.steel, 0.09, 0.05, 0.26, s * 0.14, 0.075, 0.16, 0, 0, 0, 0.012);
-            }
-            g.box(N.steel, 0.3, 0.07, 0.1, 0, -0.03, 0.08, 0, 0, 0, 0.012);
-            g.disc(N.steel, [[0.045, -0.24], [0.045, 0.24]], 0, 0, 0, 1, 10);
-          }
-        }
+          g.box(N.gun, 0.44, 0.18, 0.35, 0, 0, 0.15);
+        } else ownPart(g, N, 'twin' + len, (s) => ownTwin(s, N, len));
         return len;
       });
       info.eye = [0, info.roof[1] + 1.55, info.roof[2] + 0.6];

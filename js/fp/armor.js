@@ -156,8 +156,10 @@
           vec3 upV = viewMatrix[1].xyz;
           float below = 9.0, above = 9.0;
           vec3 bend = vec3(0.0);
+          // The commander's own gun and mount, seen from arm's length, carry a finer finish.
+          bool own = kind < 1.5 && abs(vS.w) > 2.5;
           if (edge < 8.0 && kind < 1.5) {
-            float bw = max(0.045, px * 2.5);
+            float bw = max(own ? 0.016 : 0.045, px * 2.5);
             for (int i = 0; i < 4; i++) {
               vec3 gr = (edx[i] * r1 + edy[i] * r2) * rinv;
               float gl = length(gr);
@@ -217,10 +219,16 @@
 
             // Chipped paint: crisp flakes along seams and the rims of plates.
             float knock = smoothstep(-0.05, 0.07, texture2D(tDet, wp * 0.55 + 0.7).r - 0.5 + mid * 0.8 + (age - 0.5) * 0.04);
-            float reach = (0.04 + 0.04 * age) * (0.15 + 0.85 * knock);
+            float reach = (0.04 + 0.04 * age) * (0.15 + 0.85 * knock) * (own ? 0.5 : 1.0);
             float nearEdge = mark ? 0.0 : 1.0 - smoothstep(0.0, reach * 1.6, edge);
             float fl = clamp(0.5 + (texture2D(tWear, mu * 1.3 + 0.5 + sh).r * 0.55 + wr.r * 0.45 - 0.5) * 1.35, 0.0, 1.0);
             float field = fl * 0.75 + (plate ? chip * 0.45 : (det.r + det2.r) * 0.6) + nearEdge * 0.5 + (age - 0.5) * 0.08;
+            if (own) {
+              // Handled plate: scuffed paint, fine scratches and a few small flakes.
+              float fl2 = texture2D(tWear, mu * 3.7 + 0.13).r;
+              fl = mix(fl, fl2, 0.45);
+              field = fl * 0.75 + (det.r + det2.r) * 0.6 + nearEdge * 0.55 + (age - 0.5) * 0.08 + 0.1;
+            }
             if (vS.y > 0.0) field += vS.y * (vS.y > 0.9 ? mix(0.0, 0.5, knock) : 0.3);
             float th = mark ? 1.05 : 1.0;
             float wear = smoothstep(th - aa, th + aa, field);
@@ -243,6 +251,16 @@
             // Rolled plate is never quite flat; the skin of the paint and the pits in bare metal.
             kB = kWave(mu * 1.3) * (plate ? 0.05 : 0.035) + (sk.rg * 0.25 + micro.yx * 0.18 * near) * (mark ? 0.4 : 1.0);
             kB = mix(kB, md.rg * 0.6, wear * 0.7);
+            if (own) {
+              // The orange peel of brushed enamel and the hammer marks under it.
+              vec3 sk2 = texture2D(tSkin, mu * 2.3 + 0.61).rgb - 0.5;
+              kB = kWave(mu * 4.0) * 0.022 + (sk.rg * 0.4 + sk2.rg * 0.45 * near + md.rg * 0.12 * near) * (1.0 - kFar);
+              kB = mix(kB, md.rg * 0.6, wear * 0.7);
+              col *= 1.0 + (sk2.b * 0.3 + md.b * 0.15) * near;
+              kR += sk2.b * 0.25 * near + 0.04;
+              col *= 1.06;
+              kSpec = mix(1.2, 1.0, max(wear, runs));
+            }
             if (vS.y > 0.9) {
               kS = mix(0.6, 1.0, knock);
               dusty = 0.3;
@@ -268,6 +286,40 @@
               kM = mix(0.85, 0.3, rust);
               kR = mix(0.4 + sk.b * 0.2 + det.r * 0.3, 0.8, rust);
               dusty = 0.35;
+              if (vE.w > 39.0) {
+                // The commander's own gun. vE: polish, crevice, how far it is turned work, 40 + heat.
+                // uv runs along the barrel in u and around it in v.
+                float heat = clamp(vE.w - 40.0, 0.0, 1.0), turnedK = vE.z;
+                vec3 g1 = texture2D(tSkin, mu * vec2(2.6, 1.3) + 0.27).rgb - 0.5;
+                // Tool marks around the barrel and scuffs drawn along it.
+                float ring = texture2D(tDet, vec2(mu.x * 7.0, mu.y * 0.6) + 0.4).r - 0.5;
+                vec2 w2 = texture2D(tWear, vec2(mu.y * 4.0, mu.x * 0.7) + 0.2).rg;
+                float scuff = w2.g, flake = clamp(w2.r * 0.6 + 0.2 + fine * 1.2, 0.0, 1.0);
+                float grain = (g1.b * 0.5 + md.b * 0.2 + fine * 0.3 + ring * 0.75 * turnedK) * near;
+                vec3 base = diffuseColor.rgb * vec3(2.2, 2.25, 2.4);
+                vec3 c0 = base * max(0.5, 1.25 + v * 0.8 + sk.b * 0.25 + grain * 0.6);
+                float rust2 = smoothstep(0.7, 1.15, wr.r * 0.45 + flake * 0.4 + 0.1 - v * 0.6 + vE.y * 0.35 + (age - 0.5) * 0.08) * 0.5;
+                c0 = mix(c0, rustC, rust2);
+                // Edges handled and rubbed bright, in broken stretches.
+                float pol = vE.x * (0.55 + flake * 0.9) + scuff * 0.5 * turnedK * (0.4 + vE.x);
+                pol = smoothstep(0.3 - aa, 0.75 + aa, pol) * (1.0 - vE.y);
+                c0 = mix(c0, max(vec3(0.24, 0.24, 0.25), base * 1.2) * (1.0 + grain * 0.5), pol * 0.7);
+                // Heat colours the chase toward the muzzle: straw, then violet, then soot.
+                float hz = heat + (wr.r - 0.5) * 0.25 + v * 0.3;
+                vec3 tintH = mix(vec3(1.0), vec3(1.25, 1.02, 0.78), smoothstep(0.15, 0.4, hz));
+                tintH = mix(tintH, vec3(0.95, 0.9, 1.25), smoothstep(0.4, 0.6, hz));
+                c0 *= tintH;
+                float soot = smoothstep(0.72, 1.05, hz) * 0.45;
+                c0 = mix(c0, vec3(0.035, 0.033, 0.032), soot);
+                col = c0 * mix(1.0, 0.55, vE.y);
+                kM = mix(mix(0.85, 0.3, rust2), 0.95, pol) * (1.0 - soot * 0.6);
+                kR = mix(0.4 + sk.b * 0.15 + det.r * 0.2 + grain * 0.25, 0.8, rust2);
+                kR = mix(mix(kR, 0.33 + grain * 0.15, pol), 0.85, soot) + vE.y * 0.2;
+                kB = (sk.rg * 0.12 + g1.rg * 0.22 * near + md.rg * 0.2 * near * rust2 + vec2(ring * 0.15, 0.0) * turnedK * near) * (1.0 - kFar);
+                kO = 1.0 - vE.y * 0.5;
+                kS = 1.0 - vE.y * 0.6;
+                dusty = 0.3 * (1.0 - pol * 0.7);
+              }
             } else if (vS.y < 0.1) {
               // The shadowed frame inside the track: oily iron and packed dirt.
               vec3 it = texture2D(map, uv * 0.9).rgb;
@@ -1359,9 +1411,11 @@
       let pi = 0;
       const R = this.list.some((e) => e.run) ? new Float32Array(n * 4) : null;
       const E = this.mat && this.mat.userData.vary ? new Float32Array(n * 4).fill(9) : null;
-      for (const { g, mat, wear, run, tint, flat, shade } of this.list) {
+      for (const { g, mat, wear, run, tint, flat, shade, rim, uv } of this.list) {
         if ((++pi & 63) === 0) yield;
-        if (E && flat && (mat.kind < 2 || (mat.kind === 3 && mat.wear === 0))) rims(g.attributes.position.array, g.attributes.normal.array, E, o, mat.kind === 3, mat.framed);
+        // `rim` and `uv`: a part's own rim data and texture coordinates in meters.
+        if (E && rim) E.set(rim, o * 4);
+        else if (E && flat && (mat.kind < 2 || (mat.kind === 3 && mat.wear === 0))) rims(g.attributes.position.array, g.attributes.normal.array, E, o, mat.kind === 3, mat.framed);
         if (E && run && run[3] === 1 && mat.kind === 3 && mat.wear > 0.4) linkFrame(g.attributes.position.array, run, E, o, mat.wear);
         const r1 = Math.abs(Math.sin(pi * 12.9898 + this.lift) * 43758.5453) % 1;
         const r2 = Math.abs(Math.sin(pi * 78.233 + this.lift * 3) * 24634.6345) % 1;
@@ -1390,6 +1444,7 @@
             if (ax >= ay && ax >= az) (u = na[i * 3] < 0 ? z : -z), (v = y);
             else if (ay >= az) (u = na[i * 3 + 1] < 0 ? -z : z), (v = x);
             else (u = na[i * 3 + 2] < 0 ? -x : x), (v = y);
+            if (uv) (u = uv[i * 2]), (v = uv[i * 2 + 1]);
             const j = o + i;
             UV[j * 2] = u * sc + r1;
             UV[j * 2 + 1] = v * sc + r2;
