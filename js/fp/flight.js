@@ -103,6 +103,11 @@
       if (game && game.map && f) left.set(game.map, f);
     },
 
+    /** The craft is lost: the next flight starts from base. */
+    forget(game) {
+      if (game && game.map) left.delete(game.map);
+    },
+
     /** Take up the flight where it was left, at the same heading and speed, or launch the first one. */
     resume(game, groundAt) {
       const f = left.get(game.map);

@@ -3138,6 +3138,43 @@ const DUST = [0.75, 0.52, 0.32];
           return breachOn() && breach.feed(v);
         },
 
+        /** A shell bursting in the open air: a flash inside a knot of black smoke. */
+        flak(p, s, struck) {
+          const { x, y, z } = p, g = groundAt(x, z, y - 20);
+          const first = smoke.list.length;
+          for (let i = 0, n = Math.max(4, count(7 * s)); i < n; i++) {
+            const a = i * 2.4 + rnd(0.5), oy = -0.8 + (1.6 * (i + Math.random())) / n;
+            const w = Math.sqrt(Math.max(0, 1 - oy * oy)), ox = Math.cos(a) * w, oz = Math.sin(a) * w, v = rr(3, 6) * s;
+            cloud(x + ox * 0.4 * s, y + oy * 0.4 * s, z + oz * 0.4 * s, {
+              vx: ox * v, vy: oy * v, vz: oz * v, drag: 4, rise: 0.5, life: rr(1.6, 2.6), s0: 0.8 * s, s1: rr(2.2, 3.2) * s, grow: 8, a: 0.75,
+              c0: SOOT, c1: PITCH, o: [ox, oy, oz], heat: struck ? 1.5 : 1.3, burn: rr(0.3, 0.5) * (struck ? 1.4 : 1), fin: 0.015, spin: 1.2, drift: 1, g,
+            });
+          }
+          lobes(first, 2, 1.4, 0.5, [x, z, 0.3, 1, 1.2 * s, 6]);
+          spark(x, y, z, { life: 0.09, s0: 2.4 * s, s1: 3.2 * s, a: 0.35, st: 0 });
+          api.sparks(x, y, z, Math.round((struck ? 22 : 10) * s), 10 * s);
+          flash(x, y, z, 90 * s, 0.18);
+        },
+
+        /** Bullets striking an airframe. */
+        ping(p) {
+          api.sparks(p.x, p.y, p.z, 8, 8);
+          spark(p.x, p.y, p.z, { life: 0.07, s0: 0.9, s1: 0.5, a: 0.8, st: 0 });
+          cloud(p.x, p.y, p.z, { vy: 0.5, life: 0.7, s0: 0.3, s1: 1.2, a: 0.3, c0: GREY });
+        },
+
+        /** One puff of the smoke a damaged aircraft trails. k 0 a grey wisp, 1 burning. */
+        skyTrail(x, y, z, k) {
+          const c = 0.12 - 0.09 * k, e = 0.2 - 0.08 * k;
+          const p = cloud(x + rnd(0.2), y + rnd(0.2), z + rnd(0.2), {
+            vx: rnd(0.6), vy: rr(1, 2), vz: rnd(0.6), drag: 0.6, rise: 0.6,
+            life: rr(1.4, 2) + k * 1.4, s0: 0.6 + k * 0.5, s1: (2 + k * 2.6) * rr(0.85, 1.2), a: 0.35 + 0.3 * k,
+            c0: [c, c * 0.95, c * 0.9], c1: [e, e * 0.97, e * 0.94], heat: k > 0.7 ? 0.9 : 0, burn: 0.35, spin: 0.5, fin: 0.08,
+          });
+          if (k > 0.7 && AIR && K.air && !K.on) AIR.mark(p, 1, x, z);
+          if (k > 0.7) cloud(x, y, z, { vx: rnd(0.4), vy: rr(0.5, 1.5), vz: rnd(0.4), drag: 0.5, life: rr(0.2, 0.35), s0: rr(0.9, 1.3), s1: 0.5, a: 0.8, c0: SOOT, heat: rr(1.2, 1.6), burn: 0.9, fin: 0.04, spin: 1.5 });
+        },
+
         /** Something destroyed in an explosion. */
         explode(p, s) {
           fireball(p.x, groundAt(p.x, p.z, p.y - 0.6), p.z, s);

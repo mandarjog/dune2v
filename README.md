@@ -193,6 +193,8 @@ Click **Ornithopter** or press **O** to take off from your base. Steer with the 
 
 **H** hovers in place. While hovering, **W/S** and **Q/E** drift forward, back and sideways. Hold the right mouse button to look around, **Z** zooms and the wheel moves the camera. Click or press **F** to send your twelve nearest troops against the enemy or to the ground under the crosshair, or click a map to send them there. **T** drops you into the vehicle under the crosshair, or the nearest one below.
 
+Enemy units, Construction Yards and towers shoot at the ornithopter within their normal weapon range, measured through the air. Climbing higher than that range keeps you safe. Guns start firing about 10 m before you come into reach, and those warning shots fall short. Flying fast makes you harder to hit. Damage carries over between flights and is repaired slowly while the craft is on the ground. In a skirmish a shot-down ornithopter is replaced after 3 minutes of play; in Mass armies another is ready at once.
+
 ### Save / refresh
 
 The game **autosaves** while you play (~15s), on pause, and when the tab closes. After a refresh, use **Continue** on the main menu (not “New Skirmish”).

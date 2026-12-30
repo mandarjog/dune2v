@@ -63,6 +63,7 @@
         phase: game.phase === 'paused' ? 'playing' : game.phase,
         tick: game.tick,
         ...(game.scenario ? { scenario: game.scenario } : {}),
+        ...(game.ornithopter && !game.multiplayer ? { ornithopter: { hp: game.ornithopter.hp, wait: game.ornithopter.wait } } : {}),
         // FFA / MP: required for correct win/loss + replay re-sim
         winner: game.winner != null ? game.winner : null,
         activeOwners: (game.activeOwners || ['player', 'enemy']).slice(),
@@ -667,6 +668,8 @@
       }
       game.tick = data.tick || 0;
       game.scenario = data.scenario || null;
+      game.ornithopter = data.ornithopter ? { hp: Number(data.ornithopter.hp) || 0, wait: Math.max(0, Number(data.ornithopter.wait) || 0) } : null;
+      if (game.ornithopter && game.ornithopter.hp <= 0) game.ornithopter = null;
       game.winner = data.winner != null ? data.winner : null;
       game.activeOwners =
         data.activeOwners && data.activeOwners.length

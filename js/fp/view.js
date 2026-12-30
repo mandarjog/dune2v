@@ -170,6 +170,7 @@
        <div class="fp-cross"><i></i><i></i><i></i><i></i></div>
        <div class="fp-target"></div>
        <div class="fp-toast"></div>
+       <div class="fp-threat"></div>
        <div class="fp-hit"></div>
        <div class="fp-resume hidden"></div>
        <div class="fp-compass"><div class="fp-compass-strip"></div></div>
@@ -220,6 +221,7 @@
     els.boostBar = q('.fp-boost span');
     buildOptions(q);
     els.hurt = q('.fp-hurt');
+    els.threat = q('.fp-threat');
     els.cross = q('.fp-cross');
     els.target = q('.fp-target');
     els.toast = q('.fp-toast');
@@ -1156,7 +1158,7 @@
   /** From the air: send the nearest troops at whatever lies under the crosshair. */
   function directTroops(at) {
     const f = st.flight;
-    if (!f) return;
+    if (!f || f.lost) return;
     const aim = at || airAim();
     if (!aim) return toast('Aim at the ground or an enemy to send troops');
     const r = D.Pilot.direct(game, f.owner, aim);
@@ -1266,6 +1268,7 @@
   /** Take over the vehicle under the crosshair, or the nearest one. */
   function switchVehicle() {
     const { o, d } = sightRay();
+    if (st.flight && st.flight.lost) return;
     const from = st.flight ? flightView() : pilot();
     if (!from) return;
     const reach = st.flight ? 40 : D.Pilot.SWITCH_RADIUS;
@@ -2425,6 +2428,7 @@
       p.y = start.m.y + (end.y - start.m.y) * k + Math.sin(k * Math.PI) * (s.heavy ? (over() ? 14 : 8) : over() ? 1.5 : 0.6);
       if (over() ? cmd.inView(p.x, p.z, 20) : p.distanceTo(camera.position) < (cmd ? 560 : 380)) fx.shell(s.id, p, s.heavy);
     }
+    if (st.flight && st.flak) drawFlak();
     fx.endShells();
     for (const id of shellStart.keys()) if (!live.has(id)) shellStart.delete(id);
     for (const id of aimedShots.keys()) if (!live.has(id)) aimedShots.delete(id);
@@ -2711,6 +2715,14 @@
     const ok = D.Pilot.available(game) && game.phase === 'playing';
     els.toggle.classList.toggle('hidden', !ok || st.active);
     els.fly.classList.toggle('hidden', !ok || st.active);
+    if (ok && !st.active && D.FPFlak) {
+      const wait = D.FPFlak.wait(game), label = wait > 0 ? 'Ornithopter ' + D.FPFlak.clock(wait) : 'Ornithopter';
+      if (els.fly.textContent !== label) {
+        els.fly.textContent = label;
+        els.fly.classList.toggle('waiting', wait > 0);
+        els.fly.title = wait > 0 ? 'Your ornithopter was shot down. A replacement is on its way.' : 'Board the ornithopter for a reconnaissance flight (O)';
+      }
+    }
     const pick = ok && D.FPMood.selectable(game);
     els.mood.classList.toggle('hidden', !pick || st.active);
     els.moodIn.classList.toggle('hidden', !pick);
@@ -2831,7 +2843,15 @@
   function updateFlight(dt) {
     const f = st.flight;
     const T = F().TILE;
-    D.FPFlight.step(
+    if (f.lost) {
+      if (!f.crashed && D.FPFlak.fall(f, dt, terrain.heightAt, { w: game.map.width * T, h: game.map.height * T })) {
+        f.crashed = true;
+        f.lostFor = Math.max(f.lostFor, 1.6);
+        fx.explode(new THREE.Vector3(f.x, f.y, f.z), 1.4);
+        D.FPAudio.explode({ x: f.x, y: f.y, z: f.z }, 1.8);
+        st.shake = 1;
+      }
+    } else D.FPFlight.step(
       f,
       {
         throttle: (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0),
@@ -2868,7 +2888,7 @@
     }
     // The sight looks out from the nose, clear of the craft.
     const nose = st.cockpit || zooming();
-    craft.visible = !nose;
+    craft.visible = !nose && !f.crashed;
     craft.updateMatrixWorld(true);
 
     if (nose) {
@@ -2924,6 +2944,11 @@
     st.flyFov = (st.flyFov || 70) + (fov - (st.flyFov || 70)) * (1 - Math.exp(-dt * 3));
     const shown = D.FPControls.fov(st.flyFov, st.zoom);
     if (Math.abs(camera.fov - shown) > 0.05 || (st.zoom !== 1 && camera.fov !== shown)) setFov(shown);
+    if (st.shake > 0.01) {
+      const k = st.shake * st.shake * 0.025;
+      camera.rotateX((Math.sin(st.time * 47) + Math.sin(st.time * 31)) * k * 0.5);
+      camera.rotateY((Math.sin(st.time * 39 + 1) + Math.sin(st.time * 23)) * k * 0.5);
+    }
     camera.updateMatrixWorld();
 
     const fv = flightView();
@@ -2961,18 +2986,124 @@
     markers.visible = true;
   }
 
+  /** Sounds of fire aimed at the craft, carried nearer so that they are heard over the wings. */
+  function nearEar(p, k) {
+    const c = camera.position;
+    return { x: c.x + (p.x - c.x) * k, y: c.y + (p.y - c.y) * k, z: c.z + (p.z - c.z) * k };
+  }
+
+  function lostText(f) {
+    return f.wait > 0 ? 'Ornithopter shot down. A replacement arrives in ' + Math.round(f.wait / 60) + ' minutes.' : 'Ornithopter shot down.';
+  }
+
+  function showThreat(level) {
+    if (st.threat === level) return;
+    st.threat = level;
+    els.threat.textContent = ['', 'Warning fire · climb or turn away', 'Under fire · climb!', 'Ornithopter shot down'][level];
+    els.threat.className = 'fp-threat' + (level ? ' show' : '') + (level === 2 ? ' hot' : level === 3 ? ' down' : '');
+  }
+
+  /** Ground fire at the ornithopter. Returns true when the wreck has been watched long enough. */
+  function updateFlak(dt) {
+    const f = st.flight, S = st.flak;
+    if (!S || !D.FPFlak) return false;
+    const h = D.FPFlak.hangar(game);
+    if (f.lost) {
+      f.lostFor += dt;
+      if (!f.crashed) trailSmoke(f, 1, dt);
+      return f.lostFor > 2.8;
+    }
+    const pace = Math.max(0.25, Math.min(3, Number(game.speedMult) || 1));
+    for (const g of S.guns.values()) if (g.tower && g.e.hp > 0 && !(g.e.weapon.cooldownLeft > 0)) g.e._aimFacing = Math.atan2(f.z - g.z, f.x - g.x);
+    const r = D.FPFlak.step(S, game, f, dt * pace, terrain.heightAt);
+    for (const s of r.fired) {
+      const v = sourceView(s.src), T = F().TILE;
+      let m = muzzleOf(s.src, s.from.x / T, s.from.z / T);
+      if (s.tower && v && !v.parts.muzzle) m = new THREE.Vector3(s.from.x, v.obj.position.y + Math.min(12, (v.info && v.info.height) || 6), s.from.z);
+      s.from = { x: m.x, y: m.y, z: m.z };
+      const dir = new THREE.Vector3(s.to.x - m.x, s.to.y - m.y, s.to.z - m.z).normalize();
+      fx.muzzle(m, dir, s.kind, !!(v && v.info && v.info.infantry));
+      if (v && !s.tower) v.kick = 1;
+      D.FPAudio.shot(s.kind, nearEar(m, 0.4), false);
+    }
+    for (const s of r.landed) {
+      const p = s.to;
+      if (s.kind === 'bullet') { if (s.hit && fx.ping) fx.ping(p); }
+      else if (fx.flak) {
+        fx.flak(p, (s.kind === 'rocket' ? 0.6 : s.heavy ? 1.3 : 1) * (s.hit ? 0.6 : 1), s.hit);
+        D.FPAudio.explode(nearEar(p, 0.5), s.kind === 'rocket' ? 0.3 : 0.6);
+        if (!s.hit) st.shake = Math.max(st.shake, 0.3);
+      }
+      if (s.hit) {
+        const big = s.kind !== 'bullet';
+        st.hurt = Math.max(st.hurt, big ? 1 : 0.45);
+        st.shake = Math.max(st.shake, big ? 0.9 : 0.35);
+        if (big || st.time > (st.pingAt || 0)) { D.FPAudio.hit(); st.pingAt = st.time + 0.4; }
+        st.hudAt = 0;
+      }
+    }
+    if (r.down) {
+      f.lost = true;
+      f.lostFor = 0;
+      f.wait = D.FPFlak.lose(game);
+      S.rounds.length = 0;
+      if (st.cockpit) st.camPos = null;
+      st.cockpit = false; st.zoomOn = st.zoomHeld = false;
+      if (fx.flak) fx.flak(f, 1.2, true);
+      D.FPAudio.explode(nearEar(f, 0.3), 1.8);
+      st.shake = 1;
+      showThreat(3);
+      return false;
+    }
+    if (r.damage > 0) D.FPVoice.say(h.hp < D.FPFlak.HP * 0.3 ? 'lowHp' : 'hit');
+    // Hold a warning briefly so that it does not flicker at the edge of reach.
+    if (S.threat >= (st.threat || 0) && S.threat > 0) { showThreat(S.threat); st.threatUntil = st.time + 1.2; }
+    else if (st.threat && st.time > st.threatUntil) { showThreat(S.threat); st.threatUntil = st.time + 0.8; }
+    const worn = 1 - h.hp / D.FPFlak.HP;
+    if (worn > 0.4) trailSmoke(f, Math.min(0.65, (worn - 0.4) * 1.1) + (worn > 0.75 ? 0.3 : 0), dt);
+    return false;
+  }
+
+  function trailSmoke(f, k, dt) {
+    if (!fx.skyTrail || st.cockpit) return;
+    const d = F().dir(f.heading);
+    st.trail = (st.trail || 0) + dt * (14 + Math.min(30, f.speed));
+    for (let n = 0; st.trail >= 1 && n < 4; n++, st.trail--) {
+      const back = -0.5 + f.speed * dt * Math.random();
+      fx.skyTrail(f.x - d.x * back, f.y + 0.8, f.z - d.z * back, k);
+    }
+    st.trail = Math.min(st.trail, 1);
+  }
+
+  const flakAt = { x: 0, y: 0, z: 0 };
+  function drawFlak() {
+    for (const s of st.flak.rounds) {
+      D.FPFlak.at(s, flakAt);
+      fx.shell(s.id, flakAt, s.heavy || s.kind === 'rocket');
+    }
+  }
+
   function updateFlightHud() {
     const f = st.flight;
     els.name.textContent = 'Ornithopter';
-    els.bar.style.width = '100%';
-    els.bar.style.background = '#8fdcff';
-    els.hp.textContent = 'ALT ' + Math.round(f.alt || 0) + ' m';
+    const alt = 'ALT ' + Math.max(0, Math.round(f.alt || 0)) + ' m';
+    if (D.FPFlak) {
+      const max = D.FPFlak.HP, hp = f.lost ? 0 : D.FPFlak.hangar(game).hp, r = hp / max;
+      els.bar.style.width = (r * 100).toFixed(1) + '%';
+      els.bar.style.background = r > 0.6 ? '#3ecf4a' : r > 0.3 ? '#e0c040' : '#e04040';
+      els.hp.textContent = 'HP ' + Math.ceil(hp) + '/' + max;
+      els.ammo.textContent = alt;
+    } else {
+      els.bar.style.width = '100%';
+      els.bar.style.background = '#8fdcff';
+      els.hp.textContent = alt;
+      els.ammo.textContent = 'Recon';
+    }
     els.speed.textContent = Math.round(f.speed * 3.6) + ' km/h';
-    els.ammo.textContent = 'Recon';
-    els.ready.textContent = f.hover ? 'HOVER' : f.speed > 70 ? 'BOOST' : f.pace < D.FPFlight.CRUISE ? 'SLOW' : 'CRUISE';
+    els.ready.textContent = f.lost ? 'LOST' : f.hover ? 'HOVER' : f.speed > 70 ? 'BOOST' : f.pace < D.FPFlight.CRUISE ? 'SLOW' : 'CRUISE';
     els.ready.classList.add('ok');
     els.reload.style.width = ((f.speed / D.FPFlight.BOOST) * 100).toFixed(1) + '%';
-    const a = airAim();
+    const a = f.lost ? null : airAim();
     els.cross.classList.toggle('lock', !!(a && a.entity));
     els.target.textContent = a && a.entity ? entityName(a.entity) + ' · click to attack' : '';
     const now = (st.recon || []).length;
@@ -3123,6 +3254,11 @@
     /** Board the commander's ornithopter. */
     fly() {
       if (!D.Pilot.available(game) || game.phase !== 'playing') return Promise.resolve(false);
+      const due = D.FPFlak ? D.FPFlak.wait(game) : 0;
+      if (due > 0) {
+        if (!(st.dueSaid > performance.now())) { st.dueSaid = performance.now() + 3000; D.Game.pushMessage(game, 'A replacement ornithopter is on its way.'); }
+        return Promise.resolve(false);
+      }
       const sky = D.Flyover && D.Flyover.usable() ? D.Flyover : null;
       if (sky && !sky.loaded()) {
         st.pendingEnter = 'ornithopter';
@@ -3139,6 +3275,9 @@
       const wait = prepare('ornithopter', () => D.FP.fly(), sky && (() => !!sky.enter(game)));
       if (wait) return wait;
       st.flight = D.FPFlight.resume(game, terrain.heightAt);
+      st.flak = D.FPFlak ? D.FPFlak.create() : null;
+      st.trail = st.pingAt = 0;
+      showThreat(0);
       st.cockpit = false;
       st.chasing = false;
       st.flyFov = 70 + Math.max(0, st.flight.speed - D.FPFlight.CRUISE) * 0.22;
@@ -3188,7 +3327,11 @@
       if (flight) {
         if (craft) scene.remove(craft);
         craft = null;
-        if (st.map === game.map) D.FPFlight.park(game, st.flight);
+        if (st.map === game.map && !st.flight.lost) D.FPFlight.park(game, st.flight);
+        if (st.map === game.map && st.flight.lost && !reason) reason = lostText(st.flight);
+        st.flak = null;
+        showThreat(0);
+        els.hurt.style.opacity = 0;
         if (markers) markers.visible = false;
         st.flight = null;
         st.recon = [];
@@ -3269,6 +3412,7 @@
       if (e.ctrlKey || e.metaKey) return false;
       keys[e.code] = true;
       if (st.flight) {
+        if (st.flight.lost && !['Escape', 'Tab', 'KeyR'].includes(e.code)) { e.preventDefault(); return true; }
         if (!e.repeat) {
           if (e.code === 'KeyV') {
             st.cockpit = !st.cockpit;
@@ -3387,6 +3531,7 @@
 
     /** Returns true when the first-person view rendered this frame. */
     frame(dt, alpha) {
+      if (game.ornithopter && !st.flight && game.phase === 'playing' && D.FPFlak && D.FPFlak.rest(game, Math.min(dt, 0.25))) D.Game.pushMessage(game, 'A new ornithopter is ready.');
       syncAvailability();
       if (!st.active) {
         if (D.Command) D.Command.tick(dt, alpha);
@@ -3418,10 +3563,15 @@
         syncBuildings(dt);
         if (!lent) syncWorms(dt);
         st.shake = Math.max(0, st.shake - dt * 1.8);
-        els.hurt.style.opacity = 0;
         els.targetRing.visible = false;
         drawMark();
         consumeFx();
+        if (updateFlak(dt)) {
+          D.FP.exit();
+          return false;
+        }
+        st.hurt = Math.max(0, st.hurt - dt * 2);
+        els.hurt.style.opacity = st.hurt.toFixed(2);
         syncShells(alpha);
         updateWeather(dt);
         fx.update(dt);

@@ -504,3 +504,26 @@
 #app.fp-mode #minimap,
 .fp-tactical #game-canvas { cursor: crosshair; }
 .fp-hit.stray { color: #c8d2d8; font-size: 14px; }
+
+.fp-threat {
+  position: absolute;
+  top: 24%;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #ffc04a;
+  padding: 4px 16px;
+  background: linear-gradient(90deg, transparent, rgba(10, 8, 6, 0.6) 20%, rgba(10, 8, 6, 0.6) 80%, transparent);
+  text-shadow: 0 1px 2px #000;
+  opacity: 0;
+  transition: opacity 0.25s;
+}
+.fp-hud.flying .fp-threat.show { opacity: 1; }
+.fp-threat.hot { color: #ff6a50; animation: fp-threat 0.8s ease-in-out infinite alternate; }
+.fp-threat.down { color: #ff6a50; font-size: 26px; animation: none; }
+@keyframes fp-threat { from { opacity: 1; } to { opacity: 0.55; } }
+.corner-btn.fp-fly.waiting { color: #a89a80; border-color: #6b6048; cursor: default; font-variant-numeric: tabular-nums; }

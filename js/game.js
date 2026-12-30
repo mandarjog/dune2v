@@ -190,6 +190,7 @@
       game.tick = 0;
       game.scenario = null;
       game.recon = null;
+      game.ornithopter = null;
       game.reconTrail = null;
       game._reconTemp = null;
       game.winner = null;
