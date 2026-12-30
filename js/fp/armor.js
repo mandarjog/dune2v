@@ -618,17 +618,40 @@
           float embers = smoothstep(0.62, 0.8, b2 + det.r * 0.6 + fine * 0.4 + seam * 0.1);
           kGlow += vec3(0.9, 0.16, 0.015) * hot * embers * (0.7 + 0.3 * sin(charTime * 1.7 + b1 * 12.0));`;
 
-  /** Give one tank its own weathering, fixed by `id`. */
+  /** Follow which shader program a renderer has bound, without asking WebGL. */
+  const boundBy = new WeakMap();
+  function bound(renderer) {
+    const state = renderer.state;
+    let B = boundBy.get(state);
+    if (!B) {
+      B = { program: null, gl: renderer.getContext() };
+      const use = state.useProgram, reset = state.reset;
+      state.useProgram = (p) => { B.program = p; return use(p); };
+      state.reset = () => { B.program = null; return reset(); };
+      boundBy.set(state, B);
+    }
+    return B;
+  }
+
+  /**
+   * Give one tank its own weathering, fixed by `id`.
+   * Tanks of one livery share a material, and three.js uploads a standard material's
+   * uniforms only when the material changes (`uniformsNeedUpdate` is for ShaderMaterial
+   * alone). So each draw hands its own tank's value to the GPU; otherwise every tank
+   * would wear the paint of whichever was drawn first, and that changes as the camera moves.
+   */
   function vary(obj, id) {
     const r = (k) => Math.abs(Math.sin(id * 12.9898 + k * 78.233) * 43758.5453) % 1;
     const v = new THREE.Vector4(r(1), r(2), r(3), r(4));
     const set = function (renderer, scene, camera, geo, m) {
       const u = m.userData.vary;
-      if (u && m.userData.varyOf !== v) {
-        u.value.copy(v);
-        m.userData.varyOf = v;
-        m.uniformsNeedUpdate = true;
-      }
+      if (!u) return;
+      u.value.copy(v);
+      if (!renderer || !renderer.state || (D.FPPrelink && D.FPPrelink.walking)) return;
+      // With its program already bound, three.js may skip the upload: send this one value now.
+      // Otherwise binding the program makes three.js upload everything itself.
+      const B = bound(renderer), p = renderer.properties.get(m).currentProgram;
+      if (p && p.program && B.program === p.program) p.getUniforms().setValue(B.gl, 'vary', v);
     };
     obj.traverse((o) => {
       if (o.isMesh && o.geometry.attributes.rim) o.onBeforeRender = set;
