@@ -1063,7 +1063,7 @@
       // A round aimed at a building lands where the sight lay on it.
       const bv = aim.entity && aim.entity.tileW != null && D.FPScars && buildings.get(aim.targetId);
       if (bv) {
-        const h = D.FPScars.aim(bv, camera.getWorldPosition(new THREE.Vector3()), camera.getWorldDirection(new THREE.Vector3()));
+        const eye = sightRay(true), h = D.FPScars.aim(bv, eye.o, eye.d);
         if (h) {
           const p = (game.projectiles || [])[game.projectiles.length - 1];
           if (D.config.units[u.type].weapon.projectile) { if (p && p.src === u.id) aimedWalls.set(p.id, h); }
@@ -1076,9 +1076,9 @@
         if (p && p.src === u.id && D.config.units[u.type].weapon.projectile) aimedShots.set(p.id, aim.at);
       }
       const kind = D.config.units[u.type].weapon.kind;
-      st.recoil = kind === 'shell' ? 1 : 0.25;
+      if (!D.FPJolt) st.recoil = kind === 'shell' ? 1 : 0.25;
       cabin.flare(kind === 'shell' ? 1 : 0.4);
-      st.shake = Math.max(st.shake, kind === 'shell' ? 0.5 : 0.08);
+      if (!D.FPJolt) st.shake = Math.max(st.shake, kind === 'shell' ? 0.5 : 0.08);
       st.hudAt = 0;
       consumeFx();
       aimedWall = null;
@@ -1204,12 +1204,14 @@
     else command(e.button === 2 ? 'fire' : 'advance', aim);
   }
 
-  function sightRay() {
+  function sightRay(whole) {
     camera.updateMatrixWorld();
     const o = camera.getWorldPosition(new THREE.Vector3());
     const d = camera.getWorldDirection(new THREE.Vector3());
+    // Recoil and blows move the picture, never the aim.
+    if (D.FPJolt && !st.flight) D.FPJolt.sight(units.get(st.unitId), camera, o, d);
     // Nothing between a chase camera and what it follows counts.
-    if (st.rayFrom) o.addScaledVector(d, st.rayFrom);
+    if (st.rayFrom && !whole) o.addScaledVector(d, st.rayFrom);
     return { o, d };
   }
 
@@ -1560,6 +1562,7 @@
     v.obj.position.y = y + r.hull.y;
     v.obj.rotation.x = v.tilt + r.hull.pitch;
     v.obj.rotation.z += r.hull.roll;
+    if (D.FPJolt) D.FPJolt.frame(game, v, u, dt, st.look);
   }
 
   function drivable(x, z) {
@@ -1645,6 +1648,7 @@
         D.Crash.frame(game, me, st.firm, F().toWorldX(mp.x), F().toWorldZ(mp.y), mp.f, list.slice());
         for (const e of D.Crash.take() || []) {
           const p = worldPoint(e.x, e.y, 1.2), k = Math.min(1, e.v / 12);
+          if (D.FPJolt) D.FPJolt.crashed(D.FPJolt.of(unitView(me)), e, me);
           fx.sparks(p.x, p.y, p.z, Math.round(8 + 22 * k), 5 + 6 * k);
           fx.dust(p.x, p.y - 1.2, p.z, 0.4 + 0.6 * k);
           const far = Math.hypot(p.x - camera.position.x, p.z - camera.position.z);
@@ -1984,6 +1988,7 @@
         const m = D.FPWW1.aim(v.parts.mounts, F().angleDiff(F().yaw(v.hull), F().yaw(v.aim)), v.kick, isMe ? Math.max(-0.12, Math.min(0.3, st.pitch)) : null);
         if (m) v.parts.muzzle = m.muzzle;
         if (drive && me && !cmd && D.FPRide.layGuns) D.FPRide.layGuns(v, dt, m);
+        else if (isMe && v.jolt) D.FPJolt.barrel(v, m);
         v.onTarget = !v.parts.fixed || !!m;
         v.parts.contact.visible = dist < 160;
       } else if (v.parts.turret) v.parts.turret.rotation.y = F().yaw(v.aim) - F().yaw(v.hull);
@@ -2313,7 +2318,7 @@
         } else if (f.impact) fx.impact(p, 'shell', !!f.heavy, struck(f.x, f.y), D.FPGunfire && !cmd && !st.flight ? D.FPGunfire.shellStrike(f, shellStart, aimedShots, game.projectiles, units, wrecks, st.unitId) : null);
         else if (!(f.kill === 'building' && cmd && cmd.blast && cmd.blast(f))) fx.explode(p, f.kill === 'building' ? 2.6 : f.kill === 'vehicle' ? 1.4 : s);
         snd.explode(p, s);
-        if (dist < 40) st.shake = Math.max(st.shake, (1 - dist / 40) * 0.6 * s);
+        if (dist < 40 && !(D.FPJolt && !cmd && !st.flight)) st.shake = Math.max(st.shake, (1 - dist / 40) * 0.6 * s);
       } else if (f.type === 'worm_gulp' && !cmd && !D.FPWorm.busy) {
         const p = hullPoint(f.x, f.y, 0);
         fx.sandBurst(p.x, p.y, p.z, 0.8);
@@ -2435,11 +2440,13 @@
     camera.position.set(x + (Math.random() - 0.5) * sh, y + (Math.random() - 0.5) * sh, z);
     camera.rotation.set(st.pitch + st.recoil * 0.01, F().yaw(st.look), 0);
     camera.updateMatrixWorld();
+    if (v.jolt) D.FPJolt.camera(v, camera, 'chase', 1, st.look);
     st.rayFrom = c.dist * k * Math.cos(st.pitch);
   }
 
   function placeCamera(u, dt) {
     const v = units.get(u.id);
+    if (v.jolt) D.FPJolt.hold(v, true);
     v.obj.updateMatrixWorld(true);
     stepZoom(dt);
     setFov(D.FPControls.fov(baseFov(), st.zoom));
@@ -2494,12 +2501,13 @@
     camera.rotation.x = pitch + (st.recoil * 0.025) / st.zoom + v.tilt * 0.25 * Math.cos(F().angleDiff(v.hull, st.look)) + ride.cam.pitch / st.zoom;
     camera.rotation.z = v.roll * 0.2 + ride.cam.roll;
     camera.updateMatrixWorld();
+    const jolt = v.jolt ? D.FPJolt.camera(v, camera, inside ? 'cabin' : 'seat', st.zoom, look) : { pitch: 0, kick: 0, nod: 0, lean: 0 };
     if (inside) {
       // Daylight through the port lends the steel a little of its color.
       const c = mood.sun, grey = (c[0] + c[1] + c[2]) / 3, wx = D.Weather.forGame(game), dim = 1 - wx.storm * 0.25 - wx.rain * 0.3 + wx.flash * 0.4 - st.hurt * 0.3;
       cabin.update(camera, {
-        hull: v.hull - st.steady, look, pitch: camera.rotation.x - (st.recoil * 0.025) / st.zoom - ride.cam.pitch / st.zoom, roll: v.roll * 0.8 + ride.cam.roll,
-        nod: ride.cab.pitch, lean: ride.cab.roll, kick: st.recoil + st.shake * 0.4,
+        hull: v.hull - st.steady, look, pitch: camera.rotation.x - (st.recoil * 0.025) / st.zoom - ride.cam.pitch / st.zoom - jolt.pitch, roll: v.roll * 0.8 + ride.cam.roll,
+        nod: ride.cab.pitch + jolt.nod, lean: ride.cab.roll + jolt.lean, kick: st.recoil + st.shake * 0.4 + jolt.kick,
         light: c.map((k) => (0.7 + 0.3 * (k / grey)) * dim), exposure: renderer.toneMappingExposure,
       }, dt);
     }
@@ -3430,14 +3438,15 @@
       placeCamera(u, dt);
 
       if (u.hp < st.lastHp) {
-        st.hurt = 1;
-        st.shake = Math.max(st.shake, 0.7);
+        const jolt = v.jolt && !v.jolt.bitten ? v.jolt : null;
+        st.hurt = jolt ? Math.max(st.hurt, jolt.flash) : 1;
+        if (!jolt) st.shake = Math.max(st.shake, 0.7);
         D.FPAudio.hit();
         D.FPVoice.say(u.hp < u.hpMax * 0.3 ? 'lowHp' : 'hit');
       }
       st.lastHp = u.hp;
       if (u.pilot.impact > 0.05) {
-        st.shake = Math.max(st.shake, Math.min(0.8, u.pilot.impact * 1.5));
+        if (!v.jolt) st.shake = Math.max(st.shake, Math.min(0.8, u.pilot.impact * 1.5));
         if (u.pilot.impact > 0.15) D.FPAudio.bump(u.pilot.impact);
       }
       u.pilot.impact = 0;
