@@ -1807,7 +1807,7 @@
     if (!m) v.mark = { x, z, d, run: [null, null] };
     else {
       const step = Math.hypot(x - m.x, z - m.z);
-      if (step > (cmd ? 3 : 1.2) || (!cmd && step > 0.5 && d.x * m.d.x + d.z * m.d.z < 0.995)) {
+      if (step > (cmd ? 3 : 1.2) || (!cmd && step > 0.5 && d.x * m.d.x + d.z * m.d.z < 0.995) || (!cmd && !st.flight && d.x * m.d.x + d.z * m.d.z < 0.985)) {
         if (step < (cmd ? 12 : 6) && groundKind({ x: F().toMapX(x), y: F().toMapY(z) }) === 'sand') fx.tracks(m, { x, z, d }, v.info.tread, v.info.treadW, m.run);
         else fx.endTracks(m.run);
         m.x = x;

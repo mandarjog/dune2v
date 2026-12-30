@@ -1102,6 +1102,47 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
     });
   }
 
+  // Track marks seen from the ground. The sand's own wind ripples are taken back out
+  // under the tread, so the rut reads as pressed flat; the layout mirrors terrain.js.
+  const RUT_PARS = `#include <packing>
+        uniform float close; uniform sampler2D tSand, nSand, shade0, shade1; uniform mat4 shadeM0, shadeM1;
+        uniform vec3 sunW, sunC, ambC; uniform vec4 shadeK; uniform vec4 uPits[16]; uniform vec4 uPitBox;
+        varying vec4 vX; varying vec3 vW;
+        float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+          return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }
+        float depthAt(sampler2D t, vec2 q, float z){ float d = unpackRGBAToDepth(textureLod(t, q, 0.0)); return step(z, d); }
+        float litIn(sampler2D t, vec4 c, float bias, float r){
+          vec2 o = vec2(r, r * 0.4); float z = c.z + bias;
+          return 0.25 * (depthAt(t, c.xy + o, z) + depthAt(t, c.xy - o, z) + depthAt(t, c.xy + vec2(-o.y, o.x), z) + depthAt(t, c.xy + vec2(o.y, -o.x), z)); }
+        float sunlit(vec3 w){
+          vec4 p = vec4(w + vec3(0.0, 0.05, 0.0), 1.0);
+          if (shadeK.y > 0.0) { vec4 c = shadeM1 * p; vec2 e = abs(c.xy - 0.5) * 2.0;
+            if (max(e.x, e.y) < 0.85 && c.z > 0.0 && c.z < 1.0) return litIn(shade1, c, shadeK.w, 2.0 / 2048.0); }
+          if (shadeK.x > 0.0) { vec4 c = shadeM0 * p;
+            if (c.x > 0.0 && c.x < 1.0 && c.y > 0.0 && c.y < 1.0 && c.z < 1.0) return litIn(shade0, c, shadeK.z, 1.0 / 2048.0); }
+          return 1.0; }
+        vec3 unripple(vec2 wp, vec2 gx, vec2 gy, vec3 wn, float lit){
+          const mat2 MS = mat2(0.94, -0.34, 0.34, 0.94);
+          float t = smoothstep(0.4, 0.6, vn(wp * 0.025));
+          vec2 a = wp / 24.0, b = MS * wp / 29.0 + 0.41;
+          vec3 alb = vec3(0.0), avg = vec3(0.0), n = vec3(0.0);
+          if (t < 1.0) { alb += (1.0 - t) * textureGrad(tSand, a, gx / 24.0, gy / 24.0).rgb; avg += (1.0 - t) * textureLod(tSand, a, 6.5).rgb; n += (1.0 - t) * textureGrad(nSand, a, gx / 24.0, gy / 24.0).rgb; }
+          if (t > 0.0) { alb += t * textureGrad(tSand, b, MS * gx / 29.0, MS * gy / 29.0).rgb; avg += t * textureLod(tSand, b, 6.5).rgb; n += t * textureGrad(nSand, b, MS * gx / 29.0, MS * gy / 29.0).rgb; }
+          const vec3 mid = vec3(0.5, 0.41, 0.27);
+          float la = dot(max(vec3(0.0), mid + (alb - mid) * 1.25), vec3(0.333)), lb = dot(mid + (avg - mid) * 1.25, vec3(0.333));
+          n = n * 2.0 - 1.0; n = normalize(vec3(n.xy * 0.5, n.z));
+          float lean = 1.0 + 1.2 * (1.0 - smoothstep(0.06, 0.2, 1.0 - wn.y));
+          wn = normalize(vec3(wn.x * lean, wn.y, wn.z * lean));
+          vec3 tX = normalize(cross(wn, vec3(0.0, 0.0, 1.0))), tZ = cross(tX, wn);
+          vec3 pn = normalize(wn + (tX * n.x + tZ * n.y) * 0.9);
+          vec3 L = sunC * lit;
+          vec3 r = (ambC + L * max(dot(wn, sunW), 0.0)) / max(ambC + L * max(dot(pn, sunW), 0.0), vec3(1e-3));
+          return clamp(r * clamp(lb / max(la, 0.05), 0.7, 1.4), 0.6, 1.6); }
+        `;
+
+  const AMB = 0.45; // sky light from the surroundings, per unit of their strength
+
   /** One ribbon mesh holding every track mark, reused in a ring. */
   function trackMarks(THREE, group) {
     const MAX = 12000;
@@ -1110,25 +1151,33 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
     const pos = new Float32Array(MAX * 12);
     const uv = new Float32Array(MAX * 16);   // across -1..1, along in tiles, time born, strength
     const side = new Float32Array(MAX * 16); // direction across, order laid, and a per-rut offset
+    const more = new Float32Array(MAX * 16); // ground view only: scrub, share of ripples pressed out, lean of the ground
     const idx = new Uint32Array(MAX * 6);
     for (let i = 0; i < MAX; i++) {
       const o = i * 4;
       idx.set([o, o + 1, o + 2, o + 2, o + 1, o + 3], i * 6);
     }
     const geo = new THREE.BufferGeometry();
-    const attrs = [['position', pos, 3], ['mark', uv, 4], ['across', side, 4]].map(([k, a, n]) => {
+    const attrs = [['position', pos, 3], ['mark', uv, 4], ['across', side, 4], ['more', more, 4]].map(([k, a, n]) => {
       const at2 = new THREE.BufferAttribute(a, n).setUsage(THREE.DynamicDrawUsage);
       geo.setAttribute(k, at2);
       return at2;
     });
     geo.setIndex(new THREE.BufferAttribute(idx, 1));
     const U = { relief: { value: relief }, info: { value: info }, time: { value: 0 }, laid: { value: 0 }, sunK: { value: 1 }, fogDen: { value: 0 }, sunDir: { value: new THREE.Vector3(0, 1, 0) }, overhead: { value: 0 },
-      churn: { value: [0, 1, 2, 3].map(() => new THREE.Vector3()) } };
+      churn: { value: [0, 1, 2, 3].map(() => new THREE.Vector3()) },
+      close: { value: 0 }, tSand: { value: null }, nSand: { value: null }, shade0: { value: null }, shade1: { value: null },
+      shadeM0: { value: new THREE.Matrix4() }, shadeM1: { value: new THREE.Matrix4() }, shadeK: { value: new THREE.Vector4() },
+      sunW: { value: new THREE.Vector3(0, 1, 0) }, sunC: { value: new THREE.Vector3(1, 1, 1) }, ambC: { value: new THREE.Vector3(1, 1, 1) },
+      uPits: (D.FPTerrain && D.FPTerrain.pits && D.FPTerrain.pits.uPits) || { value: new Float32Array(64) },
+      uPitBox: (D.FPTerrain && D.FPTerrain.pits && D.FPTerrain.pits.uPitBox) || { value: new Float32Array([1, 1, 0, 0]) } };
     const mesh = meshOf(THREE, group, geo, new THREE.ShaderMaterial({
       uniforms: U,
       vertexShader: `attribute vec4 mark; attribute vec4 across; uniform float time; uniform float laid; uniform float fogDen; uniform vec3 sunDir; uniform float overhead; uniform vec3 churn[4];
         varying vec4 vM; varying vec3 vSun; varying float vFar; varying float vWho;
+        attribute vec4 more; uniform float close; varying vec4 vX; varying vec3 vW;
         void main(){ vec4 mv = viewMatrix * vec4(position, 1.0); float d = max(-mv.z, 0.0);
+          vX = more; vW = position;
           vec2 along = vec2(across.y, -across.x);
           vSun = vec3(dot(sunDir.xz, across.xy), dot(sunDir.xz, along), sunDir.y);
           float age = clamp((time - mark.z) / ${LIFE}.0, 0.0, 1.0);
@@ -1139,9 +1188,39 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
           vWho = across.w;
           vM = vec4(mark.x, mark.y, max(age, crowd), mark.w * vis);
           vFar = overhead > 1.5 ? 0.6 * smoothstep(60.0, 200.0, d) : overhead;
-          gl_Position = projectionMatrix * mv; }`,
-      fragmentShader: `uniform sampler2D relief; uniform sampler2D info; uniform float sunK; varying vec4 vM; varying vec3 vSun; varying float vFar; varying float vWho;
+          gl_Position = projectionMatrix * mv;
+          if (close > 0.5 && overhead < 0.5) {
+            // Lie on the ground itself, drawn nearer along the line of sight to stay clear of it.
+            vec3 to = cameraPosition - position; float l = max(length(to), 1e-3);
+            float pull = min(min((more.x > 1.5 ? 0.2 : 0.07) / max(to.y / l, 0.05), more.x > 1.5 ? 2.5 : 1.2), l * 0.5);
+            gl_Position = projectionMatrix * viewMatrix * vec4(position + to / l * pull, 1.0);
+          } }`,
+      fragmentShader: `uniform sampler2D relief; uniform sampler2D info; uniform float sunK; varying vec4 vM; varying vec3 vSun; varying float vFar; varying float vWho; uniform float overhead;
+        ${RUT_PARS}
         void main(){
+          vec2 gx = dFdx(vW.xz), gy = dFdy(vW.xz); float fw = fwidth(vM.y) * ${PRINTS}.0;
+          if (close > 0.5 && vX.x > 1.5) {
+            // Ground churned round where a track twisted on the spot.
+            if (overhead > 0.5) discard;
+            vec2 q = vM.xy; float r = length(q);
+            vec4 n = texture2D(info, q * vec2(0.35, 0.14) + vWho);
+            vec4 n2 = texture2D(info, vec2(r * 0.5 + vWho, (q.x + q.y) * 0.05 + vWho));
+            float age = vM.z;
+            float left = pow(1.0 - age, 1.35) * (1.0 - smoothstep(0.8, 1.0, age)) * smoothstep(0.0, 0.006, age) * vM.w;
+            float body = (1.0 - smoothstep(0.3, 0.85, r + (n.a - 0.5) * 0.45 + (n.b - 0.5) * 0.15)) * (1.0 - smoothstep(0.85, 1.0, r)) * min(1.0, left * 1.4);
+            if (body < 0.004) discard;
+            float lit = sunlit(vW);
+            float rq = (r - 0.72 + (n.a - 0.5) * 0.2) / 0.12, rim = exp(-rq * rq);
+            vec2 dir = q / max(r, 1e-3);
+            float face = dot(dir, normalize(vSun.xy + 1e-4));
+            float k = 1.0 - (0.1 + 0.06 * (1.0 - sunK * lit)) * body * (0.7 + 0.6 * n.b) * left;
+            k *= 1.0 + (n2.b - 0.5) * 0.16 * body * left - rim * face * 0.16 * left * mix(0.3, 1.0, lit * sunK);
+            vec3 c = vec3(k);
+            float press = vX.y * body * (1.0 - smoothstep(45.0, 90.0, distance(vW, cameraPosition)));
+            if (press > 0.01) c *= mix(vec3(1.0), unripple(vW.xz, gx, gy, vec3(vX.z, sqrt(max(1.0 - dot(vX.zw, vX.zw), 0.01)), vX.w), lit), (0.55 + 0.3 * n.b) * press);
+            gl_FragColor = vec4(clamp(c, 0.3, 1.9) * 0.5, 1.0);
+            return;
+          }
           vec2 st = vec2(vM.x * 0.5 + 0.5, vM.y);
           // Coarser noise that repeats far less often, so stretches differ.
           vec2 wide = texture2D(info, vec2(vM.x * 0.11 + vWho, st.y * 0.137)).ag;
@@ -1173,6 +1252,46 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
           // Stirred, packed sand is a shade darker than undisturbed ground.
           k *= 1.0 - (m.r * (0.2 - 0.1 * sunK + 0.1 * vFar) + m.g * (0.03 + 0.06 * m.b)) * left * soft;
           vec3 c = k * mix(vec3(1.0), vec3(0.96, 0.98, 1.04), clamp((1.0 - k) * 2.5, 0.0, 1.0));
+          if (close > 0.5 && overhead < 0.5) {
+            float scrub = vX.x, lit = sunlit(vW);
+            float sharp = 1.0 - smoothstep(0.15, 0.55, fw);
+            float ae = abs(e) + (m.b - 0.5) * 0.35;
+            float floorK = 1.0 - smoothstep(0.6, 1.0, ae);
+            // Each shoe presses a flat pad and squeezes a low ridge of sand up behind it.
+            vec2 crumb = texture2D(info, vec2(vM.x * 1.7 + 0.3, vM.y * 2.3)).ba;
+            float q = vM.y * ${PRINTS}.0 + (m.a - 0.5) * 0.2 + (crumb.x - 0.5) * 0.12;
+            float f = fract(q) - 0.5, aa = 0.1 + fw * 0.8;
+            float ridge = smoothstep(-0.22 - aa, -0.12 + aa * 0.5, f) * (1.0 - smoothstep(0.0 - aa * 0.5, 0.16 + aa, f));
+            float ds = (smoothstep(-0.3 - aa, -0.17, f) - smoothstep(-0.17, -0.06 + aa, f)) - 0.75 * (smoothstep(-0.06 - aa, 0.08, f) - smoothstep(0.08, 0.24 + aa, f));
+            float own = fract(sin(floor(q) * 12.9898 + vWho * 78.2) * 4375.85);
+            float hold = (0.45 + 0.55 * own) * (0.25 + 1.0 * smoothstep(0.25, 0.7, crumb.y * 0.5 + m.b * 0.5)) * (0.6 + 0.7 * wide.x) * (1.0 - worn * 0.75) * (1.0 - scrub) * sharp * floorK;
+            // Where the track slid round, the sand is dragged into streaks along the sweep.
+            vec2 dq = vec2(vM.x * 0.6 + vWho + (m.a - 0.5) * 0.15, vM.y * 0.22);
+            float st2 = texture2D(info, dq).b - 0.5;
+            float st3 = texture2D(info, dq + vec2(0.04, 0.0)).b - 0.5;
+            float drag = scrub * (1.0 - smoothstep(0.8, 1.9, ae)) * smoothstep(0.2, 0.7, crumb.y + 0.15);
+            vec2 s2 = (g.xy * soft * (1.0 - 0.7 * scrub) + g.zw * (0.35 + 0.5 * (1.0 - floorK)) * crisp * (1.0 - worn * 0.7) * (1.0 - 0.6 * scrub)
+              + vec2((st3 - st2) * 0.9 * drag * (1.0 - smoothstep(0.3, 1.0, fw)), ds * (0.45 - 0.15 * abs(L.y)) * hold)) * left;
+            float sun2 = max(dot(normalize(vec3(-s2, 1.0)), L), 0.0) / L.z;
+            sun2 *= 1.0 - 0.3 * left * m.r * (1.0 - 0.6 * scrub) * smoothstep(reach - 0.3, reach + 0.25, e * sign(L.x));
+            if (sun2 > 1.0) sun2 = 1.0 + 0.9 * ((sun2 - 1.0) / (sun2 - 0.1));
+            float sky2 = mix(0.8, sky, lit);
+            float k2 = sky2 + (1.0 - sky2) * sun2;
+            // With the sun along the rut its walls cast little, so the hollow itself carries it.
+            float dull = max(1.0 - abs(L.x) * 1.3, 1.0 - lit * sunK);
+            k2 *= 1.0 - (m.r * (0.1 + 0.07 * dull) * (1.0 - 0.35 * scrub) + m.g * (0.03 + 0.06 * m.b)) * left * soft;
+            k2 *= 1.0 + (ridge - 0.4) * 0.13 * hold * left + st2 * 0.14 * drag * left;
+            c = k2 * mix(vec3(1.0), vec3(0.96, 0.98, 1.04), clamp((1.0 - k2) * 2.5, 0.0, 1.0));
+            float press = vX.y * (1.0 - smoothstep(0.95 + 0.3 * scrub, 1.75 + 0.4 * scrub, ae)) * min(1.0, left * 1.5) * (1.0 - smoothstep(45.0, 90.0, distance(vW, cameraPosition)));
+            if (press > 0.01) {
+              if (vW.x > uPitBox.x && vW.z > uPitBox.y && vW.x < uPitBox.z && vW.z < uPitBox.w) for (int i = 0; i < 16; i++) {
+                vec4 P = uPits[i]; vec2 o = vW.xz - P.xy; float dd = dot(o, o) / max(P.z * P.z, 1e-3);
+                if (dd < 1.0) press *= 1.0 - P.w * (1.0 - smoothstep(0.45, 1.0, dd));
+              }
+              vec3 wn = vec3(vX.z, sqrt(max(1.0 - dot(vX.zw, vX.zw), 0.01)), vX.w);
+              c *= mix(vec3(1.0), unripple(vW.xz, gx, gy, wn, lit), 0.85 * press);
+            }
+          }
           gl_FragColor = vec4(clamp(c, 0.3, 1.9) * 0.5, 1.0);
         }`,
       transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, toneMapped: false,
@@ -1183,8 +1302,91 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
     }), 0);
     let laid = 0, dirty = [];
     geo.setDrawRange(0, 0);
+    let lamps = null, field = null, fading = [];
+    const touch = (head) => {
+      const last = dirty[dirty.length - 1];
+      if (last && last[1] === head) last[1]++;
+      else dirty.push([head, head + 1]);
+    };
+    /** Read the light and shadows of the frame being drawn, to undo the ripples under ruts. */
+    mesh.onBeforeRender = (r, scene) => {
+      if (!U.close.value) return;
+      if (!lamps) {
+        lamps = {};
+        for (const o of scene.children) {
+          if (o.isHemisphereLight) lamps.hemi = o;
+          else if (o.isDirectionalLight && o.castShadow) lamps[o.name === 'nearShadow' ? 'near' : 'sun'] = o;
+        }
+      }
+      const { sun, near, hemi } = lamps, K4 = U.shadeK.value.set(0, 0, 0, 0);
+      if (!sun || !hemi) return;
+      U.sunW.value.subVectors(sun.position, sun.target.position).normalize();
+      U.sunC.value.set(sun.color.r, sun.color.g, sun.color.b).multiplyScalar(sun.intensity);
+      const sky = hemi.intensity * 0.8 + (scene.environmentIntensity || 0) * AMB;
+      U.ambC.value.set(hemi.color.r, hemi.color.g, hemi.color.b).multiplyScalar(sky);
+      const on = r.shadowMap.enabled;
+      if (on && sun.shadow.map) { U.shade0.value = sun.shadow.map.texture; U.shadeM0.value = sun.shadow.matrix; K4.x = 1; K4.z = sun.shadow.bias; }
+      if (on && near && near.visible && near.shadow.map) { U.shade1.value = near.shadow.map.texture; U.shadeM1.value = near.shadow.matrix; K4.y = 1; K4.w = near.shadow.bias; }
+    };
+    /** How much of the plain rippled sand shows at a point, and the lean of the ground there. */
+    function sandAt(x, z, out) {
+      out.k = 1; out.nx = out.nz = 0;
+      if (!field || !field.parent || !field.parent.parent) {
+        const scene = group.parent, t = scene && scene.getObjectByName('terrain');
+        field = t && t.geometry && t.geometry.attributes.apron && t.geometry.parameters ? t : null;
+        if (!field) return out;
+      }
+      const G = field.geometry, nx = G.parameters.widthSegments + 1, nz = G.parameters.heightSegments + 1, cell = G.parameters.width / (nx - 1);
+      const fx = Math.max(0, Math.min(nx - 1.001, x / cell)), fz = Math.max(0, Math.min(nz - 1.001, z / cell));
+      const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j, o = j * nx + i;
+      const at = (A, n, c) => { const a = A[o * n + c], b = A[(o + 1) * n + c], d = A[(o + nx) * n + c], e = A[(o + nx + 1) * n + c]; return (a + (b - a) * u) * (1 - v) + (d + (e - d) * u) * v; };
+      const L = G.attributes.layers.array, P = G.attributes.apron.array, N = G.attributes.normal.array;
+      out.k = clamp01(1 - (at(L, 4, 0) - 0.05) * 4) * clamp01(1 - at(L, 4, 1) * 8) * clamp01(1 - at(P, 3, 0) * 4) * (1 - 0.6 * clamp01(at(L, 4, 2)));
+      out.nx = at(N, 3, 0); out.nz = at(N, 3, 2);
+      return out;
+    }
     return {
       U,
+      sandAt,
+      /** Draw ruts for the eye on the ground, or as before. */
+      close(on) {
+        const T = D.FPAssets && D.FPAssets.tex && D.FPAssets.tex.dsand;
+        U.close.value = on && T && T.diff && T.nor ? 1 : 0;
+        if (U.close.value) { U.tSand.value = T.diff; U.nSand.value = T.nor; }
+        else { U.shade0.value = U.shade1.value = null; U.shadeK.value.set(0, 0, 0, 0); }
+        field = lamps = null;
+        return !!U.close.value;
+      },
+      /** Lay one stretch on the ground between ends whose corners `c` are already placed. */
+      drape(a, b, who) {
+        const head = laid % MAX;
+        for (let j = 0; j < 2; j++) {
+          const e = j ? b : a;
+          for (let s = 0; s < 2; s++) {
+            const i = head * 4 + j * 2 + s, c = e.c[s];
+            pos[i * 3] = c.x; pos[i * 3 + 1] = c.y; pos[i * 3 + 2] = c.z;
+            side[i * 4] = e.rx; side[i * 4 + 1] = e.rz; side[i * 4 + 2] = laid; side[i * 4 + 3] = who;
+            uv[i * 4] = c.u; uv[i * 4 + 1] = e.v; uv[i * 4 + 2] = e.t; uv[i * 4 + 3] = e.k;
+            more[i * 4] = e.scrub; more[i * 4 + 1] = e.press; more[i * 4 + 2] = e.nx; more[i * 4 + 3] = e.nz;
+          }
+        }
+        touch(head);
+        return laid++;
+      },
+      /** Over the next moment, wear down the joint that ends stretch n and begins stretch `next`. */
+      wear(n, next, keep, k) {
+        for (const [m, end] of [[n, 1], [next, 0]]) {
+          if (m == null || m < 0 || laid - m > MAX) continue;
+          const i = ((m % MAX) * 4 + end * 2) * 4;
+          fading.push({ m, i, dp: more[i + 1] * (1 - keep), dk: Math.max(0, uv[i + 3] - k), left: 1 });
+        }
+      },
+      /** How strongly a stretch laid earlier still shows. */
+      shows(n) {
+        if (n < 0 || laid - n > MAX) return 0;
+        const i = (n % MAX) * 16 + 8;
+        return uv[i + 3] * clamp01(1 - (U.time.value - uv[i + 2]) / LIFE);
+      },
       /** Lay one stretch between ends { x, z, rx, rz, v, t, k }. Returns its number. */
       add(a, b, half, ground, who) {
         const head = laid % MAX;
@@ -1198,6 +1400,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
             pos[i * 3 + 2] = z;
             side[i * 4] = e.rx; side[i * 4 + 1] = e.rz; side[i * 4 + 2] = laid; side[i * 4 + 3] = who;
             uv[i * 4] = s ? 1 : -1; uv[i * 4 + 1] = e.v; uv[i * 4 + 2] = e.t; uv[i * 4 + 3] = e.k;
+            more.fill(0, i * 4, i * 4 + 4);
           }
         });
         const last = dirty[dirty.length - 1];
@@ -1218,6 +1421,19 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
         const back = MAX / 2;
         const rush = laid > back ? 1 + 5 * clamp01(1 - (U.time.value - uv[((laid - back) % MAX) * 16 + 2]) / (LIFE * 0.6)) : 1;
         U.time.value += dt * erode * rush;
+        if (fading.length) {
+          const go = dt / 0.8;
+          let w = 0;
+          for (const f of fading) {
+            if (laid - f.m > MAX) continue;
+            const q = Math.min(go, f.left), i = f.i;
+            more[i + 1] = more[i + 5] = Math.max(0, more[i + 1] - f.dp * q);
+            uv[i + 3] = uv[i + 7] = Math.max(0, uv[i + 3] - f.dk * q);
+            touch(f.m % MAX);
+            if ((f.left -= q) > 1e-4) fading[w++] = f;
+          }
+          fading.length = w;
+        }
         if (dirty.length) {
           for (const a of attrs) {
             if (a.updateRanges.length + dirty.length >= 100) a.addUpdateRange(0, a.array.length);
@@ -1233,6 +1449,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}
       clear() {
         laid = 0;
         dirty = [];
+        fading = [];
         geo.setDrawRange(0, 0);
         mesh.visible = false;
       },
@@ -1653,6 +1870,158 @@ const DUST = [0.75, 0.52, 0.32];
         smog = Math.min(1, smog + 0.12 * s);
       }
 
+      // ---------- ruts in the ground view ----------
+      const ruts = { on: false, cells: new Map(), ids: 0, at: { k: 1, nx: 0, nz: 0 } };
+      const cellOf = (x, z) => Math.floor(x / 2) * 4096 + Math.floor(z / 2);
+      /**
+       * Hand the pressing-out of ripples over from earlier passes to the one now laid, so
+       * that no spot is undone twice. A sliding track also wears their ruts down.
+       */
+      function trodden(x, z, R, reach, wear) {
+        let had = 0;
+        const cx = Math.floor(x / 2), cz = Math.floor(z / 2), span = 1;
+        for (let i = -span; i <= span; i++) for (let j = -span; j <= span; j++) {
+          const list = ruts.cells.get((cx + i) * 4096 + cz + j);
+          if (!list) continue;
+          for (const o of list) {
+            if (R && o.id === R.id && R.on - o.on < 4) continue;
+            const d = Math.hypot(o.x - x, o.z - z);
+            if (o.disc) {
+              // A patch keeps its hold; ruts crossing it add none.
+              if (d < o.r) had = Math.max(had, clamp01((o.r - d) / (o.r * 0.4)) * Math.min(1, marks.shows(o.n) * 1.5));
+              continue;
+            }
+            const r = reach + o.r * 0.5;
+            if (d > r) continue;
+            const near = clamp01((r - d) / (r * 0.5));
+            let keep = 1, k = 2;
+            if (o.keep > 0.05 && 1 - near < o.keep - 0.05) { keep = (1 - near) / o.keep; o.keep = 1 - near; }
+            if (wear > 0 && 1 - wear * near < o.k - 0.03) k = o.k = 1 - wear * near;
+            if (keep < 1 || k < 2) marks.wear(o.n, o.next, keep, k);
+          }
+        }
+        return had;
+      }
+      function remember(o) {
+        const key = cellOf(o.x, o.z);
+        let list = ruts.cells.get(key);
+        if (!list) {
+          if (ruts.cells.size > (ruts.cap || 16000)) { ruts.cap = ruts.cells.size + 8000; for (const [k, l] of ruts.cells) if (!l.some((e) => marks.shows(e.n) > 0)) ruts.cells.delete(k); ruts.cap = Math.max(16000, ruts.cells.size + 8000); }
+          ruts.cells.set(key, (list = []));
+        }
+        o.keep = 1; o.k = 1;
+        list.push(o);
+        if (list.length > 20) list.shift();
+      }
+      /** A round patch of churned sand where tracks twisted on the spot. */
+      function scuff(x, z, r, now) {
+        for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
+          const list = ruts.cells.get(cellOf(x + i * 2, z + j * 2));
+          if (list && list.some((o) => o.disc && now - o.t < 120 && Math.hypot(o.x - x, o.z - z) < (o.r + r) * 0.8)) return;
+        }
+        const S = marks.sandAt(x, z, ruts.at);
+        trodden(x, z, null, Math.min(1.8, r * 0.9), 0.6);
+        const end = (v) => ({ v, t: now, k: 1, scrub: 2, press: S.k, nx: S.nx, nz: S.nz, rx: 1, rz: 0,
+          c: [-1, 1].map((u) => ({ x: x + u * r, z: z - v * r, y: ground(x + u * r, z - v * r), u })) });
+        const n = marks.drape(end(-1), end(1), rr(0.15, 0.85));
+        remember({ x, z, id: 0, on: 0, n, r: r * 0.95, press: S.k, disc: true, t: now });
+      }
+      /** Place both edges of a cross-section, never letting the inside of a bend fold back. */
+      function edges(E, A, half, radius, bend, mx, mz) {
+        const W = half * RUT * (1 + 0.7 * E.scrub);
+        E.c = [];
+        for (let s = 0; s < 2; s++) {
+          const sg = s ? 1 : -1;
+          let r = W;
+          if (bend * sg > 0) r = Math.min(r, Math.max(half * 0.6, radius * 0.9));
+          if (A) r = Math.min(r, A.c[s].r + 0.5 * Math.hypot(E.x - A.x, E.z - A.z) + 0.05);
+          let x = E.x + E.rx * r * sg, z = E.z + E.rz * r * sg;
+          if (A && bend) {
+            const p = A.c[s];
+            if ((x - p.x) * mx + (z - p.z) * mz < 0) {
+              const back = ((p.x - E.x) * E.rx + (p.z - E.z) * E.rz) * sg;
+              if (back > 0 && back < W * 1.3) { x = p.x; z = p.z; r = back; }
+            }
+          }
+          E.c.push({ x, z, y: ground(x, z), r, u: (sg * r) / W });
+        }
+        return E;
+      }
+      /**
+       * Ruts for the ground view. They follow the arc each track swept, also when the hull
+       * turns on the spot, and widen into churned sand where the tracks slide round.
+       */
+      function layRuts(a, b, gauge, width, run) {
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        const a0 = Math.atan2(a.d.z, a.d.x);
+        const turn = Math.atan2(a.d.x * b.d.z - a.d.z * b.d.x, a.d.x * b.d.x + a.d.z * b.d.z);
+        const n = Math.max(1, Math.min(24, Math.ceil(Math.max(len / 0.8, Math.abs(turn) / 0.07))));
+        const half = Math.max(0.15, width / 2), tile = RUT_TILE * Math.max(0.24, Math.min(0.5, half));
+        const now = marks.U.time.value;
+        // Bow the chord out into an arc.
+        const bow = (len * Math.tan(Math.max(-1, Math.min(1, turn)) / 4)) / 2;
+        const cx = (b.x - a.x) / (len || 1), cz = (b.z - a.z) / (len || 1);
+        const pose = (k, s) => {
+          const h = a0 + turn * k, dx = Math.cos(h), dz = Math.sin(h), o = 4 * k * (1 - k) * bow;
+          return { x: a.x + (b.x - a.x) * k + cz * o - dz * gauge * s, z: a.z + (b.z - a.z) * k - cx * o + dx * gauge * s, rx: -dz, rz: dx, h };
+        };
+        // Turning tighter than about ten meters drags the ends of the tracks sideways.
+        const bendK = Math.abs(turn) / Math.max(len, 0.02);
+        const want = clamp01((bendK - 0.08) / 0.3);
+        // On the spot, the whole length of both tracks sweeps the ground round.
+        if (bendK * gauge > 0.6 && Math.abs(turn) > 0.02) {
+          run.spun = (run.spun || 0) + Math.abs(turn);
+          if (run.spun > 0.5) { run.spun = 0; scuff(b.x, b.z, Math.min(2.2, gauge * 1.8), now); }
+        } else run.spun = 0;
+        const begin = (E, taper) => {
+          Object.assign(E, { v: rr(0, 8), t: now, k: 0, scrub: want, press: 0 });
+          const S = marks.sandAt(E.x, E.z, ruts.at);
+          E.nx = S.nx; E.nz = S.nz;
+          return { id: ++ruts.ids, end: edges(E, null, half, 0, 0, 0, 0), who: rr(0.15, 0.85), on: 0, taper, tail: [], scrub: want };
+        };
+        for (let j = 0; j < 2; j++) {
+          const s = j ? 1 : -1;
+          let R = run[j];
+          if (!R || !R.end.c) R = run[j] = begin(pose(0, s), Math.max(1.2, width * 3));
+          if (now - R.end.t > 3) R.end.t = now;
+          for (let i = 1; i <= n; i++) {
+            const A = R.end, B = pose(i / n, s);
+            const ex = B.x - A.x, ez = B.z - A.z, step = Math.hypot(ex, ez);
+            const dt = Math.atan2(Math.sin(B.h - A.h), Math.cos(B.h - A.h));
+            const fwd = ex * B.rz - ez * B.rx, way = fwd < 0 ? -1 : 1;
+            // Twisting on the spot: close this rut and open another.
+            if ((Math.abs(dt) > 0.12 && step < Math.abs(dt) * half * 2.2)) {
+              const one = [R, null];
+              api.endTracks(one);
+              if (Math.abs(dt) > 0.12) scuff(B.x, B.z, Math.min(1.8, half * 5), now);
+              R = run[j] = begin(B, Math.max(0.8, width * 2));
+              continue;
+            }
+            // A track that hardly moves lays nothing until it has.
+            if (step < 0.3) continue;
+            R.on += step;
+            R.scrub += (want - R.scrub) * Math.min(1, step / (want > R.scrub ? 0.6 : 1.5));
+            B.scrub = R.scrub;
+            B.v = A.v + fwd / tile;
+            B.t = now;
+            B.k = clamp01(R.on / R.taper);
+            const S = marks.sandAt(B.x, B.z, ruts.at);
+            B.nx = S.nx; B.nz = S.nz;
+            const reach = half * (1.5 + 1.0 * B.scrub);
+            B.press = S.k * (1 - trodden(B.x, B.z, R, reach, B.scrub > 0.3 ? 0.5 * B.scrub : 0.2));
+            // The inside of the bend lies to the right when turning right going forward.
+            const bend = Math.abs(dt) > 0.01 ? Math.sign(dt) * way : 0;
+            edges(B, A, half, bend ? step / Math.abs(dt) : 0, bend, ex / step, ez / step);
+            const id = marks.drape(A, B, R.who);
+            if (R.last) R.last.next = id;
+            remember((R.last = { x: B.x, z: B.z, id: R.id, on: R.on, n: id, r: reach }));
+            R.tail.push({ n: id, step });
+            if (R.tail.length > 10) R.tail.shift();
+            R.end = B;
+          }
+        }
+      }
+
       const api = {
         group,
 
@@ -1724,6 +2093,7 @@ const DUST = [0.75, 0.52, 0.32];
           ground = heightAt;
           under = surface || null;
           if (under) craters.prepare();
+          ruts.on = marks.close(!!under);
         },
 
         /** Sun (unit vector toward it) and its strength for lighting smoke. */
@@ -1774,6 +2144,7 @@ const DUST = [0.75, 0.52, 0.32];
         /** Lay track marks between two hull poses { x, z, d }. `run` carries each rut on from call to call. */
         tracks(a, b, gauge, width, run) {
           if (!ground) return;
+          if (ruts.on && !K.on && !K.air) return layRuts(a, b, gauge, width, run);
           const len = Math.hypot(b.x - a.x, b.z - a.z);
           const n = Math.max(1, Math.ceil(len / (K.on ? 3 : 0.9)));
           const half = Math.max(0.15, width / 2), tile = RUT_TILE * Math.max(0.24, Math.min(0.5, half));
@@ -2258,6 +2629,7 @@ const DUST = [0.75, 0.52, 0.32];
 
         clearTracks() {
           marks.clear();
+          ruts.cells.clear();
         },
 
         setWind(x, z) {
