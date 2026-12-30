@@ -1835,6 +1835,22 @@ const DUST = [0.75, 0.52, 0.32];
           smog = Math.min(1, smog + 0.001);
         },
 
+        /** Smoke from a damaged tank still in action: k 0 a thin grey wisp, 1 a thick black plume. (ox, oz) pushes it off a flank. */
+        fume(x, y, z, k, ox, oz) {
+          if (Math.random() > budget() * 1.2 + 0.1) return;
+          const g = groundAt(x, z, y - 2.5), flank = ox || oz ? 0.55 : 1;
+          const c = 0.16 - 0.125 * k, e = 0.3 - 0.16 * k;
+          cloud(x + rnd(0.15 + 0.25 * k), y + 0.1, z + rnd(0.15 + 0.25 * k), {
+            vx: rnd(0.5 + 0.6 * k) + (ox || 0) * 0.8 + Math.sin(clock * 0.7) * 0.4, vy: rr(1.8, 2.8) * (0.8 + k * 0.7), vz: rnd(0.5 + 0.6 * k) + (oz || 0) * 0.8, drag: 0.35, rise: 0.5 + 0.9 * k,
+            life: (rr(2.6, 3.4) + k * 2.6) * (flank < 1 ? 0.6 : 1), s0: (0.6 + k * 0.8) * flank, s1: (3.4 + k * k * 8.5) * rr(0.85, 1.2) * flank, a: (0.38 + 0.2 * k) * (flank < 1 ? 0.8 : 1),
+            c0: [c, c * 0.95, c * 0.9], c1: [e, e * 0.97, e * 0.94], heat: k > 0.7 ? 0.35 : 0, burn: 0.6, spin: 0.3, fin: 0.3, g,
+          });
+          if (k > 0.75 && flank === 1 && distTo(x, z) < 140 && Math.random() < 0.6) {
+            cloud(x + rnd(0.35), y - 0.35, z + rnd(0.35), { vx: rnd(0.3), vy: rr(1.5, 2.5), vz: rnd(0.3), drag: 0.5, life: rr(0.35, 0.6), s0: rr(0.6, 1.0), s1: 0.5, a: 0.7, c0: SOOT, heat: rr(1.0, 1.4), burn: 0.9, tall: 1.4, fin: 0.08, spin: 1.5, g });
+          }
+          smog = Math.min(1, smog + 0.0004 * k);
+        },
+
         /** Sooty fumes from an early petrol engine. */
         exhaust(x, y, z, vx, vz, k) {
           cloud(x, y, z, {

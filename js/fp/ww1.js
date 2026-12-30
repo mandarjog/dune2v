@@ -1945,6 +1945,7 @@
   const hulks = [];
   /** Turn a model into a burnt-out hulk. */
   function wreck(obj) {
+    if (obj.wounds && D.FPWounds) D.FPWounds.strip(obj);
     release(obj);
     let mat;
     if (D.FPWreckFire) {

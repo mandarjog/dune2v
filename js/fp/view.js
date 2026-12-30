@@ -1063,6 +1063,7 @@
         }
       }
       if (aim.at && !r.strayed) {
+        if (D.FPWounds) D.FPWounds.aim(aim.targetId, aim.at);
         const p = (game.projectiles || [])[game.projectiles.length - 1];
         if (p && p.src === u.id && D.config.units[u.type].weapon.projectile) aimedShots.set(p.id, aim.at);
       }
@@ -1884,6 +1885,7 @@
     const cx = camera.position.x;
     const cz = camera.position.z;
     const squadIds = new Set(st.squad);
+    if (!cmd && !st.flight && D.FPWounds) D.FPWounds.watch(game, dt);
     for (const u of game.units) {
       live.add(u.id);
       if (cmd && !cmd.inView(F().toWorldX(u.x), F().toWorldZ(u.y), 40)) {
@@ -2014,6 +2016,7 @@
           if (cmd && cmd.air && v.flag == null) v.flag = F().facingFromDir(breeze.x, breeze.z);
         }
         const hurt = 1 - u.hp / u.hpMax;
+        if (u.critHits && !cmd && !air && D.FPWounds) D.FPWounds.sync(game, u, v, dt, dist, isMe, fx);
         if (u.critHits && dist < 260) {
           v.billow = (v.billow || 0) - dt;
           if (v.billow <= 0) {
@@ -2021,6 +2024,8 @@
             const at = onHull(x, z, F().dir(v.hull), 0, v.info.len * 0.1);
             fx.billow(at.x, y + v.info.height * 0.75, at.z);
           }
+        } else if (!cmd && !air && D.FPWounds && D.FPWounds.sync(game, u, v, dt, dist, isMe, fx)) {
+          // Its smoke is drawn there.
         } else if (hurt > 0.6 && dist < 180 && Math.random() < dt * (cmd ? 2.5 : 7)) {
           const at = onHull(x, z, F().dir(v.hull), 0, v.info.len * (isMe ? 0.4 : 0.2));
           fx.burn(at.x, y + v.info.height * 0.8, at.z, isMe ? 0.2 : 0.2 + (hurt - 0.6) * 0.7);

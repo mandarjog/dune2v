@@ -572,6 +572,9 @@
     }
     const ground = !!scheme.ground;
     if (ground) U.vary = m.userData.vary = { value: new THREE.Vector4(0, 0, 0.5, 0.5) };
+    // Battle damage is part of every ground-view armor shader, so the first hit compiles nothing.
+    const WD = ground && D.FPWounds;
+    if (WD) m.userData.wounds = WD.uniforms(U, scheme.wounds);
     m.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, U);
       if (scheme.run) {
@@ -581,17 +584,19 @@
           .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.zy = runTo + runTurn(position.zy - run.xy, runC);');
       }
       if (ground) {
+        if (WD && scheme.run) sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>' + WD.VPARS).replace('#include <project_vertex>', WD.VBODY + '\n#include <project_vertex>');
         sh.vertexShader = sh.vertexShader
           .replace('#include <common>', '#include <common>\nattribute vec4 surf; attribute float occ; attribute vec4 rim; varying vec4 vS; varying float vOcc; varying vec3 vP; varying vec3 vN; varying vec4 vE;')
           .replace('#include <begin_vertex>', `#include <begin_vertex>
            vS = surf; vOcc = occ; vP = position; vN = objectNormal; vE = rim;` + (scheme.run ? ' vS.z += transformed.y - position.y; if (run.w > 0.5 && run.w < 1.5) vOcc = mix(vOcc, 0.85, 0.75);' : ''));
         sh.fragmentShader = sh.fragmentShader
-          .replace('#include <common>', '#include <common>' + GROUND_PARS)
+          .replace('#include <common>', '#include <common>' + GROUND_PARS + (WD ? WD.PARS : ''))
           .replace('#include <map_fragment>', '')
-          .replace('#include <color_fragment>', '#include <color_fragment>' + GROUND_BODY)
+          .replace('#include <color_fragment>', '#include <color_fragment>' + (WD ? GROUND_BODY.replace('float ao = clamp(vOcc, 0.0, 1.0);', () => WD.BODY + '\nfloat ao = clamp(vOcc, 0.0, 1.0);') : GROUND_BODY))
+          .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>' + (WD ? WD.GLOW : ''))
           .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(kR, 0.2, 1.0);')
           .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = kM;')
-          .replace('#include <normal_fragment_maps>', GROUND_NORMAL)
+          .replace('#include <normal_fragment_maps>', GROUND_NORMAL + (WD ? WD.NORMAL : ''))
           .replace('#include <aomap_fragment>', `float kFill = 1.0;
            #if NUM_DIR_LIGHTS > 0
            // Open up the shade under a grey sky, where the dark paint would otherwise sink.
