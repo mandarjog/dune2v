@@ -2737,7 +2737,8 @@
     craft.rotation.set(f.pitch, F().yaw(f.heading), f.roll);
     // Carry the wing phase forward so that a change of pace never jumps it.
     st.beat = ((st.beat || 0) + dt * (craft.userData.beat || 1) * (16 + f.speed * 0.15)) % (Math.PI * 2);
-    for (const w of craft.wings) {
+    if (craft.animate) craft.animate(f, dt);
+    else for (const w of craft.wings) {
       const { side, phase, swing, rest } = w.userData;
       const a = st.beat + phase, k = swing || 0.38;
       w.rotation.z = side * ((rest == null ? 0.12 : rest) + Math.sin(a) * k);

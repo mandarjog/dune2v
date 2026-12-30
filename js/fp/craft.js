@@ -467,6 +467,127 @@
     return [mid - half, mid + half];
   }
 
+  // ---------- flex ----------
+  // Full-weight deflection of each flex shape, in meters at the tip.
+  const BEND = 2.0, WHIP = 1.0, TWIST = 0.5, BILLOW = 0.07;
+  const sm = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  /** Rise of the wing at span fraction u under each shape. */
+  const bendAt = (u) => BEND * u * u * (0.55 + 0.45 * u);
+  const whipAt = (u) => WHIP * u * u * (3.2 * u - 2.2);
+  /**
+   * Give a wing's geometry the shapes it flexes through: an overall bend, a late curl of the
+   * tip, twist about the spar, and (for cloth) the linen bellying between ribs.
+   */
+  function flex(g, s, len, chord, ribs) {
+    const P = g.attributes.position, N = g.attributes.normal, n = P.count;
+    const shapes = [
+      (u) => bendAt(u),
+      (u) => whipAt(u),
+      (u, z) => ((TWIST * (z - plan(Math.min(u, 0.86), chord)[0])) / chord) * sm(0.05, 0.85, u),
+    ];
+    if (ribs) shapes.push((u, z) => {
+      const [a, b] = plan(u, chord), v = Math.max(0, Math.min(1, (z - a) / Math.max(0.05, b - a)));
+      const bay = Math.sin(((u * ribs + 1e-6) % 1) * PI);
+      return BILLOW * bay * Math.sin(Math.min(1, v * 1.05) * PI) * sm(0.95, 0.85, u) * sm(0, 0.15, u);
+    });
+    g.morphTargetsRelative = true;
+    g.morphAttributes.position = []; g.morphAttributes.normal = [];
+    const e = 0.02;
+    for (const F of shapes) {
+      const dp = new Float32Array(n * 3), dn = new Float32Array(n * 3);
+      for (let k = 0; k < n; k++) {
+        const x = Math.max(0, P.getX(k) * s), z = P.getZ(k), u = Math.min(1, x / len);
+        dp[k * 3 + 1] = F(u, z);
+        const x0 = Math.max(0, x - e), x1 = Math.min(len, x + e);
+        const gx = x1 > x0 ? (s * (F(x1 / len, z) - F(x0 / len, z))) / (x1 - x0) : 0;
+        const gz = (F(u, z + e) - F(u, z - e)) / (2 * e);
+        dn[k * 3] = -gx * N.getY(k); dn[k * 3 + 2] = -gz * N.getY(k);
+      }
+      g.morphAttributes.position.push(new THREE.BufferAttribute(dp, 3));
+      g.morphAttributes.normal.push(new THREE.BufferAttribute(dn, 3));
+    }
+    g.computeBoundingSphere();
+    g.boundingSphere.radius += BEND + WHIP;
+    return g;
+  }
+
+  // ---------- wingbeat ----------
+  const MAX_HZ = 2.4; // over twelve frames to a beat at 30 fps
+  const FRAMES_PER_BEAT = 10;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const ease = (v, to, k, dt) => v + (to - v) * (1 - Math.exp(-k * dt));
+  /** State of one craft's wingbeat. */
+  const beatState = () => ({ phase: 0, t: 0, fresh: true, hz: 1.7, amp: 0.25, hang: 0, rush: 0, work: 0, glide: 0, turn: 0, rollIn: 0, brake: 0, gap: PI, frame: 1 / 60 });
+
+  /** What the wings want to be doing for the flight as it stands. */
+  function want(f, accel) {
+    const speed = f.speed || 0;
+    const climb = clamp((f.climb || 0) / 14, -1, 1);
+    const hang = f.hover ? 1 : 1 - sm(6, 26, speed);
+    const rush = f.hover ? 0 : sm(40, 90, speed);
+    const push = f.hover ? 0 : clamp(accel / 12, -1, 1);
+    const work = clamp(Math.max(0, climb) + Math.max(0, push) * 0.6 + (f.takeoff > 0 ? 0.5 : 0), 0, 1);
+    const glide = clamp(-climb * 1.3 - rush * 0.6, 0, 1) * (f.hover ? 0.35 : 1);
+    const turn = clamp(-(f.roll || 0) / 0.65, -1, 1);
+    const hz = 1.65 + 0.5 * hang + 0.5 * work + 0.7 * rush - 0.45 * glide;
+    const amp = (0.25 + 0.12 * hang + 0.15 * work * (1 - 0.6 * hang) + 0.01 * rush) * (1 - 0.72 * glide);
+    return { hz: Math.min(MAX_HZ, hz), amp: Math.min(0.42, amp), hang, rush, work, glide, turn, brake: Math.max(0, -push), gap: PI - 1.5 * work * (1 - hang * 0.7) };
+  }
+
+  /** Carry the wingbeat forward by dt seconds, reading but never changing the flight f. */
+  function beat(S, f, dt) {
+    dt = clamp(dt || 0, 0, 0.1);
+    let accel = 0, rollRate = 0;
+    if (!S.fresh && dt > 0) {
+      accel = clamp((f.speed - S.speed) / dt, -30, 30);
+      rollRate = clamp((f.roll - S.roll) / dt, -4, 4);
+      S.frame = ease(S.frame, dt, 2, dt);
+    } else if (S.fresh && dt > 0) S.frame = dt;
+    S.speed = f.speed; S.roll = f.roll;
+    S.accel = S.fresh ? 0 : ease(S.accel, accel, 3, dt);
+    const W = want(f, S.accel);
+    for (const k in W) S[k] = S.fresh ? W[k] : ease(S[k], W[k], k === 'gap' ? 1.5 : k === 'turn' ? 6 : 2.5, dt);
+    S.rollIn = ease(S.rollIn, clamp(-rollRate / 2, -1, 1), 8, dt);
+    S.fresh = false;
+    // However slow the frames come, a beat is never sampled too coarsely to follow.
+    S.rate = Math.min(S.hz, MAX_HZ, 1 / (FRAMES_PER_BEAT * Math.max(S.frame, 1 / 240)));
+    S.phase = (S.phase + dt * S.rate * TAU) % TAU;
+    S.t = (S.t + dt) % (TAU * 10);
+    return S;
+  }
+
+  /**
+   * Pose of one wing. side is +1 on the right; aft marks the rear pair.
+   * lift raises the wing, pitch raises its leading edge, sweep carries it forward;
+   * bend, whip, twist and billow weigh the flex shapes, positive upward.
+   */
+  function pose(S, side, aft, o) {
+    o = o || {};
+    const p = S.phase + (aft ? S.gap : 0);
+    // The downstroke is a little quicker than the recovery.
+    const q = p + 0.16 * (1 - Math.cos(p));
+    const out = -side * S.turn; // +1 on the outside of a turn
+    const amp = S.amp * (aft ? 0.92 : 1) * (1 + 0.28 * out);
+    const h = Math.cos(q);
+    const drive = Math.min(1.3, amp / 0.3);
+    const rest = (aft ? 0.0 : 0.14) + 0.08 * S.hang + 0.06 * S.glide + 0.05 * S.work - 0.03 * S.rush + 0.05 * out;
+    const breathe = Math.sin(S.t * 1.3 + (aft ? 1 : 0)) * 0.012;
+    o.lift = rest + amp * h + breathe;
+    // Velocity of the stroke, and the same a little later for the parts that trail it.
+    const vel = -Math.sin(q - 0.25), late = -Math.sin(q - 0.95);
+    const load = 0.16 + 0.22 * Math.abs(S.turn) + 0.12 * S.glide + 0.1 * S.work;
+    o.bend = load - 0.55 * drive * vel;
+    o.whip = -0.45 * drive * late;
+    const warp = -side * S.rollIn * 0.5 + out * 0.22;
+    o.twist = (0.7 + 0.3 * S.hang) * drive * -vel + warp * 0.6;
+    o.billow = 0.5 - 1.1 * drive * vel;
+    o.pitch = 0.14 * drive * vel * (1 + 0.4 * S.hang) + 0.08 * S.brake - 0.06 * S.rush - 0.1 * warp;
+    // Hanging, the wings row fore and aft as well; at speed they fold back.
+    const row = (0.03 + 0.1 * S.hang) * drive * Math.sin(q);
+    o.sweep = (aft ? -0.22 : 0.08) + (aft ? 0.12 : 0.1) * S.hang - (aft ? 0.2 : 0.3) * S.rush - 0.08 * S.glide + 0.1 * S.brake + 0.11 * out + row;
+    return o;
+  }
+
   function build(owner) {
     const A = D.FPArmor, N = D.FPWW1.livery(D.FPWW1.nationOf(owner));
     seed = 99;
@@ -610,7 +731,7 @@
     glass.castShadow = true;
     root.add(glass);
 
-    // Wings, each in an inner and an outer panel that flexes against the stroke.
+    // Wings, each one continuous surface that bends and twists along its span.
     const RIBS = 20;
     for (let i = 0; i < 2; i++) {
       const len = i ? 7.2 : 8.2, chord = i ? 1.75 : 1.95, cut = 0.45;
@@ -621,44 +742,42 @@
         pivot.position.set(s * 1.4, 0.62 + (i ? 0.12 : 0), -1.1 + i * 2.35);
         pivot.rotation.order = 'YZX';
         pivot.userData = { side: s, phase: i * PI, swing: 0.24, rest: i ? 0.0 : 0.14, sweep: i ? -0.22 : 0.08 };
+        // The old hinge stays as a marker riding the bent wing.
         const tip = new THREE.Group();
         tip.name = 'tip';
         tip.position.set(s * len * cut, 0, 0);
         pivot.add(tip);
-        [[pivot, 0, cut, 0], [tip, cut, 1, cut]].forEach(([host, u0, u1, off]) => {
-          const P = (u, v) => {
-            const [a, b] = plan(u, chord);
-            // Cloth sags between the ribs and its trailing edge is scalloped.
-            const f = (u * RIBS + 1e-6) % 1, bay = Math.sin(f * PI), edge = Math.pow(bay, 0.7);
-            const fade = Math.min(1, Math.max(0, (0.95 - u) / 0.1));
-            const sc = edge * 0.1 * (1 - u * 0.4) * fade;
-            const camber = Math.sin(Math.pow(v, 0.75) * PI) * 0.13 * (1 - u * 0.6);
-            const sag = bay * 0.035 * Math.sin(Math.min(1, v * 1.1) * PI * 0.85) * fade;
-            return [(u - off) * len * s, camber - sag, a + (b - a - sc * v * v) * v];
-          };
-          const nU = Math.round((u1 - u0) * RIBS) * 5, nV = 8;
-          const U = (a) => u0 + (u1 - u0) * a;
-          const g = withUV(sheet(nU, nV, (a, v) => P(U(a), v), () => [0, 1, 0]), nU, nV, (a, v) => [U(a), v]);
-          host.add(mesh(g, mat, 'cloth'));
-          const sp = A.kit(N.mat, 3.2);
-          const end = Math.min(u1, 0.985);
-          pipe(sp, N.wood2, along(14, (q) => P(u0 + (end - u0) * q, 0.04)), (q) => 0.07 * (1 - (u0 + (end - u0) * q) * 0.72), 8, 28);
-          if (!off) {
-            // Streamlined root fitting clamped round the spar.
-            const z0 = P(0.02, 0.04)[2], z1 = P(0.02, 0.7)[2];
-            body(sp, cast, [[z0 - 0.1, 0.01, 0.01, 0.02, s * 0.05], [z0 - 0.02, 0.16, 0.08, 0.03, s * 0.05], [z0 + 0.3, 0.18, 0.1, 0.06, s * 0.06], [z1 - 0.2, 0.12, 0.07, 0.06, s * 0.04], [z1 + 0.1, 0.01, 0.01, 0.03, s * 0.02]], 14);
-            sp.rod(cast, 0.05, P(0, 0.62), P(0.08, 0.62), 8, 0.02);
-            const r0 = P(0, 0.04), r1 = P(0.1, 0.04);
-            sp.rod(N.gun, 0.1, r0, r1, 10, 0.075);
-            sp.rod(N.steel, 0.085, P(0.095, 0.04), P(0.11, 0.04), 10);
-            sp.rod(N.steel, 0.035, [0, -0.15, 0], [s * 2.2, P(2.2 / len, 0.25)[1] - 0.01, P(2.2 / len, 0.25)[2]], 6);
-            sp.ball(N.gun, 0.08, 0, -0.12, 0);
-          } else {
-            const h = P(cut, 0.04);
-            sp.rod(N.steel, 0.07, [h[0] - 0.1, h[1], h[2]], [h[0] + 0.1, h[1], h[2]], 10);
-          }
-          host.add(sp.build('spar'));
-        });
+        const P = (u, v) => {
+          const [a, b] = plan(u, chord);
+          // Cloth sags between the ribs and its trailing edge is scalloped.
+          const f = (u * RIBS + 1e-6) % 1, bay = Math.sin(f * PI), edge = Math.pow(bay, 0.7);
+          const fade = Math.min(1, Math.max(0, (0.95 - u) / 0.1));
+          const sc = edge * 0.1 * (1 - u * 0.4) * fade;
+          const camber = Math.sin(Math.pow(v, 0.75) * PI) * 0.13 * (1 - u * 0.6);
+          const sag = bay * 0.035 * Math.sin(Math.min(1, v * 1.1) * PI * 0.85) * fade;
+          return [u * len * s, camber - sag, a + (b - a - sc * v * v) * v];
+        };
+        const nU = RIBS * 5, nV = 8;
+        const g = withUV(sheet(nU, nV, P, () => [0, 1, 0]), nU, nV, (u, v) => [u, v]);
+        const cl = mesh(flex(g, s, len, chord, RIBS), mat, 'cloth');
+        cl.updateMorphTargets();
+        pivot.add(cl);
+        const sp = A.kit(N.mat, 3.2);
+        const end = 0.985;
+        pipe(sp, N.wood2, along(28, (q) => P(end * q, 0.04)), (q) => 0.07 * (1 - end * q * 0.72), 8, 56);
+        // Streamlined root fitting clamped round the spar.
+        const z0 = P(0.02, 0.04)[2], z1 = P(0.02, 0.7)[2];
+        body(sp, cast, [[z0 - 0.1, 0.01, 0.01, 0.02, s * 0.05], [z0 - 0.02, 0.16, 0.08, 0.03, s * 0.05], [z0 + 0.3, 0.18, 0.1, 0.06, s * 0.06], [z1 - 0.2, 0.12, 0.07, 0.06, s * 0.04], [z1 + 0.1, 0.01, 0.01, 0.03, s * 0.02]], 14);
+        sp.rod(cast, 0.05, P(0, 0.62), P(0.08, 0.62), 8, 0.02);
+        const r0 = P(0, 0.04), r1 = P(0.1, 0.04);
+        sp.rod(N.gun, 0.1, r0, r1, 10, 0.075);
+        sp.rod(N.steel, 0.085, P(0.095, 0.04), P(0.11, 0.04), 10);
+        sp.rod(N.steel, 0.035, [0, -0.15, 0], [s * 2.2, P(2.2 / len, 0.25)[1] - 0.01, P(2.2 / len, 0.25)[2]], 6);
+        sp.ball(N.gun, 0.08, 0, -0.12, 0);
+        const spar = sp.build('spar');
+        flex(spar.geometry, s, len, chord, 0);
+        spar.updateMorphTargets();
+        pivot.add(spar);
         root.add(pivot);
       }
     }
@@ -673,11 +792,33 @@
     },
     make(three, owner) {
       const o = D.FPCraft.get(three, owner).clone(true);
+      const wings = [];
       for (const w of o.children) if (w.name === 'wing') {
         w.userData = Object.assign({}, w.userData, { tip: w.getObjectByName('tip') });
         w.rotation.y = w.userData.side * w.userData.sweep;
+        wings.push({ w, parts: w.children.filter((c) => c.morphTargetInfluences) });
       }
+      const S = (o.flap = beatState()), P = {};
+      /** Move the wings to suit the flight f. */
+      o.animate = (f, dt) => {
+        beat(S, f, dt);
+        for (const { w, parts } of wings) {
+          const { side, phase, tip } = w.userData;
+          pose(S, side, phase !== 0, P);
+          w.rotation.set(P.pitch, side * P.sweep, side * P.lift);
+          for (const m of parts) {
+            const k = m.morphTargetInfluences;
+            k[0] = P.bend; k[1] = P.whip; k[2] = P.twist;
+            if (k.length > 3) k[3] = P.billow;
+          }
+          const rise = (u) => P.bend * bendAt(u) + P.whip * whipAt(u), len = Math.abs(tip.position.x) / 0.45;
+          tip.position.y = rise(0.45);
+          tip.rotation.z = side * Math.atan((rise(1) - rise(0.45)) / (len * 0.55));
+        }
+      };
       return o;
     },
+    // The wingbeat on its own, free of any geometry.
+    beatState, beat, pose, MAX_HZ,
   };
 })(typeof window !== 'undefined' ? window : globalThis);
