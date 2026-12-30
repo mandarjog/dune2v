@@ -2568,16 +2568,20 @@
     const s = spot(u);
     const T = D.config.TILE_SIZE;
     g.save();
-    g.strokeStyle = 'rgba(125,255,176,0.9)';
-    g.lineWidth = 1.5;
+    // One small dot on each unit in command, rimmed dark to read on sand, rock and green paint.
+    g.strokeStyle = 'rgba(6,14,9,0.85)';
+    g.fillStyle = '#62ff94';
+    g.lineWidth = 2.5;
+    g.beginPath();
     for (const id of st.squad) {
       const o = D.Entities.getById(game, id);
       if (!o) continue;
-      const p = spot(o);
-      g.beginPath();
-      g.arc(p.x, p.y, T * 0.5, 0, Math.PI * 2);
-      g.stroke();
+      const p = (live && D.Command.unitAt(game, o)) || spot(o);
+      g.moveTo(p.x + 2.75, p.y);
+      g.arc(p.x, p.y, 2.75, 0, Math.PI * 2);
     }
+    g.stroke();
+    g.fill();
     const half = ((camera.fov * Math.PI) / 180) * 0.5 * camera.aspect;
     const gun = D.Pilot.weaponOf(u);
     const tiles = st.flight ? D.FPFlight.RECON_RADIUS : gun ? gun.range : 3;
