@@ -4,6 +4,7 @@
   const D = (global.Dune2 = global.Dune2 || {});
 
   let afoot = false; // soldiers near a commander walk by D.Pilot this tick
+  let posts = false; // firing posts of the player's group attacks apply this tick
 
   function clearOrder(u) {
     u.order = null;
@@ -414,6 +415,280 @@
     });
   }
 
+  /** The same scope as untangleGroup: the local player's single-player game, nobody driving. */
+  function ownOrders(game) {
+    if (game.multiplayer || game.replay || game._serverSim || game.spectator) return false;
+    return !game.units.some((u) => u.pilot && u.hp > 0);
+  }
+
+  /** The way to a firing post, around the target when the straight line would cross it. */
+  function wayToPost(map, u, route, post, tc, keep, toGoal) {
+    const dx = post.x - u.x, dy = post.y - u.y, l2 = dx * dx + dy * dy;
+    const k = l2 ? Math.max(0, Math.min(1, ((tc.x - u.x) * dx + (tc.y - u.y) * dy) / l2)) : 0;
+    const crosses = k > 0 && k < 1 && Math.hypot(u.x + dx * k - tc.x, u.y + dy * k - tc.y) < keep;
+    if (!crosses) {
+      const way = wayToSlot(map, u, route, post);
+      if (way) return way;
+    } else {
+      const a = Math.atan2(u.y - tc.y, u.x - tc.x), b = Math.atan2(post.y - tc.y, post.x - tc.x);
+      const turn = Math.atan2(Math.sin(b - a), Math.cos(b - a));
+      const r = Math.max(keep + 0.6, Math.hypot(post.x - tc.x, post.y - tc.y));
+      const mid = { x: tc.x + Math.cos(a + turn / 2) * r, y: tc.y + Math.sin(a + turn / 2) * r };
+      if (clearLine(map, mid.x, mid.y, post.x, post.y)) {
+        const way = wayToSlot(map, u, route, mid);
+        if (way) return way.concat(wayToSlot(map, mid, [], post));
+      }
+    }
+    if (!toGoal) return null;
+    const from = route.length ? route[route.length - 1] : u;
+    const tail = toGoal(post), join = toGoal(from);
+    if (!tail || !join) return null;
+    let cut = 0;
+    while (cut < join.length - 1 && cut < tail.length - 1 && join[join.length - 2 - cut].x === tail[tail.length - 2 - cut].x && join[join.length - 2 - cut].y === tail[tail.length - 2 - cut].y) cut++;
+    const full = route.concat(join.slice(0, join.length - cut), tail.slice(0, tail.length - cut - 1).reverse());
+    // Leave the route at the earliest point that sees the post, so nobody walks in and back out.
+    for (let i = Math.max(-1, full.length - 24); i < full.length; i++) {
+      const p = i < 0 ? u : full[i];
+      if (crosses && i < 0) continue;
+      if (clearLine(map, p.x, p.y, post.x, post.y)) return full.slice(0, i + 1).concat(wayToSlot(map, p, [], post));
+    }
+    return full.concat([{ x: post.x, y: post.y }]);
+  }
+
+  /**
+   * Single player: give each unit of the player's group attack its own firing
+   * post on arcs around the target, a little inside weapon range. Short guns
+   * take the inner arcs. Without this the whole group piles onto one point at
+   * the edge of range and shoves itself in and out of it.
+   */
+  function spreadAttack(game, unitIds, order) {
+    if (unitIds.length < 2 || unitIds.length > 400 || !game.map || !D.Path || !D.Path.canStep || !D.Combat || !D.Entities) return;
+    if (!ownOrders(game)) return;
+    const target = D.Entities.getById(game, order.targetId);
+    if (!target || target.hp <= 0) return;
+    const me = D.Game && D.Game.me ? D.Game.me(game) : game.localOwner || 'player';
+    const map = game.map;
+    const fixed = target.tileW != null;
+    const tc = fixed ? D.Entities.buildingCenter(target) : { x: target.x, y: target.y };
+    const ids = new Set(unitIds);
+    const group = [];
+    let ax = 0, ay = 0, far = 0, hub = null;
+    for (const u of game.units) {
+      if (!ids.has(u.id) || u.owner !== me || !isCombatUnit(u) || u.pilot || D.Combat.isImmobile(u)) continue;
+      if (!u.order || u.order.type !== 'attack' || u.order.targetId !== target.id) continue;
+      const w = D.config.units[u.type].weapon;
+      if (w.minRange > 0) continue;
+      const d = Math.hypot(u.x - tc.x, u.y - tc.y);
+      if (d > w.range && !(u.path && u.path.length)) continue;
+      group.push({ u, range: w.range, d });
+      far = Math.max(far, w.range);
+      // Face the arcs toward where the routes come in from.
+      let p = u;
+      if (u.path && u.path.length) {
+        hub = hub || u.path[u.path.length - 1];
+        for (let i = u.path.length - 1; i >= 0; i--) {
+          p = u.path[i];
+          if (Math.hypot(p.x - tc.x, p.y - tc.y) > w.range + 2) break;
+          if (i === 0) p = u;
+        }
+      }
+      const l = Math.hypot(p.x - tc.x, p.y - tc.y) || 1;
+      ax += (p.x - tc.x) / l;
+      ay += (p.y - tc.y) / l;
+    }
+    if (group.length < 2) return;
+    const axis = Math.atan2(ay, ax);
+    const toGoal = hub ? nearGoal(map, Math.floor(hub.x), Math.floor(hub.y), Math.ceil(far) + 4) : null;
+    const keep = fixed ? Math.hypot(target.tileW, target.tileH) / 2 : 0.9;
+    const margin = fixed ? 0.25 : 0.5;
+
+    // Posts of earlier orders against the same target stay taken.
+    const others = [];
+    for (const u of game.units) {
+      const s = u.order && u.order.post;
+      if (s && !ids.has(u.id) && u.owner === me && u.order.targetId === target.id) others.push({ x: tc.x + s.ox, y: tc.y + s.oy });
+    }
+    const ranges = [...new Set(group.map((g) => g.range))].sort((a, b) => a - b);
+    const reach = new Map();
+    const usable = (x, y) => {
+      const tx = Math.floor(x), ty = Math.floor(y);
+      if (!D.Map.isWalkable(map, tx, ty)) return false;
+      if (!toGoal) return true;
+      const key = ty * 4096 + tx;
+      if (!reach.has(key)) reach.set(key, !!toGoal({ x, y }));
+      return reach.get(key);
+    };
+
+    const layout = () => {
+      const taken = others.map((o) => ({ x: o.x, y: o.y, gap: 0.8 }));
+      const free = (x, y, gap) => {
+        for (const o of taken) {
+          const g = Math.max(gap, Math.min(o.gap, gap * 1.2)) * 0.97;
+          if ((o.x - x) ** 2 + (o.y - y) ** 2 < g * g) return false;
+        }
+        return true;
+      };
+      const plan = [], rest = [], spare = [];
+      // Whoever is already in range with room to spare stays put.
+      for (const g of group) {
+        const gap = (D.config.units[g.u.type].kind === 'vehicle' ? 0.85 : 0.6);
+        if (g.d <= g.range && free(g.u.x, g.u.y, gap)) {
+          taken.push({ x: g.u.x, y: g.u.y, gap });
+          plan.push({ g, post: { x: g.u.x, y: g.u.y } });
+        } else rest.push(g);
+      }
+      for (const range of ranges) {
+        const cls = rest.filter((g) => g.range === range).sort((p, q) => p.d - q.d);
+        if (!cls.length) continue;
+        const foot = D.config.units[cls[0].u.type].kind !== 'vehicle';
+        const outer = range - margin, inner = fixed ? 0.5 : 1.0;
+        const gaps = foot ? [0.7, 0.62, 0.56, 0.46] : [1.0, 0.88, 0.75, 0.62, 0.52];
+        let posts = [];
+        // The widest spacing that seats this whole class.
+        for (const gap of gaps) {
+          // Skip spacings that cannot seat this many even on open ground.
+          if (gap !== gaps[gaps.length - 1] && (Math.PI * (outer * outer - inner * inner + outer * gap)) / (gap * gap * 0.8) < cls.length) continue;
+          const cand = [];
+          for (let r = outer, ring = 0; r >= inner - 1e-6; r -= gap * 0.9, ring++) {
+            const n = Math.max(4, Math.floor((2 * Math.PI * r) / gap));
+            for (let i = 0; i < n; i++) {
+              let off = ((i + (ring % 2) * 0.5) / n) * 2 * Math.PI;
+              if (off > Math.PI) off -= 2 * Math.PI;
+              const rr = r - (((i * 7 + ring * 3) % 5) / 5) * 0.12;
+              const x = tc.x + Math.cos(axis + off) * rr, y = tc.y + Math.sin(axis + off) * rr;
+              // Build a crescent on the near side; go round the back only when that is full.
+              let cost = Math.abs(off) * r + (outer - r) * 0.9 + Math.max(0, Math.abs(off) - 1.5) * 5;
+              if (fixed && !foot && Math.abs(x - tc.x) < target.tileW / 2 + 0.4 && Math.abs(y - tc.y) < target.tileH / 2 + 0.4) cost += 4;
+              cand.push({ x, y, gap, cost });
+            }
+          }
+          cand.sort((p, q) => p.cost - q.cost);
+          posts = [];
+          const mark = taken.length;
+          for (const c of cand) {
+            if (posts.length === cls.length) break;
+            if (usable(c.x, c.y) && free(c.x, c.y, gap)) {
+              posts.push(c);
+              taken.push(c);
+            }
+          }
+          if (posts.length === cls.length || gap === gaps[gaps.length - 1]) break;
+          taken.length = mark;
+        }
+        const some = cls.slice(0, posts.length);
+        spare.push(...cls.slice(posts.length));
+        if (!posts.length) continue;
+        const pick = matchSlots(some.map((g) => g.u), posts);
+        some.forEach((g, i) => plan.push({ g, post: posts[pick[i]] }));
+      }
+      return { plan, spare, taken };
+    };
+    const { plan, spare, taken } = layout();
+
+    for (const { g, post } of plan) {
+      const u = g.u;
+      const here = post.x === u.x && post.y === u.y;
+      const way = here ? [] : wayToPost(map, u, u.path || [], post, tc, keep, toGoal);
+      if (!way) {
+        spare.push(g);
+        continue;
+      }
+      u.path = way;
+      u.order.post = { ox: post.x - tc.x, oy: post.y - tc.y, tx: tc.x, ty: tc.y, held: here, at: game.tick | 0, idle: 0 };
+    }
+    // Ground in range is full: squeeze each of the rest into the emptiest spot in its reach.
+    const spots = [];
+    if (spare.length) {
+      const step = spare.length > 40 ? 0.4 : 0.3, top = Math.max(...spare.map((g) => g.range));
+      for (let r = fixed ? 0.6 : 1.0; r <= top - margin + 1e-6; r += step) {
+        const n = Math.ceil((2 * Math.PI * r) / step);
+        for (let i = 0; i < n; i++) {
+          const x = tc.x + Math.cos((i / n) * 2 * Math.PI) * r, y = tc.y + Math.sin((i / n) * 2 * Math.PI) * r;
+          if (!usable(x, y)) continue;
+          let near = 4;
+          for (const o of taken) near = Math.min(near, (o.x - x) ** 2 + (o.y - y) ** 2);
+          spots.push({ x, y, r, near });
+        }
+      }
+    }
+    for (const g of spare) {
+      const u = g.u;
+      let spot = null;
+      for (const c of spots) if (c.r <= g.range - margin + 1e-6 && c.near > 0 && (!spot || c.near > spot.near)) spot = c;
+      if (spot) for (const c of spots) c.near = Math.min(c.near, (c.x - spot.x) ** 2 + (c.y - spot.y) ** 2);
+      const way = spot && wayToPost(map, u, u.path || [], spot, tc, keep, toGoal);
+      if (way) {
+        u.path = way;
+        u.order.post = { ox: spot.x - tc.x, oy: spot.y - tc.y, tx: tc.x, ty: tc.y, held: false, at: game.tick | 0, idle: 0 };
+      } else {
+        // No way found: come in the ordinary way and stand wherever that ends.
+        u.order.post = { ox: 0, oy: 0, tx: tc.x, ty: tc.y, held: false, lost: true, spare: true, at: game.tick | 0, idle: 0 };
+      }
+    }
+  }
+
+  /**
+   * Walk to and hold the firing post. Returns false when the ordinary chase
+   * should take over for this tick.
+   */
+  function holdPost(game, u, order, tc, range, dist, dt, allowRepath) {
+    const s = order.post, map = game.map;
+    const drift = Math.hypot(tc.x - s.tx, tc.y - s.ty);
+    if (s.held && dist <= range) {
+      if (u.path.length) u.path = [];
+      return true;
+    }
+    const tick = game.tick | 0;
+    if (s.spare) {
+      if (s.held) s.held = false, s.lost = true;
+    } else if (s.held || (drift > (dist > range + 8 ? 2.5 : 1) && tick - s.at >= 10) || (drift > 0.15 && !s.lost && !u.path.length)) {
+      // The target moved on: carry the post along with it.
+      const r = Math.min(Math.hypot(s.ox, s.oy), range - 0.5);
+      const a = Math.atan2(s.oy, s.ox);
+      let way = null;
+      for (const turn of [0, 0.6, -0.6, 1.2, -1.2]) {
+        const post = { x: tc.x + Math.cos(a + turn) * r, y: tc.y + Math.sin(a + turn) * r };
+        if (!D.Map.isWalkable(map, Math.floor(post.x), Math.floor(post.y))) continue;
+        way = wayToPost(map, u, [], post, tc, 0.9, null);
+        if (!way && turn === 0 && allowRepath()) {
+          const route = D.Path.find(map, u.x, u.y, post.x, post.y);
+          if (route && route.length) way = wayToSlot(map, u, route, post);
+        }
+        if (way) break;
+      }
+      s.tx = tc.x;
+      s.ty = tc.y;
+      s.at = tick;
+      s.held = false;
+      s.idle = 0;
+      s.lost = !way;
+      if (way) u.path = way;
+    }
+    if (s.lost) {
+      if (dist > range) return false;
+      s.lost = false;
+      u.path = [];
+    }
+    if (u.path.length) {
+      const px = u.x, py = u.y;
+      D.Orders.followPath(game, u, dt);
+      s.idle = Math.hypot(u.x - px, u.y - py) > 0.002 ? 0 : s.idle + dt;
+      if (s.idle < 1) {
+        if (u.stuck) clearStuck(u);
+        return true;
+      }
+      u.path = [];
+    }
+    if (Math.hypot(u.x - tc.x, u.y - tc.y) <= range) {
+      s.held = true;
+      u._noProgressSec = 0;
+      clearStuck(u);
+      return true;
+    }
+    s.lost = true;
+    return false;
+  }
+
   /**
    * Soft separation for units that are not actively pathing.
    * - Never push units that still have a path (fights followPath / vibration).
@@ -504,6 +779,7 @@
       if (pushX[i] === 0 && pushY[i] === 0) continue;
       const u = list[i];
       if (u.pilot || (D.Combat && D.Combat.isImmobile(u))) continue;
+      if (posts && u.order && u.order.post) continue;
       if (afoot && D.Pilot.onFoot(game, u)) continue;
       const nx = u.x + pushX[i];
       const ny = u.y + pushY[i];
@@ -1256,6 +1532,8 @@
         untangleGroup(game, pointMovers, order);
       }
 
+      if (order.type === 'attack' && order.targetId != null) spreadAttack(game, unitIds, order);
+
       if (pathBatch && game && game.stats) {
         const b = D.Path.endBatch();
         // For flow, batchMs includes field build + extracts; also surface backend
@@ -1457,6 +1735,8 @@
       if (D.Crash && D.Pilot) for (const u of game.units) if (u.pilot && u.hp > 0) D.Crash.begin(game, u);
       afoot = false;
       if (D.Pilot && D.Pilot.beginFoot) for (const u of game.units) if (u.pilot && u.hp > 0) { D.Pilot.beginFoot(game, u); afoot = true; }
+      posts = false;
+      for (const u of game.units) if (u.order && u.order.post) { posts = ownOrders(game); break; }
 
       for (const u of game.units) {
         if (u.hp <= 0) continue;
@@ -1730,6 +2010,11 @@
           const def = D.config.units[u.type];
           const range = def && def.weapon ? def.weapon.range : 1;
           const dist = Math.hypot(u.x - tc.x, u.y - tc.y);
+          if (order.post) {
+            if (posts && holdPost(game, u, order, tc, range, dist, dt, () => repaths++ < maxRepaths)) continue;
+            // Driving began: hand the chase back to the ordinary rules.
+            if (!posts) { delete order.post; u.path = []; }
+          }
           if (dist > range) {
             const prevX = u.x;
             const prevY = u.y;

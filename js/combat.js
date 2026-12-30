@@ -757,7 +757,7 @@
           // Only explicit "attack this id" holds position. Move / attack-move must
           // keep their path — clearing it every tick trapped armies in melees so
           // only units outside gun range obeyed a new group order (~1/3 moved).
-          if (u.order && u.order.type === 'attack') {
+          if (u.order && u.order.type === 'attack' && !u.order.post) {
             u.path = [];
           }
           if (u.weapon.cooldownLeft === 0 && canExpendShot(u, def.weapon)) {
