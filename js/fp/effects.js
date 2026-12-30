@@ -643,7 +643,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
         const aloft = !!AIR && !!K.air && !K.on && !!U.blast.value && !!U.wisps.value && U.airOn.value > 0;
         for (let i = 0; i < n; i++) if (list[i].age >= 0) {
           const p = list[i];
-          if (p.lane && p.lane !== (this.gun && this.near && !K.on && !K.air ? 2 : 1)) continue;
+          if (p.lane && p.lane !== (this.gun && (this.near || K.air) && !K.on ? 2 : 1)) continue;
           order[shown] = p; keys[shown] = aloft ? AIR.key(p) : p.key;
           // The hottest lobes show through the ones around them.
           if (front && p.lobe > 0 && p.hub[4] && p.age < p.burn * p.hub[3]) {
@@ -676,7 +676,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
             continue;
           }
           const p = order[r];
-          if (aloft && AIR.takes(p)) { if (AIR.put(p, m, arr)) m++; continue; }
+          if (aloft && AIR.takes(p)) { if ((p.air && p.air.put ? p.air.put : AIR.put)(p, m, arr)) m++; continue; }
           if (p.only && rich) continue;
           const t = p.age / p.life;
           // How far a burning lobe has played out; it hands over to wisps near the end.
@@ -1818,6 +1818,12 @@ const DUST = [0.75, 0.52, 0.32];
         budget, groundAt, bed: (x, z) => under(x, z), dust: (x, z) => { const k = under(x, z); return groundCol(k === 'paved' ? 'bedrock' : k); },
       }) : null;
       const armsOn = () => !!arms && gunOn();
+      // js/fp/airguns.js: cannon fire and hits on armor seen from the ornithopter.
+      const airGuns = D.FPAirGuns && AIR && gunfire ? D.FPAirGuns.create(THREE, group, Object.assign({ scale: glow.U.scale }, smoke.U), {
+        cloud: (x, y, z, o) => { if (smoke.list.length > 2300) return o; o.lane = 2; return cloud(x, y, z, o); },
+        budget, groundAt, dust: () => GC.sand, material: gunfire.mesh.material,
+      }) : null;
+      const airGunOn = () => !!airGuns && !!K.air && !K.on && !D.FPAirGuns.off && !!D.FPBlastFire.tex && !!D.FPGunfire.tex;
       const breachOn = () => !!breach && gunOn() && fuel.on() && smoke.U.fuelOn.value > 0;
 
       // ---------- lights ----------
@@ -2527,10 +2533,11 @@ const DUST = [0.75, 0.52, 0.32];
           api.resize(h, fov);
           const spark = was.K.air ? [3, 1.5] : [5.5, 2.2];
           glow.scale(spark[0], spark[1]);
-          const lent = rounds ? glow.lend(gunfire ? (emit) => { rounds.legacy(emit); glow.kept(emit); } : rounds.legacy, spark[0], spark[1]) : 0;
+          const lent = rounds ? glow.lend(gunfire ? (emit) => { rounds.legacy(emit); glow.kept(was.K.air && airGuns ? D.FPAirGuns.kept(emit, was.K.air) : emit); } : rounds.legacy, spark[0], spark[1]) : 0;
           if (rounds) rounds.mesh.visible = false;
           if (gunfire) gunfire.mesh.visible = false;
           if (arms) arms.mesh.visible = false;
+          if (airGuns) airGuns.mesh.visible = false;
           group.position.y = lift;
           return {
             ready() { smoke.update(0, eye.position); },
@@ -2540,6 +2547,7 @@ const DUST = [0.75, 0.52, 0.32];
               if (rounds) { glow.trim(lent); rounds.mesh.visible = true; }
               if (gunfire) gunfire.mesh.visible = true;
               if (arms) arms.mesh.visible = true;
+              if (airGuns) airGuns.mesh.visible = true;
               glow.scale(1 / spark[0], 1 / spark[1]);
               glow.U.scale.value = was.scale;
               marks.U.overhead.value = was.over; marks.U.sunK.value = was.sunK;
@@ -2560,6 +2568,15 @@ const DUST = [0.75, 0.52, 0.32];
         setAir(on) {
           K.air = on ? cam : null;
           if (on && AIR) D.FPBlastFire.load(THREE);
+          if (airGuns && on) D.FPGunfire.load(THREE);
+          else if (airGuns && (airGuns.used || smoke.gun)) {
+            // Landing hands back the plain effects.
+            airGuns.used = false; airGuns.clear(); smoke.gun = glow.hide = false;
+            let n = 0;
+            for (const q of smoke.list) if (q.lane !== 2) (q.lane = 0), (smoke.list[n++] = q);
+            smoke.list.length = n; smoke.extra = 0;
+            for (const t of trails) t.lane = 0;
+          }
           K.light = on ? 1.5 : 1;
           marks.U.overhead.value = on ? 2 : 0;
           smoke.U.pull.value = on ? 0.15 : 0;
@@ -2870,6 +2887,11 @@ const DUST = [0.75, 0.52, 0.32];
             gunfire.muzzle(p, dir, cam);
             return;
           }
+          if (kind === 'shell' && !lane && airGunOn()) {
+            forInset(() => plain.muzzle(p, dir, kind, small));
+            airGuns.used = true; airGuns.muzzle(p, dir, cam);
+            return;
+          }
           if (kind === 'bullet' && !lane && armsOn()) {
             forInset(() => plain.muzzle(p, dir, kind, small));
             arms.muzzle(p, dir, small, cam);
@@ -2933,6 +2955,7 @@ const DUST = [0.75, 0.52, 0.32];
             if (lit && i === 0 && closeUp()) rounds.tracer(a, end, dur, heavy);
             else if (lit && i === 0) tracers.push({ a: a.clone(), b: end, t: 0, dur, heavy });
             if (on) end.on = on;
+            if (heavy && hit === 'armor' && airGunOn()) airGuns.round(end, a);
             if (kind === 'bullet' && armsOn()) arms.round(end, a, b, i, on);
             later.push({ t: dur + i * 0.08, f: () => api.impact(end, kind, false, hit) });
           }
@@ -2944,6 +2967,12 @@ const DUST = [0.75, 0.52, 0.32];
           if (on && !lane && hit === 'armor' && (kind === 'shell' || kind === 'rocket') && gunOn()) {
             forInset(() => plain.impact(p, kind, heavy, hit));
             gunfire.hit(on, kind === 'rocket' ? 0.5 : heavy ? 1.35 : 1, cam);
+            return;
+          }
+          const struck = !lane && hit === 'armor' && (kind === 'shell' || kind === 'rocket') && airGunOn() ? airGuns.aim(p, kind, heavy) : null;
+          if (struck) {
+            forInset(() => plain.impact(p, kind, heavy, hit));
+            airGuns.used = true; airGuns.hit(struck, kind === 'rocket' ? 0.55 : heavy ? 1.25 : 1, cam);
             return;
           }
           if (kind === 'bullet' && !lane && armsOn()) {
@@ -3221,9 +3250,11 @@ const DUST = [0.75, 0.52, 0.32];
 
         /** Whether rounds in flight are drawn close up, on paths from D.FPRounds. */
         get closeRounds() { return closeUp(); },
+        airGuns,
 
         shell(id, p, heavy, flight) {
           if (flight && closeUp()) return rounds.shell(id, flight);
+          if (airGuns && K.air && !K.on) airGuns.shell(id, p);
           let s = shells.get(id);
           if (!s) shells.set(id, (s = { x: p.x, y: p.y, z: p.z, vx: 0, vy: 0, vz: 0 }));
           s.nx = p.x;
@@ -3235,6 +3266,7 @@ const DUST = [0.75, 0.52, 0.32];
 
         endShells() {
           if (rounds) rounds.endShells();
+          if (airGuns && K.air) airGuns.endShells();
           for (const [id, s] of shells) {
             if (!s.seen) shells.delete(id);
             else s.seen = false;
@@ -3321,6 +3353,10 @@ const DUST = [0.75, 0.52, 0.32];
             smoke.gun = glow.hide = gunOn();
             if (smoke.gun) gunfire.update(dt, cam); else if (gunfire.list.length) gunfire.clear();
           }
+          if (airGuns && K.air) {
+            smoke.gun = glow.hide = airGunOn();
+            if (smoke.gun) airGuns.update(dt, cam); else if (airGuns.list.length) airGuns.clear();
+          }
           if (fires) fires.update(dt, cam);
           if (breach) { if (breachOn()) breach.update(dt, cam); else if (breach.busy) breach.clear(); }
           smoke.update(dt, cam);
@@ -3401,6 +3437,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (gunfire) gunfire.clear();
           if (breach) breach.clear();
           if (arms) arms.clear();
+          if (airGuns) airGuns.clear();
           smog = 0;
           for (const s of lights) { if (s.glow > 0) unlit(s); s.l.intensity = s.life = 0; }
           for (const m of scorches) {
