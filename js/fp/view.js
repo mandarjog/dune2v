@@ -3016,8 +3016,10 @@
       if (D.FPScatter) D.FPScatter.show(THREE, scene, camera, sun, terrain, game);
       if (D.FPDrench) D.FPDrench.pass(weather.rain);
       if (D.FPFarFolk) D.FPFarFolk.begin(camera);
+      if (D.FPSight) D.FPSight.begin(THREE, camera, units, buildings, remains, terrain, st.zoom, dt, st.aim && st.aim.targetId);
       if (D.FPDetail) D.FPDetail.begin(THREE, renderer, camera, units, st.zoom, dt);
       nearShadows.render(composer, dt, terrain);
+      if (D.FPSight) D.FPSight.end();
       if (D.FPFarFolk) D.FPFarFolk.end();
       if (D.FPDetail) D.FPDetail.end();
       if (D.FPDrench) D.FPDrench.pass(null);

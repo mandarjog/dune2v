@@ -80,7 +80,14 @@
 		float wide = smoothstep( 0.72, 0.97, m );
 		float a = wide < 1.0 ? sunNear( slope ) : 1.0;
 		if ( wide <= 0.0 ) return a;
-		return mix( a, ${look(0)}, wide );
+		float w = ${look(0)};
+		// Through the gun sight the wide map's border may cross the picture: let it fade.
+		float lensQ = floor( directionalLightShadows[ 1 ].shadowRadius );
+		if ( lensQ > 0.0 ) {
+			vec2 b = abs( vDirectionalShadowCoord[ 0 ].xy - 0.5 ) * 2.0;
+			w = mix( w, 1.0, smoothstep( 0.8, 0.99, max( b.x, b.y ) ) * min( lensQ / 16.0, 1.0 ) );
+		}
+		return mix( a, w, wide );
 	}
 	// Shade the hulls of nearby tanks cast on the ground beneath them, whatever the sun does.
 	#ifdef SUN_GROUND
@@ -161,9 +168,13 @@ vec3 sunBounce = vec3( 0.0 );
 			directLight.color *= lit;
 			sunOn *= lit;
 			// shadowRadius of the helper light carries the strength.
-			if ( lit < 1.0 ) sunShade = ( 1.0 - lit ) * directionalLightShadows[ 1 ].shadowRadius
+			// Its whole part carries how far the gun sight stretches the reach.
+			if ( lit < 1.0 ) {
+				float lensQ = floor( directionalLightShadows[ 1 ].shadowRadius );
+				sunShade = ( 1.0 - lit ) * ( directionalLightShadows[ 1 ].shadowRadius - lensQ )
 				* smoothstep( 0.45, 0.8, sN.y )
-				* ( 1.0 - smoothstep( 45.0, 80.0, far ) );
+				* ( 1.0 - smoothstep( 45.0, 80.0, far / ( 1.0 + lensQ / 32.0 ) ) );
+			}
 		}
 		// Sunlight thrown back up by the sand, onto hulls, walls and undersides.
 		// The helper light's color carries it.
@@ -361,6 +372,8 @@ vec3 sunBounce = vec3( 0.0 );
         const full = low.sunIntensity + (high.sunIntensity - low.sunIntensity) * k;
         const clear = Math.max(0, Math.min(1, (sun.intensity / full - 0.25) / 0.6));
         sh.radius = (0.36 - 0.2 * k) * clear;
+        const lens = D.FPSight && D.FPSight.now();
+        if (lens) sh.radius += Math.max(1, Math.round((lens.z - 1) * 32));
         // Meters of penumbra per meter from the caster: a hazy low sun, then a clouded one.
         sh.intensity = 0.024 + 0.066 * k;
         // Light off the sand: the sun's color, the sand's, and how squarely the sun strikes it.
@@ -372,6 +385,7 @@ vec3 sunBounce = vec3( 0.0 );
         camera.getWorldDirection(fwd);
         at.setFromMatrixPosition(camera.matrixWorld);
         at.x += fwd.x * AHEAD; at.z += fwd.z * AHEAD;
+        if (lens) { at.x = lens.x + lens.fx * lens.ahead; at.z = lens.z0 + lens.fz * lens.ahead; }
         at.y = ground ? ground.heightAt(at.x, at.z) : 0;
         // Snap to whole texels in the light's own frame so edges hold still while moving.
         const texel = (2 * R) / SIZE, a = at.dot(right), b = at.dot(top);
@@ -389,11 +403,12 @@ vec3 sunBounce = vec3( 0.0 );
       /** Lay the shade of the nearest hulls into the ground, in place of their flat decals. */
       function gatherHulls(k) {
         hulls.length = 0;
-        const c = camera.position, kids = scene.children;
+        const c = camera.position, kids = scene.children, lens = D.FPSight && D.FPSight.now();
         for (let i = 0; i < kids.length; i++) {
           const o = kids[i], u = o.userData;
           if (!o.visible || !u.grip || !u.tread) continue;
-          const d = Math.hypot(o.position.x - c.x, o.position.z - c.z);
+          let d = Math.hypot(o.position.x - c.x, o.position.z - c.z);
+          if (lens) d = D.FPSight.hull(o.position.x, o.position.z, d, REACH);
           if (d >= REACH) continue;
           const h = pool[hulls.length] || (pool[hulls.length] = { o: null, d: 0 });
           h.o = o; h.d = d;
@@ -440,7 +455,9 @@ vec3 sunBounce = vec3( 0.0 );
         right.crossVectors(up, dir);
         if (!(texel > 0) || right.lengthSq() < 1e-8) return;
         right.normalize(); top.crossVectors(dir, right);
-        const a = wideWas.dot(right), b = wideWas.dot(top);
+        const lens = D.FPSight && D.FPSight.now();
+        if (lens) { sun.target.position.x += lens.fx * lens.wide; sun.target.position.z += lens.fz * lens.wide; sun.target.position.y += lens.wideY; sun.position.add(wideAt.subVectors(sun.target.position, wideWas)); }
+        const a = sun.target.position.dot(right), b = sun.target.position.dot(top);
         wideAt.set(0, 0, 0).addScaledVector(right, Math.round(a / texel) * texel - a).addScaledVector(top, Math.round(b / texel) * texel - b);
         sun.target.position.add(wideAt); sun.position.add(wideAt);
         sun.target.updateMatrixWorld(); sun.updateMatrixWorld();

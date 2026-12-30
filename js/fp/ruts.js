@@ -201,7 +201,7 @@
 
   let baked = null, baking = null;
 
-  const VPARS = `attribute vec4 rutx; attribute vec4 rcut; varying vec4 vR; varying vec4 vE; varying vec2 vAx; flat varying vec4 vCut; varying float vCutK;`;
+  const VPARS = `uniform float rLens; attribute vec4 rutx; attribute vec4 rcut; varying vec4 vR; varying vec4 vE; varying vec2 vAx; flat varying vec4 vCut; varying float vCutK;`;
   // vR: half-width in meters, how trodden the ground was, spice, distance as it looks.
   // vCut: the line of a newer rut across this stretch.
   // vE: toward the eye in the rut's frame; w: how much of the old tile one half-width spans.
@@ -487,7 +487,7 @@
             vec2 e = abs(q - 0.5);
             float m = max(e.x, e.y);
             if (m > 0.5) return 0.0;
-            return textureLod(tRut, q, 0.0).r * (1.0 - smoothstep(32.0, 48.0, d)) * (1.0 - smoothstep(0.44, 0.5, m));
+            return textureLod(tRut, q, 0.0).r * (1.0 - smoothstep(32.0, 48.0, d)) * (1.0 - smoothstep(0.44 - 0.1 * (uRut.w - 1.0), 0.5, m));
             #else
             return 0.0;
             #endif
@@ -566,11 +566,14 @@
       if (!flat) build();
       cam.getWorldDirection(dir);
       const l = Math.hypot(dir.x, dir.z) || 1, e = cam.matrixWorld.elements;
-      const x = Math.round((e[12] + (dir.x / l) * 14) / 4) * 4 - SPAN / 2, z = Math.round((e[14] + (dir.z / l) * 14) / 4) * 4 - SPAN / 2;
+      const lens = D.FPSight && D.FPSight.now(), span = lens ? lens.span : SPAN, ahead = lens ? lens.rut : 14, grid = lens ? 8 : 4;
+      const x = Math.round((e[12] + (dir.x / l) * ahead) / grid) * grid - span / 2, z = Math.round((e[14] + (dir.z / l) * ahead) / grid) * grid - span / 2;
+      U.rLens.value = lens ? Math.min(2, lens.z) : 1;
+      if (owner && B[3] > 0) B[3] = lens ? 1 + lens.k : 1;
       const at = mesh.geometry.attributes;
-      const key = live ? `${x},${z},${U.laid.value},${at.mark.version},${Math.floor(U.time.value * 2)}` : 'idle';
+      const key = live ? `${x},${z},${span},${U.laid.value},${at.mark.version},${Math.floor(U.time.value * 2)}` : 'idle';
       if (key === last && (owner || !live)) return;
-      MU.box.value.set([x, z, 1 / SPAN, 0]);
+      MU.box.value.set([x, z, 1 / span, 0]);
       const prev = r.getRenderTarget(), alpha = r.getClearAlpha(), auto = r.autoClear, sh = r.shadowMap.autoUpdate;
       r.getClearColor(was);
       r.__rutBusy = true;
@@ -583,7 +586,7 @@
         r.__rutBusy = false;
       }
       last = key;
-      if (live) { B[0] = x; B[1] = z; B[2] = 1 / SPAN; B[3] = 1; owner = true; }
+      if (live) { B[0] = x; B[1] = z; B[2] = 1 / span; B[3] = lens ? 1 + lens.k : 1; owner = true; }
     }
     return {
       hook() {
@@ -610,7 +613,8 @@
     const va = 'void main(){', vb = 'vSun = vec3(', fa = 'void main(){', fb = 'if (close > 0.5 && vX.x > 1.5) {';
     const vs = mat.vertexShader, fs = mat.fragmentShader;
     if (!vs.includes(va) || !vs.includes(vb) || !fs.includes(fa) || !fs.includes(fb)) return null;
-    mat.vertexShader = vs.replace(va, VPARS + '\n' + va).replace(vb, VMAIN + '\n' + vb);
+    mat.vertexShader = vs.replace(va, VPARS + '\n' + va).replace(vb, VMAIN + '\n' + vb)
+      .replace('vWho = across.w;', 'vWho = across.w; if (close > 0.5 && overhead < 0.5 && rutx.x > 0.0) { if (rLens > 1.0) { float lz = rLens; vis = (1.0 - smoothstep(90.0 * lz, 170.0 * lz, d)) * exp(-fogDen * fogDen * d * d); } }');
     mat.fragmentShader = fs.replace(fa, PARS + '\n' + fa).replace(fb, MAIN + '\n' + fb);
     const wet = D.FPRain && D.FPRain.wetU && D.FPRain.wetU.uWet;
     Object.assign(U, { rA: { value: null }, rB: { value: null }, rM: { value: null }, rK: { value: null }, rWet: wet || { value: new Float32Array(4) }, rOn: { value: 1 } });
@@ -643,7 +647,7 @@
     };
     let next = null; // what the stretch about to be laid carries
     const mask = masker(THREE, group, mesh, U, MAX);
-    U.rMask = { value: 0 };
+    U.rMask = { value: 0 }; U.rLens = { value: 1 };
     const api = {
       U,
       mask,
