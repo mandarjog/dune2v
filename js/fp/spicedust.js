@@ -465,6 +465,9 @@
       colours(M);
       const fine = 1 - smooth(40, 60, dist), close = (1 - smooth(55, 80, dist)) * M.full;
       const k = smooth(0, 1, M.work);
+      // Fitted machinery draws its own streams; the plain dust thins to show it.
+      const rig = api.gather && M.on && api.gather.calm(M.v), thin = rig ? api.gather.T.calm : 1, thin2 = rig ? api.gather.T.calmVeil : 1;
+      if (rig) api.gather.draw(rig, Object.assign(GX, { M, cam, out, deep, pale, fade, dist, shade, gAt, wind: GW, live }));
       if (k > 0.005) {
         // The machine labours in slow surges.
         const surge = 0.8 + 0.35 * wander(M.t * 1.4, M.ph);
@@ -482,7 +485,7 @@
           const inward = ((M.x - x) * rx + (M.z - z) * rz);
           const flow = 0.1 * Math.sin(M.t * 1.3 + q.ph) * (inward < 0 ? -1 : 1);
           colour(0.1 + 0.5 * (1 - q.k / 1.3));
-          show(M, q.c, out, x, gAt(M, x, z), (0.25 + half * 0.4) * T.high, z, half * 1.1, half * 1.6, T.churn * q.k * k * surge * (0.85 + 0.6 * w1) * less * boost,
+          show(M, q.c, out, x, gAt(M, x, z), (0.25 + half * 0.4) * T.high, z, half * 1.1, half * 1.6, T.churn * thin * q.k * k * surge * (0.85 + 0.6 * w1) * less * boost,
             0.25 + 0.35 * (1 - q.k / 1.3), T.grit * q.grit * 0.35 * fine, flow, 4.5, 3, 0);
         }
         if (close > 0.01) {
@@ -494,7 +497,7 @@
             const up = 0.4 + h.up * T.high * Math.sin(Math.PI * (t * 0.85 + 0.05));
             h.c.turn = h.spin * t;
             colour(t * 0.8);
-            show(M, h.c, out, x, gAt(M, x, z), up, z, half, half * 1.35, T.heave * h.k * surge * k * close * smooth(0, 0.2, t) * (1 - smooth(0.4, 1, t)), 0.2 + 0.6 * t, T.grit * (1 - t) * fine, (t - 0.5) * 0.12, 4.5, 3, 0.2);
+            show(M, h.c, out, x, gAt(M, x, z), up, z, half, half * 1.35, T.heave * thin * h.k * surge * k * close * smooth(0, 0.2, t) * (1 - smooth(0.4, 1, t)), 0.2 + 0.6 * t, T.grit * (1 - t) * fine, (t - 0.5) * 0.12, 4.5, 3, 0.2);
           }
           colour(0.05);
           const mouth = M.bow - 0.6;
@@ -509,7 +512,7 @@
             const half = mix(0.8, 0.8, e) * T.size;
             const env = smooth(0, 0.3, t) * (1 - smooth(0.7, 1, t));
             s.c.turn = 0.1 * s.curl;
-            show(M, s.c, out, x, gAt(M, x, z), 0.35 + 0.45 * e, z, half, half * (1.3 + 1.8 * Math.abs(fl)), T.draw * s.k * env * k * close, 0.4, T.grit * fine, fl * (t - 0.5) * 0.2, 3, 2.6, 0.3, Math.abs(fl));
+            show(M, s.c, out, x, gAt(M, x, z), 0.35 + 0.45 * e, z, half, half * (1.3 + 1.8 * Math.abs(fl)), T.draw * thin2 * s.k * env * k * close, 0.4, T.grit * fine, fl * (t - 0.5) * 0.2, 3, 2.6, 0.3, Math.abs(fl));
           }
         }
       }
@@ -529,6 +532,7 @@
       }
     }
     let rate0 = 1;
+    const GX = {}, GW = { x: 0, z: 0 };
 
     function update(dt, eye) {
       cam.x = eye.x; cam.y = eye.y; cam.z = eye.z;
@@ -547,6 +551,7 @@
       rate0 = Math.max(0.6, Math.min(1, 3 / Math.max(1, live))) * (0.7 + 0.3 * host.budget());
       const share = Math.max(0.6, Math.min(1, Math.sqrt(2.5 / Math.max(1, live))));
       drawn = 0;
+      if (api.gather) { api.gather.begin(); GW.x = wx; GW.z = wz; }
       for (const [id, M] of mills) {
         if (fed > 1) M.want = '';
         if (M.on) place(M);

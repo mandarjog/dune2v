@@ -715,7 +715,7 @@
     });
   }
 
-  let shod = false;
+  let shod = false, heaped = false;
   function material(scheme) {
     const T = D.FPAssets.tex.ww1;
     const m = new THREE.MeshStandardMaterial({
@@ -744,6 +744,7 @@
     if (scheme.run) {
       U.runPath = { value: loops };
       U.runBy = m.userData.runBy = { value: new THREE.Vector4(0, 0, scheme.run.total, scheme.run.row) };
+      if (scheme.ground && D.FPGather) D.FPGather.gearUniforms(U, m);
     }
     if (scheme.char) {
       // One per wreck: each burns through its own openings.
@@ -775,6 +776,7 @@
     const ground = !!scheme.ground;
     if (ground) {
       if (D.FPOwnHull && !shod) (GROUND_BODY = D.FPOwnHull.finish(GROUND_BODY)), (shod = true);
+      if (D.FPGather && !heaped) (GROUND_BODY = D.FPGather.finish(GROUND_BODY)), (heaped = true);
       U.vary = m.userData.vary = { value: new THREE.Vector4(0, 0, 0.5, 0.5) };
       const W = D.FPAssets.tex.ww1wear || {}, M = D.FPAssets.tex.ww1mud || {};
       U.tWear = { value: W.arm || U.tDet.value };
@@ -788,8 +790,8 @@
       Object.assign(sh.uniforms, U);
       if (scheme.run) {
         sh.vertexShader = sh.vertexShader
-          .replace('#include <common>', '#include <common>\n' + RUN_PARS)
-          .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>' + RUN_BODY + '\nobjectNormal.zy = runTurn(objectNormal.zy, runC);')
+          .replace('#include <common>', '#include <common>\n' + RUN_PARS + (U.runGear ? D.FPGather.RUN_PARS : ''))
+          .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>' + RUN_BODY + (U.runGear ? D.FPGather.RUN_BODY : '') + '\nobjectNormal.zy = runTurn(objectNormal.zy, runC);')
           .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.zy = runTo + runTurn(position.zy - run.xy, runC);');
       }
       if (ground) {

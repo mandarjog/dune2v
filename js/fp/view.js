@@ -2083,6 +2083,7 @@
     }
     if (!cmd) pennants.end();
     if (!cmd && !st.flight && fx.spiceDust) fx.spiceDust(game, units, dt, me);
+    if (!cmd && D.FPGather) D.FPGather.sync(THREE, game, units, dt, camera.position, !st.flight);
     for (const [id, v] of units) {
       if (!live.has(id)) {
         if (v.drive) wrecks.push(v);
