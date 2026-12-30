@@ -34,8 +34,8 @@ describe('unbroken wreck smoke columns', () => {
     const html = read('index.html'), at = html.indexOf('js/fp/column.js');
     assert.ok(at > 0 && at < html.indexOf('js/fp/effects.js'));
     const src = read('js/fp/effects.js');
-    assert.ok(src.includes("void main() {${COLUMN ? COLUMN.VERT : ''}"));
-    assert.ok(src.includes("void main() {${COLUMN ? COLUMN.FRAG : ''}"));
+    assert.ok(src.includes("${COLUMN ? COLUMN.VERT : ''}${STACK"));
+    assert.ok(src.includes("${COLUMN ? COLUMN.FRAG : ''}${STACK"));
     assert.match(src, /columnOn = \(\) => !!columns && !COLUMN\.off && closeUp\(\)/);
     assert.match(src, /if \(joined\) col\.only = 2;/);
     assert.match(src, /if \(p\.only && rich/);

@@ -2073,6 +2073,7 @@
       if (cmd) D.CmdUnits.draw(v, dt);
     }
     if (!cmd) pennants.end();
+    if (!cmd && !st.flight && fx.spiceDust) fx.spiceDust(game, units, dt, me);
     for (const [id, v] of units) {
       if (!live.has(id)) {
         if (v.drive) wrecks.push(v);

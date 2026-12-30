@@ -203,6 +203,7 @@
   const TRAIL = FUEL && D.FPDustTrail ? D.FPDustTrail : null;
   const STACK = PLUME && D.FPStacks ? D.FPStacks : null; // js/fp/stacks.js
   const COLUMN = FUEL && D.FPColumn ? D.FPColumn : null; // js/fp/column.js
+  const SPICE = TRAIL && D.FPSpiceDust ? D.FPSpiceDust : null; // js/fp/spicedust.js
 
   const CLOUD_VERT = `
     attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iA; attribute vec4 iB; attribute vec4 iC; attribute vec4 iD;
@@ -210,7 +211,7 @@
     varying vec4 vCol; varying vec2 vUv; varying vec3 vSun; varying float vUp; varying float vH;
     varying vec4 vK; varying float vAhead; varying vec2 vQ; varying vec4 vC; varying vec4 vT;
     varying vec4 vD; varying vec2 vR;${D.FPBlastFire ? D.FPBlastFire.DECL_V : ''}
-    void main() {${COLUMN ? COLUMN.VERT : ''}${STACK ? STACK.VERT : ''}${TRAIL ? TRAIL.VERT : ''}${WAKE ? WAKE.VERT : ''}${PLUME ? PLUME.VERT : ''}${AIR ? AIR.VERT : ''}${FUEL ? FUEL.VERT : ''}${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
+    void main() {${SPICE ? SPICE.VERT : ''}${COLUMN ? COLUMN.VERT : ''}${STACK ? STACK.VERT : ''}${TRAIL ? TRAIL.VERT : ''}${WAKE ? WAKE.VERT : ''}${PLUME ? PLUME.VERT : ''}${AIR ? AIR.VERT : ''}${FUEL ? FUEL.VERT : ''}${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
       vCol = iCol;
       float size = iA.x, c = cos(iA.y), s = sin(iA.y);
       vec4 mv = viewMatrix * vec4(iPos.x, iPos.y + lift, iPos.z, 1.0);
@@ -283,7 +284,7 @@
       vec2 cell = vec2(mod(f, 8.0), 7.0 - floor(f / 8.0));
       return textureGrad(wisps, (clamp(q + 0.5, 0.02, 0.98) + cell) / 8.0, dx, dy).rgb;
     }
-${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS : ''}${FUEL ? FUEL.PARS : ''}${PLUME ? PLUME.PARS : ''}${WAKE ? WAKE.PARS : ''}${TRAIL ? TRAIL.PARS : ''}
+${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS : ''}${FUEL ? FUEL.PARS : ''}${PLUME ? PLUME.PARS : ''}${WAKE ? WAKE.PARS : ''}${TRAIL ? TRAIL.PARS : ''}${SPICE ? SPICE.PARS : ''}
     /** Cooled blast smoke: torn, drifting wisps that fray further as they age. */
     vec4 wispSmoke() {
       vec2 q = vR * 0.92;
@@ -308,7 +309,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       if (vK.y > 0.0) col += vec3(0.9, 0.16, 0.02) * smoothstep(0.15, 0.6, vK.y * (0.4 + den)) * 0.7;
       return vec4(col, min(a, 1.0));
     }
-    void main() {${COLUMN ? COLUMN.FRAG : ''}${STACK ? STACK.FRAG : ''}${TRAIL ? TRAIL.FRAG : ''}${WAKE ? WAKE.FRAG : ''}${PLUME ? PLUME.FRAG : ''}${AIR ? AIR.FRAG : ''}${FUEL ? FUEL.FRAG : ''}${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
+    void main() {${SPICE ? SPICE.FRAG : ''}${COLUMN ? COLUMN.FRAG : ''}${STACK ? STACK.FRAG : ''}${TRAIL ? TRAIL.FRAG : ''}${WAKE ? WAKE.FRAG : ''}${PLUME ? PLUME.FRAG : ''}${AIR ? AIR.FRAG : ''}${FUEL ? FUEL.FRAG : ''}${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
       if (vC.w < 0.0) {
         float r2 = dot(vQ, vQ);
         if (r2 >= 1.0) discard;
@@ -671,6 +672,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
           if (r >= puffs) {
             const p = order[r];
             if (p.column) { COLUMN.put(p, m++, arr); continue; }
+            if (p.spice) { SPICE.put(p, m++, arr); continue; }
             if (p.stack) { STACK.put(p, m++, arr); continue; }
             if (p.trail) { TRAIL.put(p, m++, arr); continue; }
             if (p.dust) { WAKE.put(p, m++, arr); continue; }
@@ -1848,6 +1850,7 @@ const DUST = [0.75, 0.52, 0.32];
       let eye = null;
       const trail = TRAIL && gunfire && fires ? TRAIL.create({ wind: windV, budget, out: smoke.flames, groundAt: (x, z) => groundAt(x, z, 0), kindAt: (x, z) => under(x, z), tint: groundCol, look: () => eye && eye.matrixWorld.elements }) : null;
       const trailOn = () => !!trail && !TRAIL.off && !!TRAIL.tex && breachOn();
+      const spiceDust = SPICE && trail ? SPICE.create({ wind: windV, budget, out: smoke.flames, groundAt: (x, z) => groundAt(x, z, 0), kindAt: (x, z) => under(x, z), tint: groundCol, sun: smoke.U.sunCol.value, sunDir: smoke.U.sunDir.value }) : null; // js/fp/spicedust.js
       /** Keep the older dust for the inset; grains thrown with it stay in view. */
       const oldDust = (fn) => { const n0 = smoke.list.length; forInset(fn); for (let i = n0; i < smoke.list.length; i++) { const p = smoke.list[i]; if (p.spray) p.lane = 0; else p.woke = true; } };
 
@@ -2738,6 +2741,7 @@ const DUST = [0.75, 0.52, 0.32];
         /** Keep a damaged tank's plume going in js/fp/plume.js. */
         plume(W, v, k) { return plumeOn() && plume.feed(W, v, k); },
         stacks(game, views, dt) { return !!stacks && !D.FPStacks.off && plumeOn() && stacks.sync(game, views, dt, cam); },
+        spiceDust(game, views, dt, me) { return !!spiceDust && !SPICE.off && trailOn() && spiceDust.sync(game, views, dt, cam, me); },
         /** Keep a moving tank's dust trail going in js/fp/dusttrail.js. */
         dustTrail(v, x, y, z, dx, dz, speed, speed01, isMe) { return trailOn() && trail.feed(v, x, y, z, dx, dz, speed, speed01, isMe); },
         /** js/fp/airdust.js: dust trails seen from the ornithopter, drawn among the smoke. */
@@ -3424,6 +3428,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (airPlume && K.air && !K.on && api.airPlume()) { smoke.U.plumeTex.value = PLUME.tex; smoke.U.plumeFire.value = PLUME.fireTex; smoke.oldTank = !!airPlume.old; airPlume.update(dt, cam, smoke.flames); }
           if (airDust && K.air && !K.on && api.airDust()) { smoke.U.dustTex.value = WAKE.tex; airDust.update(dt, cam, smoke.flames); smoke.oldWake = !!airDust.old; }
           if (trail) { if (trailOn()) { smoke.U.trailTex.value = TRAIL.tex; smoke.oldWake = !!TRAIL.plain; if (trail.busy) trail.update(dt, cam); if (TRAIL.plain) { let n = 0; for (const f of smoke.flames) if (!f.trail) smoke.flames[n++] = f; smoke.flames.length = n; } } else if (trail.busy) trail.clear(); }
+          if (spiceDust && spiceDust.busy) { if (trailOn() && !SPICE.off) spiceDust.update(dt, cam); else spiceDust.clear(); }
           smoke.update(dt, cam);
           glow.update(dt);
 
@@ -3505,6 +3510,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (stacks) stacks.clear();
           if (columns) columns.clear();
           if (trail) trail.clear();
+          if (spiceDust) spiceDust.clear();
           if (airPlume) airPlume.clear();
           if (airDust) airDust.clear();
           if (arms) arms.clear();
