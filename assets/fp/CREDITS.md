@@ -58,6 +58,7 @@ Smoke and fire flipbooks (smoke_wisps.jpg, fire_flames.jpg, blast_fire.jpg) are 
 - smoke_wisps: WispySmoke03, WispySmoke03b
 - fire_flames: SmallFlame01, Flame03-hollow, FireBall04
 - blast_fire: Explosion00, Explosion01-light, Explosion01-light-nofire
+- gun_flash: muzzle and strike flashes shaped procedurally, with detail from Explosion02
 
 Desert scrub (scrub_diff.jpg, scrub_mask.jpg) is baked from [Poly Haven](https://polyhaven.com) models, CC0: searsia_burchellii, searsia_lucida, wild_rooibos_bush and grass_medium_02.
 

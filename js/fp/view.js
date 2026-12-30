@@ -2274,7 +2274,7 @@
           b.x += ((a.x - b.x) / l) * (over() ? 2.5 : 1.4);
           b.z += ((a.z - b.z) / l) * (over() ? 2.5 : 1.4);
         }
-        fx.tracer(a, b, kind, hit);
+        fx.tracer(a, b, kind, hit, kind === 'rocket' && hit === 'armor' && !wall && D.FPGunfire && !cmd && !st.flight ? D.FPGunfire.roundStrike(f.x1, f.y1, a, units, st.unitId) : null);
         if (kind === 'rocket') snd.explode(b, 0.3);
       } else if (f.type === 'explode') {
         if (f.impact && f.wk !== 'shell') continue;
@@ -2308,7 +2308,7 @@
           D.FPScars.hit(wall, mark, 'shell', !!f.heavy);
           D.FPScars.world(wall, mark, 0.6, p);
           fx.wallHit(p, { x: mark.n[0], y: mark.n[1], z: mark.n[2] }, !!f.heavy, mark.kind === 0);
-        } else if (f.impact) fx.impact(p, 'shell', !!f.heavy, struck(f.x, f.y));
+        } else if (f.impact) fx.impact(p, 'shell', !!f.heavy, struck(f.x, f.y), D.FPGunfire && !cmd && !st.flight ? D.FPGunfire.shellStrike(f, shellStart, aimedShots, game.projectiles, units, wrecks, st.unitId) : null);
         else if (!(f.kill === 'building' && cmd && cmd.blast && cmd.blast(f))) fx.explode(p, f.kill === 'building' ? 2.6 : f.kill === 'vehicle' ? 1.4 : s);
         snd.explode(p, s);
         if (dist < 40) st.shake = Math.max(st.shake, (1 - dist / 40) * 0.6 * s);

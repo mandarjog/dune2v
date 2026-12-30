@@ -510,6 +510,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       this.lobe = 0; this.glow = 0; this.hub = null; this.side = 0; // see D.FPBlastFire
       this.lit = null; this.only = 0; // the wreck fire lighting it from below; hidden in the tank view
       this.air = null; // see D.FPAirFire
+      this.lane = p.lane || 0; // 1: only for the inset, 2: only seen from the tank (D.FPGunfire)
       this.earth = p.earth || null; // [seconds held dense, seconds to fray, firelight]
     }
   }
@@ -577,25 +578,37 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       list,
       flames: [],
       near: false, // the ground view is looking
+      extra: 0, gun: false,
       spawn(p) {
         if (list.length >= max) return p;
         p.age = -(p.wait || 0);
+        if (p.lane === 2) {
+          // Its own dice, so that the effects kept for the inset fall as before.
+          const R = D.FPGunfire.rand;
+          p.rot = R() * TAU;
+          p.spin = (R() - 0.5) * 2 * (p.spin != null ? p.spin : 0.5);
+          p.tex = Math.floor(R() * 4);
+        } else {
         p.rot = Math.random() * TAU;
         p.spin = rnd(p.spin != null ? p.spin : 0.5);
         p.tex = Math.floor(Math.random() * 4);
+        }
         p.key = 0;
         if (U.wisps.value && (p.o || p.wisp)) p.seed = Math.abs(p.rot * 13.37 + p.x * 0.618 + p.z * 0.382) % 1;
         const q = new Puff(p);
         list.push(q);
+        if (q.lane === 2) this.extra++;
         return q;
       },
       update(dt, cam) {
         let n = 0;
+        this.extra = 0;
         for (let i = 0; i < list.length; i++) {
           const p = list[i];
           p.age += dt;
           if (p.age >= p.life) continue;
           list[n++] = p;
+          if (p.lane === 2) this.extra++;
           if (p.age < 0) continue;
           const drag = Math.exp(-p.drag * dt);
           p.vx *= drag;
@@ -630,6 +643,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
         const aloft = !!AIR && !!K.air && !K.on && !!U.blast.value && !!U.wisps.value && U.airOn.value > 0;
         for (let i = 0; i < n; i++) if (list[i].age >= 0) {
           const p = list[i];
+          if (p.lane && p.lane !== (this.gun && this.near && !K.on && !K.air ? 2 : 1)) continue;
           order[shown] = p; keys[shown] = aloft ? AIR.key(p) : p.key;
           // The hottest lobes show through the ones around them.
           if (front && p.lobe > 0 && p.hub[4] && p.age < p.burn * p.hub[3]) {
@@ -770,6 +784,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       },
       clear() {
         list.length = 0;
+        this.extra = 0;
         order.length = 0;
         send(0);
       },
@@ -818,6 +833,15 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
         return was;
       },
       trim(n) { geo.instanceCount = n; },
+      hide: false,
+      /** Sparks kept back from the tank view, for the inset. */
+      kept(emit) {
+        if (!this.hide) return;
+        for (const p of list) if (p.lane) {
+          const t = p.age / p.life, c0 = p.c0, c1 = p.c1 || c0;
+          emit(p.x, p.y, p.z, c0[0] + (c1[0] - c0[0]) * t, c0[1] + (c1[1] - c0[1]) * t, c0[2] + (c1[2] - c0[2]) * t, p.a * (1 - t), p.s0 + (p.s1 - p.s0) * t, p.vx, p.vy, p.vz, p.st != null ? p.st : 0.03);
+        }
+      },
       /** Resize this frame's sparks. */
       scale(k, s) {
         const n = geo.instanceCount;
@@ -850,6 +874,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
           p.x += p.vx * dt;
           p.y += p.vy * dt;
           p.z += p.vz * dt;
+          if (p.lane && this.hide) continue;
           const t = p.age / p.life;
           const c0 = p.c0, c1 = p.c1 || c0;
           if (p.ember != null) {
@@ -1747,10 +1772,11 @@ const DUST = [0.75, 0.52, 0.32];
       let ground = null;
       const groundAt = (x, z, fb) => (ground ? ground(x, z) : fb);
       /** Thin out effects when the battlefield is already crowded. */
-      const budget = () => Math.max(0.2, Math.min(1, 1.5 - smoke.list.length / 1100));
+      const budget = () => Math.max(0.2, Math.min(1, 1.5 - (smoke.list.length - smoke.extra) / 1100));
       const count = (n) => Math.max(1, Math.round(n * budget()));
       const distTo = (x, z) => (K.on ? 60 : Math.hypot(x - cam.x, z - cam.z) * (K.air ? 0.6 : 1));
 
+      let lane = 0; // see Puff.lane
       const puff = (P, x, y, z, o) => {
         o.x = x;
         o.y = y;
@@ -1760,6 +1786,7 @@ const DUST = [0.75, 0.52, 0.32];
         o.vz = o.vz || 0;
         if (o.a == null) o.a = 0.6;
         if (!o.c0) o.c0 = DUST;
+        if (lane) o.lane = lane;
         if (o.g == null && P === smoke) o.g = groundAt(x, z, y - o.s1);
         return P.spawn(o) || o;
       };
@@ -1770,6 +1797,13 @@ const DUST = [0.75, 0.52, 0.32];
       if (fuel) fuel.on = () => !!under && !K.on && !K.air && !!D.FPBlastFire.tex && smoke.U.blastOn.value > 0;
       const fires = D.FPWreckFire && smoke.U.flames.value && smoke.U.wisps.value ? D.FPWreckFire.create(THREE, { spark, wind: windV, K, budget, fuel }) : null;
       if (fires) smoke.flames = fires.items;
+      const gunfire = D.FPGunfire && D.FPBlastFire && smoke.U.wisps.value ? D.FPGunfire.create(THREE, group, Object.assign({ scale: glow.U.scale }, smoke.U), {
+        cloud: (x, y, z, o) => { if (smoke.list.length > 2300) return o; o.lane = 2; return cloud(x, y, z, o); },
+        budget, groundAt, dust: (x, z) => { const k = under(x, z); return groundCol(k === 'paved' ? 'bedrock' : k); },
+      }) : null;
+      const gunOn = () => !!gunfire && closeUp() && !!D.FPBlastFire.tex && !!D.FPGunfire.tex;
+      /** Run the older effect for the inset alone. */
+      const forInset = (fn) => { lane = 1; try { fn(); } finally { lane = 0; } };
 
       // ---------- lights ----------
       const lights = [];
@@ -2119,7 +2153,7 @@ const DUST = [0.75, 0.52, 0.32];
           const out = rr(1.5, 7.5) * lift, up = rr(10, 20) * lift;
           const ox = Math.cos(a), oz = Math.sin(a);
           const vx = ox * out, vz = oz * out;
-          if (trails.length < 40 * budget()) trails.push({ x: x + vx * 0.02, y: y + 0.3, z: z + vz * 0.02, vx, vy: up, vz, g, life: rr(0.7, 1.1), acc: 0, s: s * rr(0.55, 0.95), fire: false });
+          if (trails.length < 40 * budget()) trails.push({ lane, x: x + vx * 0.02, y: y + 0.3, z: z + vz * 0.02, vx, vy: up, vz, g, life: rr(0.7, 1.1), acc: 0, s: s * rr(0.55, 0.95), fire: false });
           // A plume of earth that shoots up and hangs, then settles.
           const k = out / (8 * lift);
           cloud(x + ox * 0.4, y + 0.8, z + oz * 0.4, {
@@ -2470,8 +2504,9 @@ const DUST = [0.75, 0.52, 0.32];
           api.resize(h, fov);
           const spark = was.K.air ? [3, 1.5] : [5.5, 2.2];
           glow.scale(spark[0], spark[1]);
-          const lent = rounds ? glow.lend(rounds.legacy, spark[0], spark[1]) : 0;
+          const lent = rounds ? glow.lend(gunfire ? (emit) => { rounds.legacy(emit); glow.kept(emit); } : rounds.legacy, spark[0], spark[1]) : 0;
           if (rounds) rounds.mesh.visible = false;
+          if (gunfire) gunfire.mesh.visible = false;
           group.position.y = lift;
           return {
             ready() { smoke.update(0, eye.position); },
@@ -2479,6 +2514,7 @@ const DUST = [0.75, 0.52, 0.32];
               Object.assign(K, was.K);
               for (const [o, col] of lit) { o.l.position.y = o.up; o.l.intensity = o.now; o.l.color.copy(col); }
               if (rounds) { glow.trim(lent); rounds.mesh.visible = true; }
+              if (gunfire) gunfire.mesh.visible = true;
               glow.scale(1 / spark[0], 1 / spark[1]);
               glow.U.scale.value = was.scale;
               marks.U.overhead.value = was.over; marks.U.sunK.value = was.sunK;
@@ -2513,6 +2549,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (under) craters.prepare();
           smoke.near = !!under;
           if (under && D.FPBlastFire) D.FPBlastFire.load(THREE);
+          if (under && gunfire) D.FPGunfire.load(THREE);
           ruts.on = marks.close(!!under);
         },
 
@@ -2802,6 +2839,11 @@ const DUST = [0.75, 0.52, 0.32];
         },
 
         muzzle(p, dir, kind, small) {
+          if (kind === 'shell' && !lane && gunOn()) {
+            forInset(() => plain.muzzle(p, dir, kind, small));
+            gunfire.muzzle(p, dir, cam);
+            return;
+          }
           const big = kind === 'shell';
           const g = groundAt(p.x, p.z, p.y - 2);
           if (!big) {
@@ -2848,7 +2890,7 @@ const DUST = [0.75, 0.52, 0.32];
         },
 
         /** A round in flight. Most small-arms rounds are invisible; now and then one is a tracer. */
-        tracer(a, b, kind, hit) {
+        tracer(a, b, kind, hit, on) {
           const dist = a.distanceTo(b);
           if (dist < 0.5) return;
           const heavy = kind === 'rocket';
@@ -2859,12 +2901,19 @@ const DUST = [0.75, 0.52, 0.32];
             const end = { x: b.x + (heavy ? 0 : rnd(0.7)), y: b.y + (heavy ? 0 : Math.abs(rnd(0.6)) - 0.3), z: b.z + (heavy ? 0 : rnd(0.7)) };
             if (lit && i === 0 && closeUp()) rounds.tracer(a, end, dur, heavy);
             else if (lit && i === 0) tracers.push({ a: a.clone(), b: end, t: 0, dur, heavy });
+            if (on) end.on = on;
             later.push({ t: dur + i * 0.08, f: () => api.impact(end, kind, false, hit) });
           }
         },
 
         /** hit: 'armor', 'ground' or 'soft'. */
-        impact(p, kind, heavy, hit) {
+        impact(p, kind, heavy, hit, on) {
+          on = on || p.on;
+          if (on && !lane && hit === 'armor' && (kind === 'shell' || kind === 'rocket') && gunOn()) {
+            forInset(() => plain.impact(p, kind, heavy, hit));
+            gunfire.hit(on, kind === 'rocket' ? 0.5 : heavy ? 1.35 : 1, cam);
+            return;
+          }
           const g = groundAt(p.x, p.z, p.y - 0.6);
           if (kind === 'bullet') {
             if (hit === 'armor') {
@@ -3192,7 +3241,7 @@ const DUST = [0.75, 0.52, 0.32];
               t.acc -= every;
               if (t.fire) cloud(t.x, t.y, t.z, { life: 1.1, s0: 0.3, s1: 1.3, a: 0.25, c0: SOOT2, c1: SOOT2, heat: 0.9, burn: 0.2, o: [0, 0.3, 0], g: t.g, fin: 0.02 });
               else cloud(t.x - t.vx * t.acc + rnd(0.25), t.y - t.vy * t.acc, t.z - t.vz * t.acc + rnd(0.25), {
-                vx: t.vx * 0.25, vy: t.vy * 0.25, vz: t.vz * 0.25, drag: 2.5, grav: 2, life: rr(0.7, 1.3), s0: rr(0.7, 1.1) * t.s, s1: rr(1.6, 2.6) * t.s, a: 0.5 * Math.min(1, t.life * 3), tall: t.c0 ? 1.4 : 1.6, c0: t.c0 || (K.on ? C.dark : C.earth), c1: t.c1 || C.burnt, o: [t.vx * 0.08, 0.2, t.vz * 0.08], solid: true, fin: 0.03, g: t.g,
+                vx: t.vx * 0.25, vy: t.vy * 0.25, vz: t.vz * 0.25, drag: 2.5, grav: 2, life: rr(0.7, 1.3), s0: rr(0.7, 1.1) * t.s, s1: rr(1.6, 2.6) * t.s, a: 0.5 * Math.min(1, t.life * 3), tall: t.c0 ? 1.4 : 1.6, c0: t.c0 || (K.on ? C.dark : C.earth), c1: t.c1 || C.burnt, o: [t.vx * 0.08, 0.2, t.vz * 0.08], solid: true, fin: 0.03, g: t.g, lane: t.lane || 0,
               });
             }
             if (t.fire) glow.put(t.x, t.y, t.z, 5, 2, 0.5, 1, 0.25, t.vx, t.vy, t.vz, 0.04);
@@ -3219,6 +3268,10 @@ const DUST = [0.75, 0.52, 0.32];
             if ((s.heavy || K.on) && Math.random() < dt * (K.on ? 40 : 25)) cloud(s.x, s.y, s.z, { life: 1, s0: 0.3, s1: 1.3, a: 0.18, c0: GREY2, g: -1e4 });
           }
           if (rounds && closeUp()) rounds.update(dt, budget());
+          if (gunfire) {
+            smoke.gun = glow.hide = gunOn();
+            if (smoke.gun) gunfire.update(dt, cam); else if (gunfire.list.length) gunfire.clear();
+          }
           if (fires) fires.update(dt, cam);
           smoke.update(dt, cam);
           glow.update(dt);
@@ -3295,6 +3348,7 @@ const DUST = [0.75, 0.52, 0.32];
           bitMesh.count = 0;
           shells.clear();
           if (rounds) rounds.clear();
+          if (gunfire) gunfire.clear();
           smog = 0;
           for (const s of lights) { if (s.glow > 0) unlit(s); s.l.intensity = s.life = 0; }
           for (const m of scorches) {
@@ -3307,6 +3361,7 @@ const DUST = [0.75, 0.52, 0.32];
         },
       };
       const shells = new Map();
+      const plain = { muzzle: api.muzzle, impact: api.impact };
       return api;
     },
   };
