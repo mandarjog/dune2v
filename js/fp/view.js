@@ -282,10 +282,16 @@
       if (e.button === 2) st.drag = st.zoomHeld = st.free = false;
     });
     els.canvas.addEventListener('wheel', onWheel, { passive: false });
-    els.map.addEventListener('mousedown', (e) => st.active && onMapClick(e, false));
+    window.addEventListener('mousedown', (e) => mapGate.begin(e, st.active), true);
+    const onMap = (mini) => (e) => {
+      if (!st.active) return;
+      if (mapGate.allows(e, performance.now())) onMapClick(e, mini);
+      else e.preventDefault();
+    };
+    els.map.addEventListener('mousedown', onMap(false));
     const mm = document.getElementById('minimap');
     if (mm) {
-      mm.addEventListener('mousedown', (e) => st.active && onMapClick(e, true));
+      mm.addEventListener('mousedown', onMap(true));
       mm.addEventListener('contextmenu', (e) => st.active && e.preventDefault());
     }
     els.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -1158,6 +1164,8 @@
     D.FPVoice.say(r.targetId != null ? 'attack' : 'follow', true);
     markGround(r.x, r.y);
   }
+
+  const mapGate = D.FPControls.mapGate();
 
   /** Orders given on the tactical map or the minimap. */
   function onMapClick(e, mini) {
@@ -2676,6 +2684,7 @@
   function openView(type) {
     D.FP.setArmed(false);
     st.active = true;
+    mapGate.opened(performance.now());
     st.map = game.map;
     st.prevSpeed = game.speedMult || 1;
     st.recoil = st.shake = st.hurt = 0;

@@ -130,6 +130,26 @@
       return room <= 0.8 ? room : room - ((room - 0.8) * (room - 0.8)) / 0.8;
     },
 
+    /**
+     * Decides which presses on the tactical map give orders. The press that picks a
+     * vehicle opens the view and then reaches the same canvas again as the tactical
+     * map, so only a press begun with the view already open counts. The rest of a
+     * double click that opened the view is ignored too.
+     */
+    mapGate() {
+      let begun = null, openedAt = -1e9;
+      return {
+        opened(now) { openedAt = now; begun = null; },
+        /** Call before any other handler sees the press. */
+        begin(e, open) { begun = open ? e : null; },
+        allows(e, now) {
+          if (!e || e !== begun) return false;
+          begun = null;
+          return !(e.detail > 1 && now - openedAt < 1500);
+        },
+      };
+    },
+
     /** Draw in with `room`, which already glides, and let the boom back out gently. */
     pull(now, want, dt) {
       return want < now ? want : now + (want - now) * (1 - Math.exp(-dt * 3));
