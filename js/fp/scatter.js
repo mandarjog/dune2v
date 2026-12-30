@@ -376,6 +376,7 @@
     }
     group.matrixAutoUpdate = false;
     scene.add(group);
+    const scrub = D.FPScrub ? D.FPScrub.create(THREE, scene, camera, sun, group) : null;
 
     let ground = null, G = null, cells = new Map(), at = null, sig = '', seen = -1, checked = 0, blocks = [];
     const dir = new THREE.Vector3();
@@ -428,7 +429,7 @@
     }
 
     return {
-      group, stones,
+      group, stones, scrub,
       show(terrain, game) {
         const p = camera.position;
         let dirty = false;
@@ -464,9 +465,10 @@
         const hl = Math.hypot(dir.x, dir.z) || 1;
         U.uSun.value.set(-dir.x / hl, -dir.z / hl, hl / Math.max(dir.y, 0.2), 0.42 * Math.min(1, sun.intensity / 3));
         group.visible = stones.visible = shade.visible = sg.instanceCount > 0;
+        if (scrub && scrub.show(terrain, game)) group.visible = true;
       },
       hide() { group.visible = false; },
-      renew() { ground = null; },
+      renew() { ground = null; if (scrub) scrub.renew(); },
     };
   }
 

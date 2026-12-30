@@ -113,6 +113,17 @@
           })
         );
       }
+      // Baked desert scrub for js/fp/scrub.js.
+      const scrub = (D.FPAssets.tex.scrub = {});
+      for (const m of ['diff', 'mask']) {
+        jobs.push(
+          retry(() => loader.loadAsync(url(BASE + 'scrub_' + m + '.jpg'))).then((t) => {
+            t.colorSpace = m === 'diff' ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+            t.anisotropy = 4;
+            scrub[m] = t;
+          })
+        );
+      }
       jobs.push(
         retry(() => new gltf.GLTFLoader().loadAsync(url(BASE + 'soldier_ww1.glb'))).then((g) => {
           D.FPAssets.soldier = g;

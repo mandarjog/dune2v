@@ -46,3 +46,5 @@ Smoke and fire flipbooks (smoke_wisps.jpg, fire_flames.jpg) are repacked from th
 
 - smoke_wisps: WispySmoke03, WispySmoke03b
 - fire_flames: SmallFlame01, Flame03-hollow, FireBall04
+
+Desert scrub (scrub_diff.jpg, scrub_mask.jpg) is baked from [Poly Haven](https://polyhaven.com) models, CC0: searsia_burchellii, searsia_lucida, wild_rooibos_bush and grass_medium_02.
