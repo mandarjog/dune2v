@@ -536,7 +536,11 @@
     resolve(dt) {
       this.time += dt;
       this.plans = 2;
-      if ((this.sortIn = (this.sortIn || 0) - dt) <= 0) (this.sortIn = 1), this.arrange();
+      // Hand out slots afresh the moment the formation swings round.
+      const form = this.me.pilot.form;
+      const swung = form != null && this.form != null && Math.abs(Math.atan2(Math.sin(form - this.form), Math.cos(form - this.form))) > 0.5;
+      this.form = form;
+      if ((this.sortIn = (this.sortIn || 0) - dt) <= 0 || swung) (this.sortIn = 1), this.arrange();
       const near = [];
       for (const b of this.list) {
         this.pose(b);

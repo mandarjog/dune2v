@@ -17,6 +17,7 @@
   const STEER_OUT = 0.08;
   const CORNER = 0.3; // tiles a hull eases sideways to clear a corner it clips
   const BODY_RADIUS = 0.28;
+  const FORM_WAIT = 1; // seconds the formation waits after the commander turns on the spot
 
   /** Turn rate (rad/s) and acceleration (tiles/s²) per vehicle class. */
   const HANDLING = {
@@ -59,8 +60,9 @@
     const lane = 1 + Math.floor(col / 2);
     const back = 1.3 + row * 1.1 + (lane - 1) * 0.5;
     const lat = side * (0.9 + lane * 0.75);
-    const fx = Math.cos(u.facing);
-    const fy = Math.sin(u.facing);
+    const h = u.pilot && u.pilot.form != null ? u.pilot.form : u.facing;
+    const fx = Math.cos(h);
+    const fy = Math.sin(h);
     // Right of facing in map space (y down) is (-fy, fx).
     return { x: u.x - fx * back - fy * lat, y: u.y - fy * back + fx * lat };
   }
@@ -423,6 +425,13 @@
     return true;
   }
 
+  // ---- Escorts getting round corners ----------------------------
+  const escorts = new WeakMap(); // unit -> how it is keeping up
+  function keeping(o) {
+    let e = escorts.get(o);
+    if (!e) escorts.set(o, (e = { round: -1 }));
+    return e;
+  }
   function escort(o, leader) {
     o.order = { type: 'follow', targetId: leader.id, escort: true };
     o.orders = [o.order];
@@ -632,6 +641,15 @@
         u.facing = wrapAngle(u.facing + step);
       }
 
+      // The formation waits while the commander turns on the spot, so that it
+      // swings round once, after the turn, instead of sweeping through the lane.
+      if (p.escort.length) {
+        if (p.form == null) (p.form = u.facing), (p.formWait = 0);
+        if (p.throttle) (p.form = u.facing), (p.formWait = 0);
+        else if (p.steer || Math.abs(want) > 0.05) p.formWait = FORM_WAIT;
+        else if ((p.formWait -= dt) <= 0) (p.form = u.facing), (p.formWait = 0);
+      } else p.form = null;
+
       p.blocked = false;
       if (p.speed !== 0) {
         const len = Math.abs(p.speed) * dt;
@@ -726,7 +744,8 @@
     /** Where an escort tries to be, in map tiles. */
     slotOf(game, o, leader) {
       const slot = escortSlot(leader, Math.max(0, leader.pilot.escort.indexOf(o.id)));
-      const at = walkable(game.map, slot.x, slot.y) ? slot : { x: leader.x - Math.cos(leader.facing) * 1.2, y: leader.y - Math.sin(leader.facing) * 1.2 };
+      const h = leader.pilot.form != null ? leader.pilot.form : leader.facing;
+      const at = walkable(game.map, slot.x, slot.y) ? slot : { x: leader.x - Math.cos(h) * 1.2, y: leader.y - Math.sin(h) * 1.2 };
       return game.wrecks ? game.wrecks.outside(o, at.x, at.y) : at;
     },
 
@@ -744,7 +763,8 @@
       }
       const speed = D.Orders.speedOf(game, o) * (d > 3 ? 1.15 : 1);
       // Steer directly when the way is clear; path around obstacles otherwise.
-      let clear = d < 8;
+      const e = keeping(o);
+      let clear = d < 8 && game.tick >= e.round;
       if (clear) {
         const steps = Math.ceil(d / 0.5);
         for (let k = 1; k < steps; k++) {
@@ -789,6 +809,11 @@
         o.x = nx;
         o.y = ny;
         o.facing = wrapAngle(Math.atan2(my, mx));
+      } else {
+        // The line clipped a corner between samples: go round it by the path for a while.
+        e.round = game.tick + 30;
+        D.Orders.ensurePath(game, o, slot.x, slot.y, allowRepath);
+        D.Orders.followPath(game, o, dt);
       }
     },
 
