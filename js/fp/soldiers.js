@@ -242,6 +242,7 @@
     // How far down on his belly he was.
     const gnd = s.idle && s.idle.fight && s.idle.fight.w > 0.5 && s.idle.fight.gnd, belly = gnd ? gnd.u : 0;
     if (s.idle && D.FPIdle) D.FPIdle.release(s);
+    if (live && D.FPGrip) D.FPGrip.fall(s);
     if (s.mixer) { delete s.mixer.update; s.mixer.stopAllAction(); }
     if (helm) helm.quaternion.copy(helmQ);
     for (const m of s.mates || [s]) upright(m);
@@ -1324,6 +1325,7 @@
       THREE = three;
       prepare();
       if (D.FPIdle) D.FPIdle.init(three);
+      if (D.FPGrip) D.FPGrip.init(three);
     },
 
     /** Read-only access for baking crowd poses. */
@@ -1351,6 +1353,7 @@
       holder.scale.set(wide, tall, wide);
       holder.rotation.y = (Math.random() - 0.5) * 0.16;
       holder.add((s.shade = contactBlob()));
+      if (D.FPGrip) D.FPGrip.add(s, UNIFORM[D.FPWW1.nationOf(owner)].rifle);
       D.FPSoldiers.play(s, 'carry');
       mixer.update(Math.random() * 2);
       return s;

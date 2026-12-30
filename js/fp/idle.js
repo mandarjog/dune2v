@@ -2129,6 +2129,7 @@
     K.a.lerp(K.b, 0.6 + 0.3 * plantK).normalize();
     K.b.copy(K.limbs[li].axis).applyQuaternion(Q[li + 1]);
     Q[li + 2].premultiply(K.q.setFromUnitVectors(K.b, K.a));
+    F.offL = plantK; F.offR = hand;
   }
 
   function fightApply(m) {
@@ -3276,6 +3277,12 @@
         leadTurn(m, dt, q);
         if (fights) fightApply(m);
         react(m, dt, q);
+        if (D.FPGrip && s.grip && (s.grip.on || dist < 130)) {
+          // Which hands hold the rifle, for the fingers drawn round it.
+          const F = m.fight, fk = fights && F.k > 0 ? F.k : 0, iw = m.w > 0 ? ease(m.w) : 0;
+          const l = lerp(1, Math.max(m.P[C.onGun], m.rest === 'sit' ? m.P[C.hold + 1] : 0), iw), r = lerp(1, 1 - ((F && F.offR) || 0), fk);
+          D.FPGrip.step(s, dt, lerp(l, 1 - ((F && F.offL) || 0), fk), r, 1 - r);
+        }
       }
       q.pre = 0;
       if (lead.afar) lead.afar.walked = true;
