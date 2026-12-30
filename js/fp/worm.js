@@ -413,6 +413,9 @@
             vec2 hS = (hA.rg * 2.0 - 1.0) * 0.3 + (hB.rg * 2.0 - 1.0) * 0.28 + tn(nGrain, hL / 7.0).xy * 0.35 + vec2(-hOut.y, hOut.x) * (hRun - 0.5) * 0.4 * vHeap.z;
             vec2 hW = hF * hS.x + hR * hS.y;
             gNrm = normalize(mix(gNrm, vec3(hW + tn(nGrain, uvF).xy * 0.6 * near, 1.0), hK));
+            #ifdef RELIEF
+            gDirect = mix(gDirect, 1.0, hK); gAmb = mix(gAmb, 1.0, hK); gSheen *= 1.0 - hK;
+            #endif
           }
           col *= 1.0 - vHeap.y;
           diffuseColor.rgb *= col;`);

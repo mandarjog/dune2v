@@ -99,11 +99,29 @@
   const PITS = 16;
   const pits = { uPits: { value: new Float32Array(PITS * 4) }, uPitBox: { value: new Float32Array([1, 1, 0, 0]) } };
 
+  // The bedrock's normal map with its scanned height in the blue channel. Until it has
+  // loaded, or if it cannot, the plain normal map serves and the height counts as level.
+  const bedRelief = { map: { value: null }, on: { value: 0 } };
+  let bedAsked = false;
+  function loadBedRelief(THREE, plain) {
+    if (!bedRelief.map.value) bedRelief.map.value = plain;
+    if (bedAsked || typeof document === 'undefined' || !document.baseURI || !THREE.TextureLoader) return;
+    bedAsked = true;
+    new THREE.TextureLoader().load(new URL('assets/fp/bedrelief_nor.jpg', document.baseURI).href, (t) => {
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.anisotropy = 8;
+      t.colorSpace = THREE.NoColorSpace;
+      bedRelief.map.value = t;
+      bedRelief.on.value = 1;
+    }, undefined, () => { bedAsked = false; });
+  }
+
   /** Layered PBR terrain: sand, packed rock ground, cliff faces and spice. */
   function terrainMaterial(THREE) {
     const T = D.FPAssets.tex;
     const mat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 });
     const W = D.FPRain;
+    loadBedRelief(THREE, T.rock.nor);
     mat.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, W.wetU, pits, D.FPShadows && D.FPShadows.hullU, {
         tSand: { value: T.dsand.diff },
@@ -115,7 +133,8 @@
         tRock: { value: T.drock.diff },
         nRock: { value: T.drock.nor },
         tBed: { value: T.rock.diff },
-        nBed: { value: T.rock.nor },
+        nBed: bedRelief.map,
+        uBedH: bedRelief.on,
         tCliff: { value: T.cliffwall.diff },
         nCliff: { value: T.cliffwall.nor },
       });
@@ -155,6 +174,27 @@
           }
           const mat2 MG = mat2(0.6, 0.8, -0.8, 0.6), MR = mat2(0.7, -0.7, 0.7, 0.7), MB = mat2(0.8, 0.6, -0.6, 0.8);
           vec3 gNrm; float gRough; vec3 gCliffN = vec3(0.0); float gCliffK = 0.0;
+          #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS == 2
+          #define RELIEF
+          #endif
+          uniform float uBedH;
+          float bedH(float b) { return (b - 0.5) / 0.17 * uBedH; }
+          float gDirect = 1.0, gAmb = 1.0, gSheen = 0.0;
+          // Wind frame of the ripples: x runs across their crests.
+          const mat2 MW = mat2(0.58, -0.81, 0.81, 0.58);
+          // Value noise with its gradient.
+          vec3 pnd(vec2 p){ vec2 i=floor(p), f=fract(p); vec2 u=f*f*(3.0-2.0*f), du=6.0*f*(1.0-f);
+            float a=ph(i), b=ph(i+vec2(1,0)), c=ph(i+vec2(0,1)), d=ph(i+vec2(1,1)), k=a-b-c+d;
+            return vec3(a+(b-a)*u.x+(c-a)*u.y+k*u.x*u.y, du*(vec2(b-a,c-a)+k*u.yx)); }
+          // The sand and gravel maps are brightest where they stand highest: height in standard deviations.
+          float ripH(vec2 p, vec2 dx, vec2 dy, float t) {
+            vec3 c = t < 0.5 ? textureGrad(tSand, p / 24.0, dx / 24.0, dy / 24.0).rgb : textureGrad(tSand, MS * p / 29.0 + 0.41, MS * dx / 29.0, MS * dy / 29.0).rgb;
+            return (dot(c, vec3(0.333)) - 0.396) / 0.069;
+          }
+          float gravH(vec2 p, vec2 dx, vec2 dy, float t) {
+            vec3 c = t < 0.5 ? textureGrad(tGround, p / 4.5, dx / 4.5, dy / 4.5).rgb : textureGrad(tGround, MG * p / 10.0, MG * dx / 10.0, MG * dy / 10.0).rgb;
+            return (dot(c, vec3(0.333)) - 0.196) / 0.079;
+          }
           ${W.wetGLSL}
           float wetCloud = 1.0;
           uniform vec4 uPits[${PITS}]; uniform vec4 uPitBox;
@@ -190,6 +230,23 @@
            float micro = vn(wp * 0.7);
            float edge = (micro - 0.5) * 0.5 + (macro - 0.5) * 0.4;
            float wG = smoothstep(0.3, 0.7, vLayers.x + edge * (1.0 - abs(vLayers.x * 2.0 - 1.0)));
+           float rDist = length(vViewPosition) * vApron.w;
+           float wSoft = wG, cover = wG;
+           vec3 rSun = vec3(0.0, 1.0, 0.0); vec2 rTo = vec2(1.0, 0.0); float rLow = 0.0, rNear = 0.0, rTan = 1.0;
+           #ifdef RELIEF
+           rSun = (vec4(directionalLights[0].direction, 0.0) * viewMatrix).xyz;
+           rTo = normalize(rSun.xz + 1e-5);
+           rTan = rSun.y / max(length(rSun.xz), 1e-3);
+           rLow = 1.0 - smoothstep(0.3, 0.62, rSun.y);
+           rNear = (1.0 - smoothstep(14.0, 32.0, rDist)) * (1.0 - 0.6 * uWet.x);
+           // Near the eye the meeting of sand and stone is decided by height, over a wider band.
+           float rBand = 1.0 - abs(vLayers.x * 2.0 - 1.0);
+           float rBlend = 1.0 - smoothstep(40.0, 90.0, rDist);
+           if (rBlend > 0.0 && rBand > 0.0) {
+             cover = smoothstep(0.1, 0.9, vLayers.x + edge * rBand);
+             wG = max(wG, cover);
+           }
+           #endif
            // Footprint of a pixel on the ground, for reads inside branches.
            vec2 gWx = dFdx(wp), gWy = dFdy(wp);
            // Wind ripples about half a meter apart, with fine grain on top.
@@ -197,6 +254,7 @@
            vec2 uvS2 = MS * wp / 29.0 + 0.41;
            float mixS = smoothstep(0.4, 0.6, vn(wp * 0.025));
            vec3 sand = mixT(tSand, uvS, gWx / 24.0, gWy / 24.0, uvS2, MS * gWx / 29.0, MS * gWy / 29.0, mixS);
+           float sH = (dot(sand, vec3(0.333)) - 0.396) / 0.069;
            sand = max(vec3(0.0), vec3(0.5, 0.41, 0.27) + (sand - vec3(0.5, 0.41, 0.27)) * 1.25);
            vec2 uvF = wp / 2.2;
            float near = 1.0 - smoothstep(6.0, 30.0, length(vViewPosition) * vApron.w);
@@ -215,9 +273,47 @@
            vec3 sandCol = sand * mix(vec3(0.95, 0.78, 0.62), vec3(1.12, 0.95, 0.78), macro);
            vec3 nS = mixT(nSand, uvS, gWx / 24.0, gWy / 24.0, uvS2, MS * gWx / 29.0, MS * gWy / 29.0, mixS) * 2.0 - 1.0;
            nS.xy *= 0.5 * (1.0 - 0.7 * apronK) * (1.0 - 0.92 * pit);
+           float sDirect = 1.0, sAmb = 1.0;
+           #ifdef RELIEF
+           float sK = rNear * (1.0 - apronK) * (1.0 - pit);
+           if (sK > 0.0 && cover < 1.0) {
+             float mixK = smoothstep(0.0, 0.8, abs(mixS * 2.0 - 1.0)) * (1.0 - smoothstep(0.5, 0.75, cover));
+             // Low forms the wind has heaped up, a few meters across.
+             vec2 fq = MW * wp * vec2(0.22, 0.11);
+             vec3 fm = pnd(fq + 500.0);
+             vec2 form = (fm.yz * vec2(1.0, 0.5)) * MW;
+             float depth = 1.0 + 0.15 * (smoothstep(0.25, 0.75, fm.x) * 1.6 - 0.8);
+             float lowK = sK * rLow * mixK;
+             vec3 sMid = vec3(0.512, 0.409, 0.271) * mix(vec3(0.95, 0.78, 0.62), vec3(1.12, 0.95, 0.78), macro) * mix(1.0, clamp(grain, 0.6, 1.4), 0.5 * near);
+             // Crests throw short shadows into the troughs behind them under a low sun.
+             if (rLow > 0.0 && mixK > 0.0) {
+               vec2 bx = gWx * 1.6 + vec2(0.03, 0.0), by = gWy * 1.6 + vec2(0.0, 0.03);
+               float o1 = (ripH(wp + rTo * 0.06, bx, by, mixS) - sH) * 0.032 - 0.06 * rTan;
+               float o2 = (ripH(wp + rTo * 0.13, bx * 1.3, by * 1.3, mixS) - sH) * 0.032 - 0.13 * rTan;
+               float occ = smoothstep(-0.014, 0.02, max(o1, o2));
+               sDirect = mix(1.0, 1.18 * (1.0 - 0.6 * occ), lowK);
+               // The painted trough shading gives way in part to the real shadows.
+               sandCol = mix(sandCol, sMid, 0.2 * lowK);
+             }
+             sandCol = sMid + (sandCol - sMid) * mix(1.0, depth, sK);
+             // Wind ripples have a long gentle windward face and a short steep lee.
+             float flank = smoothstep(-0.8, 0.6, sH);
+             float lee = dot(nS.xy, vec2(0.58, 0.81)) * 6.0;
+             float shape = mix(1.0 - 0.25 * 0.5, 1.0 + 0.25, smoothstep(-0.6, 0.6, lee));
+             nS.xy *= mix(1.0, depth * shape * (1.0 + 0.4 * mix(0.4, 1.0, flank)), sK);
+             nS.xy -= form * 0.06 * sK;
+             // Coarser, warmer grains gather in the troughs; crests are fine and pale.
+             sandCol *= mix(vec3(1.0), mix(vec3(1.02, 0.97, 0.92), vec3(0.99, 1.02, 1.06), flank), 0.5 * sK);
+             sandCol *= mix(1.0, 1.03, sK * rLow);
+             // Troughs see less of the sky than crests.
+             sAmb = 1.0 + 0.05 * clamp(sH, -1.8, 1.8) * sK;
+             gSheen = sK * mix(0.3, 1.4, flank);
+           }
+           #endif
            if (near > 0.0) nS.xy += tng(nGrain, uvF, gWx / 2.2, gWy / 2.2).xy * 0.8 * near;
 
            float pA = 0.5, pB = 0.5, mottle = 0.5, gl = 0.0, bl = 0.0, wSoil = 0.0, wBed = 0.0, wDrift = 0.0;
+           float rDirect = 1.0, rAmb = 1.0;
            vec3 groundOut = vec3(0.0), nG = vec3(0.0, 0.0, 1.0);
            // Open sand shows none of the stony ground, so skip it there.
            if (wG > 0.0) {
@@ -225,12 +321,50 @@
              pA = pn(wp * 0.06 + 21.0) * 0.6 + pn(wp * 0.2 + 4.0) * 0.4;
              pB = vn(wp * 0.09 + 57.0) * 0.6 + vn(wp * 0.3 + 9.0) * 0.4;
              float pC = pn(wp * 0.05 + 83.0) * 0.65 + pn(wp * 0.18 + 31.0) * 0.35;
-             vec2 uvG = wp / 4.5;
-             vec2 uvG2 = MG * wp / 10.0;
              float mixG = smoothstep(0.4, 0.6, pB);
+             vec2 gp = wp;
+             #ifdef RELIEF
+             // Walk the line of sight down into the stones, so the nearer ones hide those behind.
+             float pK = 1.0 - smoothstep(7.0, 15.0, rDist);
+             vec3 pV = normalize(cameraPosition - vWPos);
+             vec2 pRay = -pV.xz / max(pV.y, 0.3);
+             // Relief read from one layout eases out where two layouts cross, under bedrock and under deep sand.
+             float oneG = smoothstep(0.2, 0.45, cover) * smoothstep(0.0, 0.8, abs(mixG * 2.0 - 1.0)) * (1.0 - smoothstep(0.56, 0.64, pC));
+             if (pK * oneG > 0.0) {
+               float dep = 0.012 * (mixG < 0.5 ? 1.0 : 2.2) * pK * oneG;
+               vec2 mx = gWx * 1.5 + vec2(0.012, 0.0), my = gWy * 1.5 + vec2(0.0, 0.012);
+               vec2 st = pRay * dep * 1.2;
+               vec2 q = wp - st * 0.7;
+               float prev = 0.0;
+               for (int i = 0; i < 3; i++) {
+                 float ray = 0.84 - 1.2 * float(i);
+                 float gap = ray - clamp(gravH(q, mx, my, mixG), -1.6, 1.6);
+                 if (gap <= 0.0) { if (i > 0) q -= st * (-gap / max(prev - gap, 1e-3)); break; }
+                 prev = gap; q += st;
+               }
+               gp = q;
+             }
+             #endif
+             vec2 uvG = gp / 4.5;
+             vec2 uvG2 = MG * gp / 10.0;
              vec3 gnd = mixT(tGround, uvG, gWx / 4.5, gWy / 4.5, uvG2, MG * gWx / 10.0, MG * gWy / 10.0, mixG);
              nG = mixT(nGround, uvG, gWx / 4.5, gWy / 4.5, uvG2, MG * gWx / 10.0, MG * gWy / 10.0, mixG) * 2.0 - 1.0;
              gl = dot(gnd, vec3(0.333));
+             float gH = clamp((gl - 0.196) / 0.079, -2.0, 3.0);
+             #ifdef RELIEF
+             // Turn the relief of the turned layout back into the world's frame.
+             if (mixG > 0.0) nG.xy = mix(nG.xy, nG.xy * MG, mixG);
+             nG.xy *= mix(1.0, 1.2, rNear);
+             if (rNear > 0.0) {
+               rAmb = 1.0 + 0.13 * clamp(gH, -1.6, 1.6) * rNear;
+               if (rLow > 0.0 && oneG > 0.0) {
+                 float sc = mixG < 0.5 ? 1.0 : 2.2;
+                 float o1 = (gravH(gp + rTo * 0.04 * sc, gWx * 1.3, gWy * 1.3, mixG) - gH) * 0.016 - 0.04 * rTan;
+                 float occ = smoothstep(-0.008, 0.012, o1);
+                 rDirect = mix(1.0, 1.2 * (1.0 - 0.75 * occ), rNear * rLow * oneG);
+               }
+             }
+             #endif
              // Mottling at a few meters breaks up the even spread of pebbles.
              mottle = pn(wp * 0.35 + 7.0) * 0.6 + pn(wp * 1.1 + 3.0) * 0.4;
              gnd *= 0.82 + mottle * 0.36;
@@ -242,7 +376,14 @@
              if (wSoil > 0.0) soil = textureGrad(tRock, uvR, MR * gWx / 7.0, MR * gWy / 7.0).rgb * vec3(0.7, 0.64, 0.6);
              // Declared as before, since footing.js patches this line.
              vec3 groundCol = mix(gnd, soil, wSoil * 0.8);
-             if (wSoil > 0.0) nG = mix(nG, tng(nRock, uvR, MR * gWx / 7.0, MR * gWy / 7.0) * vec3(0.7, 0.7, 1.0), wSoil * 0.8);
+             if (wSoil > 0.0) {
+               vec3 nR = tng(nRock, uvR, MR * gWx / 7.0, MR * gWy / 7.0) * vec3(0.7, 0.7, 1.0);
+               #ifdef RELIEF
+               nR.xy = nR.xy * MR;
+               rDirect = mix(rDirect, 1.0, wSoil * 0.8); rAmb = mix(rAmb, 1.0, wSoil * 0.6);
+               #endif
+               nG = mix(nG, nR, wSoil * 0.8);
+             }
 
              // Exposed cracked bedrock, with gravel lying in its hollows.
              vec2 uvB = MB * wp / 8.0;
@@ -251,20 +392,96 @@
              bed = mix(vec3(bl), bed, 0.6) * vec3(1.75, 1.6, 1.45);
              wBed = smoothstep(0.54, 0.62, pC + (bl - 0.15) * 0.8 + (mottle - 0.5) * 0.15);
              wBed *= 1.0 - smoothstep(0.24, 0.34, gl) * 0.6;
+             float bH = clamp((bl - 0.155) / 0.048, -2.0, 2.5);
+             #ifdef RELIEF
+             vec3 nB = vec3(0.0, 0.0, 1.0);
+             vec2 bp = uvB;
+             float bEdge = 1.0 - abs(wBed * 2.0 - 1.0);
+             if (wBed > 0.0) {
+               vec2 bdx = MB * gWx / 8.0, bdy = MB * gWy / 8.0;
+               vec3 raw = textureGrad(nBed, bp, bdx, bdy).rgb;
+               nB = raw * 2.0 - 1.0;
+               nB.z = mix(nB.z, sqrt(max(1.0 - dot(nB.xy, nB.xy), 0.05)), uBedH);
+               bH = mix(bH, clamp(bedH(raw.b), -2.2, 2.2), uBedH);
+               nB.xy = nB.xy * MB * mix(1.0, 1.4, rNear);
+             }
+             // Bedrock breaks through the gravel along its own relief.
+             wBed = mix(wBed, smoothstep(0.32, 0.68, wBed + (bH * 0.22 - gH * 0.2) * bEdge), rBlend * 0.9);
+             // Sand and grit settle in the cracks of the rock.
+             float crack = (1.0 - smoothstep(-1.6, -0.5, bH)) * uBedH * rBlend;
+             bed = mix(bed, vec3(0.30, 0.215, 0.14) * mix(1.0, clamp(grain, 0.75, 1.25), 0.8), crack * 0.45);
+             #endif
              groundCol = mix(groundCol, bed, wBed);
-             if (wBed > 0.0) nG = mix(nG, tng(nBed, uvB, MB * gWx / 8.0, MB * gWy / 8.0), wBed);
+             #ifdef RELIEF
+             if (wBed > 0.0) {
+               float bDirect = 1.0;
+               if (rNear > 0.0 && rLow > 0.0 && uBedH > 0.5) {
+                 vec2 sd = MB * rTo / 8.0, bdx = MB * gWx / 8.0 * 1.5, bdy = MB * gWy / 8.0 * 1.5;
+                 float o1 = (bedH(textureGrad(nBed, bp + sd * 0.12, bdx, bdy).b) - bH) * 0.07 - 0.12 * rTan;
+                 bDirect = mix(1.0, 1.15 * (1.0 - 0.75 * smoothstep(-0.025, 0.03, o1)), rNear * rLow);
+               }
+               rDirect = mix(rDirect, bDirect, wBed);
+               rAmb = mix(rAmb, 1.0 + 0.16 * clamp(bH, -1.8, 1.5) * rNear, wBed);
+               nG = mix(nG, nB, wBed);
+             }
+             #else
+             if (wBed > 0.0) { vec3 nB = tng(nBed, uvB, MB * gWx / 8.0, MB * gWy / 8.0); nB.z = mix(nB.z, sqrt(max(1.0 - dot(nB.xy, nB.xy), 0.05)), uBedH); nG = mix(nG, nB, wBed); }
+             #endif
+             float stH = mix(gH * (1.0 - 0.5 * wSoil), bH + 0.4, wBed);
 
              // Thin drifts of sand that settle between the stones.
              float dN = pn(wp * vec2(0.08, 0.16) + 101.0) * 0.7 + pn(wp * 0.45) * 0.3;
              wDrift = smoothstep(0.58, 0.75, dN) * (1.0 - smoothstep(0.16, 0.3, gl) * 0.7) * 0.65;
              vec3 drift = vec3(0.38, 0.27, 0.18) * mix(clamp(grain, 0.75, 1.25), clamp(gl / 0.19, 0.6, 1.4), 0.5) * (0.85 + macro * 0.3);
+             #ifdef RELIEF
+             // Sand lies whole in the hollows while the taller stones stand clear of it.
+             float dFill = smoothstep(0.56, 0.8, dN);
+             float dHard = smoothstep(-0.5, 0.5, dFill * 2.8 - 1.6 - stH * 0.9) * smoothstep(0.0, 0.2, dFill);
+             float dK = rBlend * (1.0 - apronK);
+             wDrift = mix(wDrift, max(dHard * 0.85, wDrift * 0.45), dK);
+             drift = mix(drift, vec3(0.37, 0.262, 0.172) * (1.0 + 0.09 * clamp(sH, -1.5, 1.5)) * mix(1.0, clamp(grain, 0.7, 1.3), 1.0) * (0.85 + macro * 0.3), dK);
+             rDirect = mix(rDirect, 1.0, wDrift); rAmb = mix(rAmb, 1.0, wDrift);
+             #endif
              groundCol = mix(groundCol, drift, wDrift);
              nG = mix(nG, vec3(0.0, 0.0, 1.0), wDrift * 0.4);
+             #ifdef RELIEF
+             nG = mix(nG, vec3(nS.xy * 0.7, 1.0), wDrift * 0.6 * dK);
+             #endif
 
              // Broad color shifts between rust, ochre and gray stone.
              float hue = vn(wp * 0.03 + 140.0) * 0.7 + vn(wp * 0.12 + 160.0) * 0.3;
              vec3 tintG = mix(vec3(1.14, 0.9, 0.78), vec3(0.84, 0.92, 1.02), smoothstep(0.3, 0.7, hue));
              groundCol *= tintG * (0.8 + macro * 0.45) * 1.1;
+             #ifdef RELIEF
+             if (rBlend > 0.0 && rBand > 0.0 && cover < 1.0) {
+               // Tongues of sand run out over the stones with the wind.
+               vec2 wq = MW * wp;
+               float tongue = (pn(wq * vec2(0.13, 0.42) + 311.0) - 0.5) * 2.6 + (pn(wq * vec2(0.7, 1.4) + 77.0) - 0.5) * 1.4;
+               float ends = smoothstep(0.0, 0.25, cover) * (1.0 - smoothstep(0.75, 1.0, cover));
+               float base = (cover - 0.5) * 4.8 + 0.1 + tongue * ends;
+               // Only the larger stones break the surface of the sand ahead of the edge.
+               float bigH = mix(clamp(gravH(gp, gWx + vec2(0.025, 0.0), gWy + vec2(0.0, 0.025), mixG) * 1.3, -1.5, 2.5) * (1.0 - 0.5 * wSoil), bH + 0.4, wBed);
+               float lvl = base + (bigH * 0.45 + stH * 0.2 - clamp(sH, -1.5, 1.5) * 0.12) * (0.4 + 0.6 * ends);
+               float aa = 0.14 + 0.6 * smoothstep(10.0, 60.0, rDist);
+               float hard = smoothstep(-aa, aa, lvl);
+               hard *= smoothstep(0.0, 0.1, cover);
+               hard = max(hard, smoothstep(0.9, 1.0, cover));
+               // A thin veil of blown sand lingers in the gaps beyond the edge.
+               float veil = (1.0 - smoothstep(0.0, 1.8, base)) * smoothstep(-1.2, 0.0, base) * 0.4 * (1.0 - 0.6 * smoothstep(0.0, 1.5, stH)) * (1.0 - smoothstep(0.8, 1.0, cover)) * rBlend;
+               groundCol = mix(groundCol, sandCol * 0.88, veil);
+               nG = mix(nG, vec3(0.0, 0.0, 1.0), veil * 0.5);
+               rDirect = mix(rDirect, 1.0, veil); rAmb = mix(rAmb, 1.0, veil);
+               // Where the sand thins out its ripples die down a little.
+               float thin = smoothstep(-1.4, 0.2, base) * smoothstep(0.0, 0.15, cover) * rBlend;
+               vec3 sMid2 = vec3(0.512, 0.409, 0.271) * mix(vec3(0.95, 0.78, 0.62), vec3(1.12, 0.95, 0.78), macro) * mix(1.0, clamp(grain, 0.6, 1.4), 0.6);
+               sandCol = mix(sandCol, sMid2 * vec3(0.97, 0.95, 0.93), thin * 0.35);
+               nS.xy *= 1.0 - 0.35 * thin;
+               sDirect = mix(sDirect, 1.0, thin * 0.5); sAmb = mix(sAmb, 1.0, thin * 0.5);
+               // Contact shade where sand meets stone.
+               sandCol *= 1.0 - 0.12 * smoothstep(-0.5, 0.0, lvl) * rBlend;
+               wG = mix(wSoft, hard, rBlend);
+             } else if (rBlend > 0.0 && rBand > 0.0) wG = mix(wSoft, 1.0, rBlend);
+             #endif
              groundOut = groundCol;
            }
            vec3 groundCol = groundOut;
@@ -363,6 +580,11 @@
            col *= mix(0.86, 1.08, vLayers.w);
            gNrm = normalize(mix(mix(nS, nG, wG), nC, wC));
            gRough = mix(0.92, mix(0.85, 0.7, wBed), wG);
+           #ifdef RELIEF
+           gDirect = mix(mix(sDirect, rDirect, wG), 1.0, wC);
+           gAmb = mix(mix(sAmb, rAmb, wG), 1.0, wC);
+           gSheen *= (1.0 - wG) * (1.0 - wC) * (1.0 - wSp) * (1.0 - uWet.x);
+           #endif
            if (uWet.x > 0.0) {
              float wet = uWet.x, dist = length(vViewPosition);
              float hard = max(wG, wC);
@@ -454,6 +676,25 @@
         .replace(
           '#include <lights_fragment_end>',
           `#include <lights_fragment_end>
+           #ifdef RELIEF
+           // Relief of the ground: its own small shadows and the sky its hollows cannot see.
+           reflectedLight.directDiffuse *= gDirect;
+           reflectedLight.indirectDiffuse *= 1.0 - (1.0 - min(gDirect, 1.0)) * vec3(0.12, 0.11, 0.07);
+           reflectedLight.directSpecular *= min(gDirect, 1.0);
+           reflectedLight.indirectDiffuse *= gAmb;
+           reflectedLight.indirectSpecular *= gAmb;
+           if (gSheen > 0.0) {
+             // Fine grains scatter a soft sheen forward at grazing angles.
+             vec3 sV = normalize(cameraPosition - vWPos);
+             float graze = 1.0 - clamp(dot(sV, pn), 0.0, 1.0);
+             graze *= graze; graze *= graze;
+             float fwd = clamp(dot(-sV, rSun) * 0.5 + 0.5, 0.0, 1.0);
+             reflectedLight.directSpecular += reflectedLight.directDiffuse * vec3(1.0, 1.02, 1.06) * (0.16 * 3.0 * graze * (0.35 + fwd * fwd) * gSheen);
+             reflectedLight.directDiffuse *= 1.0 - 0.06 * gSheen;
+             reflectedLight.indirectSpecular += reflectedLight.indirectDiffuse * vec3(0.95, 1.0, 1.1) * (0.16 * 1.2 * graze * gSheen);
+             reflectedLight.indirectDiffuse *= 1.0 - 0.03 * gSheen;
+           }
+           #endif
            if (uWet.x > 0.0) {
              vec3 V = normalize(cameraPosition - vWPos);
              vec3 film = wetSky(V, wetN, 0.7) * wetSheen * 1.3;

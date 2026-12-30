@@ -8,6 +8,7 @@ Other textures from [Poly Haven](https://polyhaven.com), released under CC0.
 
 - sand: dense_sand
 - rock: rock_face_03
+- bedrelief: normal and displacement maps of rock_face_03 packed together
 - armor: metal_plate_02
 - steel: green_metal_rust
 - concrete: concrete_wall_008
