@@ -542,6 +542,13 @@ button.sel-unit-cell .sel-unit-name {
   color: #c9a227;
 }
 
+/* How often a repeated message has come in */
+#messages .msg[data-count]::after {
+  content: ' ×' attr(data-count);
+  color: #9a8b72;
+  white-space: nowrap;
+}
+
 /* In-world player chat — top-left of map, RTS style */
 .chat-hud {
   position: absolute;

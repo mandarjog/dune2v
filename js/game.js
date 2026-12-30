@@ -154,7 +154,8 @@
       if (game.messages.length > 30) game.messages.length = 30;
       if (typeof document !== 'undefined') {
         const el = document.getElementById('messages');
-        if (el) {
+        if (el && D.UI && D.UI.showMessage) D.UI.showMessage(el, text);
+        else if (el) {
           const div = document.createElement('div');
           div.className = 'msg alert';
           div.textContent = text;

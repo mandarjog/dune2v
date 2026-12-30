@@ -89,7 +89,69 @@
     return 'house-' + (h || 'atreides');
   }
 
+  // ---- Repeated alerts: one line on screen per distinct text ----
+
+  /** The sim re-sends "under attack" every 3 s for as long as the fighting lasts. */
+  const ATTACK_TEXT = 'We are under attack!';
+  const ATTACK_LULL_MS = 12000; // a pause this long makes the next hit a new attack
+  const ATTACK_REMIND_MS = 60000; // say it again this often during one long fight
+  /** System chat lines by kind and text: { line, body, count, shownAt, lastAt, fading } */
+  const systemLines = new Map();
+
+  /** Notices that report an ongoing state, so a tally of them means nothing. */
+  const STATUS_MESSAGE =
+    /^(We are under attack!|Wormsign!|Sandworm! Get off the sand!|A sandstorm is rolling in\.|The sandstorm has passed\.|A thunderstorm is gathering\.|The rain has stopped\.)$| (is stuck|waiting — refinery dock|cannot unload — silos full|cannot deploy — need)/;
+
+  /** Game time of the latest under-attack alert, so game speed does not matter. */
+  function attackClock(alert) {
+    let a = alert;
+    const game = boundGame || (D.Loop && D.Loop.game);
+    const list = (!a && game && game.alerts) || [];
+    for (let i = list.length - 1; i >= 0 && !a; i--) {
+      const c = list[i];
+      if (c && c.kind === 'under_attack' && (!c.seat || c.seat === me(game))) a = c;
+    }
+    return a && a.t != null ? a.t * (D.config.DT_SEC || 0.05) * 1000 : Date.now();
+  }
+
+  /** True when a system line repeats one already given and needs no new line. */
+  function foldSystemLine(rec, ongoing, now) {
+    const gap = now - rec.lastAt;
+    rec.lastAt = now;
+    const shown = !!rec.line.parentNode && !rec.fading;
+    if (ongoing) {
+      const age = now - rec.shownAt;
+      return gap >= 0 && gap < ATTACK_LULL_MS && age < ATTACK_REMIND_MS;
+    }
+    if (shown && rec.tally) rec.body.textContent = ' ' + rec.text + ' ×' + ++rec.count;
+    return shown;
+  }
+
   D.UI = {
+    /** Put a message atop the sidebar log, reusing its row if it is already there. */
+    showMessage(el, text) {
+      text = String(text);
+      let div = null;
+      for (let i = 0; i < el.children.length; i++) {
+        if (el.children[i].textContent === text) {
+          div = el.children[i];
+          break;
+        }
+      }
+      if (div) {
+        if (!STATUS_MESSAGE.test(text)) {
+          div.setAttribute('data-count', String((Number(div.getAttribute('data-count')) || 1) + 1));
+        }
+        if (div === el.firstChild) return;
+      } else {
+        div = document.createElement('div');
+        div.className = 'msg alert';
+        div.textContent = text;
+      }
+      el.insertBefore(div, el.firstChild);
+      while (el.children.length > 20) el.removeChild(el.lastChild);
+    },
+
     /** 'base' | 'mcv' from menu/lobby checkboxes (or config). */
     selectedStartMode() {
       const lobby = $('opt-lobby-mcv-start');
@@ -1186,6 +1248,7 @@
       if (!show) {
         const log = els.chatHudLog || $('chat-hud-log');
         if (log) log.innerHTML = '';
+        systemLines.clear();
       }
     },
 
@@ -1198,6 +1261,20 @@
 
       const isSystem = !!(msg.system || msg.kind === 'system' || msg.kind === 'under_attack' || msg.kind === 'eliminated');
       const mine = !isSystem && msg.seat && boundGame && msg.seat === D.Game.me(boundGame);
+      let rec = null;
+      if (isSystem) {
+        const text = msg.text || '';
+        const key = (msg.kind || 'system') + '|' + text;
+        const ongoing = msg.kind === 'under_attack' && text === ATTACK_TEXT;
+        const now = ongoing ? attackClock(msg.alert) : 0;
+        const prev = systemLines.get(key);
+        if (prev) {
+          if (foldSystemLine(prev, ongoing, now)) return;
+          if (prev.line.parentNode) prev.line.parentNode.removeChild(prev.line);
+        }
+        rec = { text, count: 1, shownAt: now, lastAt: now, fading: false, tally: /swallowed/.test(text) };
+        systemLines.set(key, rec);
+      }
       const line = document.createElement('div');
       line.className =
         'chat-hud-line ' +
@@ -1221,19 +1298,24 @@
       line.appendChild(body);
       log.appendChild(line);
       while (log.children.length > 16) log.removeChild(log.firstChild);
+      if (rec) Object.assign(rec, { line, body });
 
       // Fade like classic RTS chat after a few seconds
       const FADE_MS = isSystem ? 14000 : 10000;
       const REMOVE_MS = isSystem ? 16000 : 12000;
-      setTimeout(() => line.classList.add('fading'), FADE_MS);
+      setTimeout(() => {
+        if (rec) rec.fading = true;
+        line.classList.add('fading');
+      }, FADE_MS);
       setTimeout(() => {
         if (line.parentNode) line.parentNode.removeChild(line);
       }, REMOVE_MS);
     },
 
     /** System line on the map chat HUD (not the sidebar message log). */
-    appendSystemChat(text, kind) {
+    appendSystemChat(text, kind, alert) {
       D.UI.appendChat({
+        alert,
         system: true,
         kind: kind || 'system',
         text: text || '',
@@ -1277,7 +1359,7 @@
         const forMe = !a.seat || a.seat === me;
         if (a.kind === 'under_attack' && forMe && !game.spectator) {
           D.UI.flashUnderAttack();
-          D.UI.appendSystemChat(a.text || 'We are under attack!', 'under_attack');
+          D.UI.appendSystemChat(a.text || 'We are under attack!', 'under_attack', a);
           // Optional: snap attention — do not force camera (annoying mid-fight)
           continue;
         }
@@ -1324,6 +1406,7 @@
      */
     resetMatchHud(game) {
       seenAlertIds.clear();
+      systemLines.clear();
       D.UI.showEliminatedBanner(game, false);
       const log = $('chat-hud-log');
       if (log) log.innerHTML = '';
