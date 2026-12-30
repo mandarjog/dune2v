@@ -948,6 +948,7 @@
           if (W.outer.escarp && W.outer.escarp.group.children[0]) probe.add(new THREE.Mesh(W.outer.escarp.group.children[0].geometry, W.outer.escarp.mat));
           add(handles.backdrop.sky.geometry, B.sky);
           add(handles.backdrop.horizon.geometry, B.hor);
+          if (D.AirGust) probe.add(D.AirGust.probe(THREE));
           if (D.FPCraft) probe.add(D.FPCraft.get(THREE, D.Game.me(g)).clone());
           const r = handles.renderer, prev = r.getRenderTarget();
           r.setRenderTarget(handles.composer.readBuffer);
@@ -1021,6 +1022,7 @@
       if (D.AirRuts) D.AirRuts.enter(THREE, { game, scene: S.scene, camera: S.camera, renderer: S.renderer, terrain: W.ground, fx: S.fx, sun: S.sun, units: S.units, breeze: S.breeze });
       if (D.AirSink) D.AirSink.enter(THREE, { scene: S.scene, camera: S.camera, ground: W.ground, U: W.U, sun: S.sun, hemi: S.hemi, dir, units: S.units, breeze: S.breeze });
       if (D.AirYard) D.AirYard.enter(THREE, { game, views: S.buildings, world: W, renderer: S.renderer, camera: S.camera, scene: S.scene, composer: S.composer });
+      if (D.AirGust) D.AirGust.enter(THREE, { game, world: W, scene: S.scene, camera: S.camera, weather: S.weather, sun: S.sun, hemi: S.hemi });
       return owner;
     },
 
@@ -1086,6 +1088,7 @@
       W.ground.kit.far.visible = true;
       W.ground.U.uFogOn.value = saved.fog;
       D.CmdUnits.end(0);
+      if (D.AirGust) D.AirGust.leave();
       if (D.AirSink) D.AirSink.leave();
       if (D.AirMen) D.AirMen.leave();
       if (D.AirWreck) D.AirWreck.leave();

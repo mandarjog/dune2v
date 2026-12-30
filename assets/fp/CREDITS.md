@@ -72,3 +72,4 @@ Soldier surfaces (kitcloth_arm.jpg, kitwear_arm.jpg) are baked from [Poly Haven]
 Loose stones (stones_nor.jpg, stones_arm.jpg and the shapes in js/fp/stones.js) are baked from [Poly Haven](https://polyhaven.com) models, CC0: namaqualand_boulder_03, namaqualand_boulder_04, namaqualand_boulder_05, namaqualand_boulder_06, namaqualand_boulders_01, namaqualand_rocks_01 and rock_07.
 
 Blowing sand in wind gusts seen from the ground (gust_sand.jpg) is generated.
+Blowing sand in wind gusts seen from the ornithopter (gust_air.jpg) is generated.
