@@ -303,7 +303,7 @@
     mat.customProgramCacheKey = () => 'cmd-soldier';
     clearThrough(mat, 'vTeam');
 
-    const clips = { carry: ['carry', 1, 0.2], ready: ['rifle-idle', 1, 0.5], ease: ['carry', 1, 0.8], run: ['rifle-run', 10], fire: ['rifle-fire', 3], die: ['death-d', 6] };
+    const clips = { carry: ['carry', 1, 0.2], ready: ['rifle-idle', 1, 0.5], ease: ['carry', 1, 0.8], run: ['rifle-run', 10], fire: ['rifle-fire', 3], die: ['death-d', 6], back: ['death-d', FALL.back.length], fore: ['death-a', FALL.fore.length] };
     const C = { dur: {}, sets: {} };
     for (const id in rigs) {
       const R = rigs[id];
@@ -338,10 +338,11 @@
         const a = mixer.clipAction(c);
         a.play();
         const start = name === 'die' ? 0.2 : 0;
-        C.dur[name] = c.duration - start;
+        const fall = FALL[name];
+        C.dur[name] = fall ? FALL_SECS : c.duration - start;
         set[name] = [];
         for (let f = 0; f < n; f++) {
-          a.time = fixed != null ? fixed * c.duration : name === 'die' ? start + ((c.duration - start - 0.05) * f) / (n - 1) : (c.duration * f) / n;
+          a.time = fall ? Math.min(c.duration - 0.05, fall[f]) : fixed != null ? fixed * c.duration : name === 'die' ? start + ((c.duration - start - 0.05) * f) / (n - 1) : (c.duration * f) / n;
           mixer.update(0);
           if (name === 'ease') {
             // A looser stance: weight shifted, chest turned and head looking aside.
@@ -366,6 +367,15 @@
             col.push(cc.r * k, cc.g * k, cc.b * k);
             team.push(t);
           });
+          let raise = 0;
+          if (fall) {
+            // Rest the body on the sand: the clip sinks it, and these men are drawn large.
+            const ys = [];
+            for (let i = 1; i < pos.length; i += 3) ys.push(pos[i]);
+            ys.sort((p, q) => p - q);
+            raise = Math.max(0, Math.min(0.22, 0.01 - ys[Math.floor(ys.length * 0.06)])) * ease(0.2, 0.7, f / (n - 1));
+            for (let i = 1; i < pos.length; i += 3) pos[i] += raise;
+          }
           const kit = (g, m, base, t) => {
             const o = pos.length / 3, p = g.attributes.position, q = g.attributes.normal;
             for (let i = 0; i < p.count; i++) {
@@ -374,11 +384,27 @@
               pos.push(v.x, v.y, v.z); nor.push(w.x, w.y, w.z); col.push(base.r, base.g, base.b); team.push(t); idx.push(o + i);
             }
           };
-          const held = name === 'die' && f > 1 ? new THREE.Matrix4().makeRotationY(0.6).setPosition(0.5, 0.05, 0) : rifle.matrixWorld;
+          let held = name === 'die' && f > 1 ? new THREE.Matrix4().makeRotationY(0.6).setPosition(0.5, 0.05, 0) : rifle.matrixWorld;
+          let hat = helm.matrixWorld;
+          if (fall) {
+            hat = new THREE.Matrix4().makeTranslation(0, raise, 0).multiply(helm.matrixWorld);
+            const hand = new THREE.Matrix4().makeTranslation(0, raise, 0).multiply(rifle.matrixWorld);
+            const lie = new THREE.Matrix4().makeRotationY(name === 'fore' ? 0.3 : -0.25).setPosition(name === 'fore' ? 0.6 : -0.75, 0.04, name === 'fore' ? -0.9 : 0.45);
+            if (f === 1) set[name].let = hand;
+            if (f < 2) held = hand;
+            else {
+              // The rifle leaves his hands and drops beside him.
+              const k = Math.min(1, (f - 1) / 4), p0 = new THREE.Vector3(), q0 = new THREE.Quaternion(), s0 = new THREE.Vector3(), p1 = new THREE.Vector3(), q1 = new THREE.Quaternion();
+              set[name].let.decompose(p0, q0, s0);
+              lie.decompose(p1, q1, new THREE.Vector3());
+              p0.x += (p1.x - p0.x) * k; p0.z += (p1.z - p0.z) * k; p0.y += (p1.y - p0.y) * k * k;
+              held = new THREE.Matrix4().compose(p0, q0.slerp(q1, k), s0);
+            }
+          }
           kit(rg, held, wood, 0);
           kit(bg, held, iron, 0);
-          kit(hg, helm.matrixWorld, hc, 0.55);
-          kit(brim, helm.matrixWorld, hc, 0.2);
+          kit(hg, hat, hc, 0.55);
+          kit(brim, hat, hc, 0.2);
           const g = new THREE.BufferGeometry();
           g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
           g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
@@ -746,8 +772,194 @@
   const MAN = 4.3;
   let made = 0;
 
+  // ---------- squads seen from the command camera ----------
+  // Each man keeps his own place on the ground and turns where he stands, so a squad
+  // that changes course does not wheel about its middle. Brief shoves neither turn
+  // the men nor throw them in and out of a run.
+  const FALL_SECS = 1.05;
+  // Moments of the two death clips, spaced over the part in which the body goes down.
+  const FALL = {
+    back: [0.3, 0.5, 0.72, 0.86, 0.95, 1.02, 1.08, 1.14, 1.2, 1.27, 1.36, 1.6],
+    fore: [1.6, 1.85, 2.1, 2.35, 2.7, 3.05, 3.22, 3.34, 3.45, 3.56, 3.68, 3.95],
+  };
+  const wrap = (a) => { a = (a + Math.PI) % (Math.PI * 2); return (a < 0 ? a + Math.PI * 2 : a) - Math.PI; };
+  const yawOf = (dx, dz) => Math.atan2(-dx, -dz);
+  const PERMS = [null, [[0]], [[0, 1], [1, 0]], [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]];
+  let frameNo = 0;
+
+  /** Stand every man in his slot of the formation. */
+  function muster(C, x, z, yaw) {
+    const sp = C.s * 1.15, c = Math.cos(yaw), s = Math.sin(yaw);
+    const Q = (C.q = { x, z, vx: 0, vz: 0, run: false, go: 0, dwell: 1, aim: 0, head: yaw, lay: yaw, want: yaw, held: 0, seen: frameNo, top: 7, men: [] });
+    C.men.forEach((m, i) => {
+      const id = (m.look ? m.look[3] * 977 : 3) + i * 13 + 1;
+      const ox = (m.x * c + m.z * s) * sp, oz = (-m.x * s + m.z * c) * sp;
+      Q.men.push({ ox, oz, tx: ox, tz: oz, yaw: yaw + m.yaw, rate: 7 + hash(id, 21) * 3, lag: hash(id, 22) * 0.12, dx: 0, dz: 0, hull: null, side: 0, step: 0, id });
+    });
+    return Q;
+  }
+
+  /** Give each man the nearest slot of the formation laid along a new course. */
+  function reform(C, Q, yaw) {
+    const sp = C.s * 1.15, c = Math.cos(yaw), s = Math.sin(yaw), n = C.men.length;
+    Q.lay = yaw;
+    if (n < 2 || !PERMS[n]) return;
+    const S = C.men.map((m) => [(m.x * c + m.z * s) * sp, (-m.x * s + m.z * c) * sp]);
+    let best = null, low = Infinity;
+    for (const P of PERMS[n]) {
+      let d = 0;
+      for (let i = 0; i < n; i++) d += Math.hypot(S[P[i]][0] - Q.men[i].ox, S[P[i]][1] - Q.men[i].oz);
+      if (d < low) (low = d), (best = P);
+    }
+    for (let i = 0; i < n; i++) (Q.men[i].tx = S[best[i]][0]), (Q.men[i].tz = S[best[i]][1]);
+  }
+
+  /** Advance a living squad. `top` is its usual full speed, `face` the yaw its unit looks along. */
+  function march(C, dt, x, z, mps, top, face, aiming) {
+    let Q = C.q;
+    if (!Q || Math.hypot(x - Q.x, z - Q.z) > 12 + mps * dt) Q = muster(C, x, z, face);
+    const mx = x - Q.x, mz = z - Q.z;
+    Q.x = x; Q.z = z; Q.top = top;
+    if (dt > 0) {
+      const k = 1 - Math.exp(-dt / 0.1);
+      Q.vx += (mx / dt - Q.vx) * k;
+      Q.vz += (mz / dt - Q.vz) * k;
+      const net = Math.hypot(Q.vx, Q.vz);
+      Q.aim = aiming ? 1.5 : Math.max(0, Q.aim - dt);
+      Q.dwell += dt;
+      // Net progress counts: a squad jostled back and forth is not running anywhere.
+      const moving = Q.run ? (mps > top * 0.2 && net > top * 0.15) || net > top * 0.35 : mps > top * 0.35 && net > top * 0.3;
+      Q.go = moving === Q.run ? 0 : Q.go + dt;
+      if (Q.go > (Q.run ? 0.25 : 0.05) && Q.dwell > 0.4) (Q.run = !Q.run), (Q.go = 0), (Q.dwell = 0);
+
+      let want = Q.head;
+      if (Q.run && net > top * 0.35) want = yawOf(Q.vx, Q.vz);
+      else if (!Q.run) want = face;
+      if (Math.abs(wrap(want - Q.head)) < 0.7) (Q.head = want), (Q.held = 0);
+      else {
+        // A sharp change of course must hold for a moment before the men follow it.
+        Q.held = Math.abs(wrap(want - Q.want)) < 0.8 ? Q.held + dt : dt;
+        Q.want = want;
+        if (Q.held > (Q.aim > 0 ? (Q.run ? 0.2 : 0.12) : 0.04)) (Q.head = want), (Q.held = 0);
+      }
+      if (Q.run && Q.dwell > 0.8 && net > top * 0.5 && Math.abs(wrap(Q.head - Q.lay)) > 1.2) reform(C, Q, Q.head);
+      for (let i = 0; i < Q.men.length; i++) {
+        const M = Q.men[i], m = C.men[i];
+        // Men close up on their course while running and keep their own stance at rest.
+        const to = Q.head + m.yaw * (Q.run ? 0.3 : Q.aim > 0 ? 0.4 : 1);
+        const d = wrap(to - M.yaw), lim = Math.min(M.rate, Math.abs(d) * 10 + 0.8) * dt;
+        M.yaw = wrap(M.yaw + Math.max(-lim, Math.min(lim, d)));
+        if (Q.run) {
+          const ex = M.tx - M.ox, ez = M.tz - M.oz, e = Math.hypot(ex, ez);
+          if (e > 1e-3) {
+            const g = Math.min(1, (Math.min(e * 1.5, net * 0.2) * dt) / e);
+            M.ox += ex * g; M.oz += ez * g;
+          }
+        }
+      }
+    }
+    C.anim = Q.run ? 'run' : Q.aim > 0 ? 'fire' : 'carry';
+    // The baked stride carries a man about 3 of his own meters a second.
+    return Q.run ? Math.max(0.45, Math.min(1.7, Math.max(mps, Math.hypot(Q.vx, Q.vz)) / (3 * C.s))) : 1;
+  }
+
+  // Hulls drawn in the last frame, which men on foot step around.
+  let hulls = [], hullN = 0, was = [], wasN = 0;
+  const nearH = [], dodgeTo = [0, 0], PAD = 1.1, ROAM = 6;
+  function noteHull(o, C) {
+    const H = hulls[hullN] || (hulls[hullN] = {});
+    hullN++;
+    const I = C.K.info, a = o.rotation.y;
+    H.id = C; H.x = o.position.x; H.z = o.position.z; H.c = Math.cos(a); H.s = Math.sin(a);
+    H.w = (I.half || 1.5) * C.s; H.l = I.len * 0.5 * C.s; H.r = Math.hypot(H.w, H.l);
+  }
+  function swapHulls() {
+    const t = was; was = hulls; wasN = hullN; hulls = t; hullN = 0;
+  }
+  /** The way out for a man whose place (hx, hz) lies inside one of the first n near hulls. */
+  function aside(M, hx, hz, n, out, vx = 0, vz = 0) {
+    out[0] = out[1] = 0;
+    let kept = null;
+    for (let i = 0; i < n; i++) {
+      const H = nearH[i], rx = hx - H.x, rz = hz - H.z;
+      const lx = rx * H.c - rz * H.s, lz = rx * H.s + rz * H.c;
+      const w = H.w + PAD, l = H.l + PAD, mine = M.hull === H.id, slack = mine ? 0.6 : 0;
+      if (Math.abs(lx) > w + slack || Math.abs(lz) > l + slack) continue;
+      // Leave by the nearest side, judged from where he stands now, and keep to it.
+      const cx = M.dx * H.c - M.dz * H.s, cz = M.dx * H.s + M.dz * H.c;
+      const cost = [w - lx + Math.max(0, -cx), w + lx + Math.max(0, cx), l - lz + Math.max(0, -cz), l + lz + Math.max(0, cz)];
+      // On the move, step aside across the line of travel.
+      const sp = Math.hypot(vx, vz);
+      if (sp > 1) {
+        const ax = Math.abs(vx * H.c - vz * H.s) / sp, az = Math.abs(vx * H.s + vz * H.c) / sp;
+        cost[0] += ax * 5; cost[1] += ax * 5; cost[2] += az * 5; cost[3] += az * 5;
+      }
+      let side = 0;
+      for (let j = 1; j < 4; j++) if (cost[j] < cost[side]) side = j;
+      if (mine && cost[M.side] < cost[side] + 3) side = M.side;
+      const px = side === 0 ? w - lx : side === 1 ? -w - lx : 0, pz = side === 2 ? l - lz : side === 3 ? -l - lz : 0;
+      if (Math.abs(px) + Math.abs(pz) > ROAM + (mine ? 1.5 : 0)) continue;
+      out[0] = px * H.c + pz * H.s; out[1] = -px * H.s + pz * H.c;
+      kept = H.id; M.side = side;
+      break;
+    }
+    M.hull = kept;
+    return out;
+  }
+  function dodge(Q, dt) {
+    let n = 0;
+    for (let i = 0; i < wasN; i++) {
+      const H = was[i], r = H.r + 8;
+      if (Math.abs(H.x - Q.x) < r && Math.abs(H.z - Q.z) < r) nearH[n++] = H;
+    }
+    for (let i = 0; i < Q.men.length; i++) {
+      const M = Q.men[i];
+      if (!n && !M.dx && !M.dz) { M.step = 0; M.hull = null; continue; }
+      // Look a little ahead so he is clear before he reaches the hull.
+      const ax = Q.run ? Q.vx : 0, az = Q.run ? Q.vz : 0, hx = Q.x + M.ox, hz = Q.z + M.oz;
+      aside(M, hx, hz, n, dodgeTo, ax, az);
+      if (!M.hull && Q.run) aside(M, hx + ax * 0.3, hz + az * 0.3, n, dodgeTo, ax, az);
+      const ex = dodgeTo[0] - M.dx, ez = dodgeTo[1] - M.dz, e = Math.hypot(ex, ez);
+      let sp = 0;
+      if (e < 0.02) (M.dx = dodgeTo[0]), (M.dz = dodgeTo[1]);
+      else if (dt > 0) {
+        sp = Math.min(e * 7, Math.max(7, Q.top * 1.2));
+        const g = Math.min(1, (sp * dt) / e);
+        M.dx += ex * g; M.dz += ez * g;
+      }
+      M.step += ((sp > 2.5 ? 1 : 0) - M.step) * Math.min(1, dt * 8);
+    }
+  }
+
+  /** Choose how each man of a fallen squad goes down, clear of his fellows. */
+  function fell(C, Q) {
+    const n = C.men.length, len = 1.3 * C.s, ends = [], TW = [0.25, -0.3, 0.75, -0.8];
+    const speed = Q.run ? Math.hypot(Q.vx, Q.vz) : 0;
+    for (let i = 0; i < n; i++) {
+      const M = Q.men[i], m = C.men[i], x = M.ox + M.dx, z = M.oz + M.dz;
+      const fore = hash(M.id, 23) < (speed > 0 ? 0.85 : 0.4), flip = hash(M.id, 24) < 0.5 ? 1 : -1;
+      let best = null, low = Infinity;
+      for (let c = 0; c < 8; c++) {
+        const f = c < 4 ? fore : !fore, twist = TW[c & 3] * flip;
+        const a = M.yaw + twist + (f ? 0 : Math.PI), ex = x - Math.sin(a) * len, ez = z - Math.cos(a) * len;
+        let cost = Math.abs(twist) * 2 + (c < 4 ? 0 : speed > 0 ? 6 : 2.5);
+        for (let j = 0; j < n; j++) if (j !== i) {
+          const O = Q.men[j];
+          cost += Math.max(0, len - Math.hypot(ex - O.ox - O.dx, ez - O.oz - O.dz)) * 2;
+          if (ends[j]) cost += Math.max(0, len - Math.hypot(ex - ends[j][0], ez - ends[j][1])) * 2;
+        }
+        if (cost < low) (low = cost), (best = { clip: f ? 'fore' : 'back', twist, ex, ez });
+      }
+      ends.push([best.ex, best.ez]);
+      const carry = best.clip === 'fore' && speed > 0 ? Math.min(speed * 0.22, 3.5) / speed : 0;
+      M.fall = { clip: best.clip, twist: best.twist, at: i ? m.delay * 0.6 + M.lag * 2 : 0, secs: FALL_SECS * (0.85 + hash(M.id, 25) * 0.35), cx: Q.vx * carry, cz: Q.vz * carry };
+    }
+    Q.was = C.anim;
+  }
+
   D.CmdUnits = {
     MAN,
+    squad: { muster, march, fell, aside, nearH, FALL, FALL_SECS },
     init(three, sc) {
       if (group) return;
       THREE = three; scene = sc;
@@ -836,6 +1048,7 @@
     end(dt) {
       burnClock.value = (burnClock.value + dt) % 1000;
       aliveN = 0; wrecksSeen = wreckN; wreckN = 0;
+      if (!air && (hullN || dt > 0)) swapHulls(), frameNo++;
       drawn.U.uT.value = (drawn.U.uT.value + dt) % 1000;
       for (const b of batches) b.end();
       if (D.AirMen) D.AirMen.end();
@@ -849,6 +1062,17 @@
 
     animate(v, dt, mps, aiming) {
       const C = v.obj.crowd;
+      if (!air && v.u) {
+        const u = v.u, g = D.Loop && D.Loop.game, def = D.config.units[u.type];
+        const pace = g && !g.replay ? Math.max(0.25, Math.min(3, Number(g.speedMult) || 1)) : 1;
+        const p = v.obj.position, face = D.FPFrame.yaw(u.facing || 0);
+        // Back in view after a while: start afresh where the squad now stands.
+        if (C.q && frameNo - C.q.seen > 3) C.q = null;
+        const rate = march(C, Math.max(0, dt), p.x, p.z, mps, ((def && def.speed) || 0.7) * 10 * pace, face, aiming);
+        C.q.seen = frameNo;
+        for (let i = 0; i < C.men.length; i++) C.men[i].t += Math.max(0, dt) * (C.q.men[i].step > 0.5 && !C.q.run ? 0.7 : rate);
+        return;
+      }
       C.anim = mps > 0.5 ? 'run' : aiming ? 'fire' : 'carry';
       const rate = C.anim === 'run' ? Math.max(0.8, Math.min(1.8, mps / (4.5 * (air ? AIR_MAN * 1.3 : MAN) * 0.6))) : 1;
       // The first frame after the loop restarts can run slightly backwards; a negative clock has no pose.
@@ -894,6 +1118,7 @@
         const A = alive[aliveN] || (alive[aliveN] = [0, 0, 0]);
         A[0] = o.position.x; A[1] = o.position.z; A[2] = C.K ? v.info.len * 0.45 : 4;
         aliveN++;
+        if (C.K) noteHull(o, C);
       }
     }
     if (C.K) {
@@ -936,6 +1161,10 @@
       }
       return;
     }
+    if (!air && !C.owner) {
+      if (!v.held && !v.aloft && !v.fallen) return drawSquad(v, o, C, dt);
+      C.q = null;
+    }
     if (C.dead >= 0) C.dead += dt;
     const name = C.dead >= 0 ? 'die' : C.anim;
     const list = C.set[name], dur = crowd.dur[name];
@@ -959,6 +1188,68 @@
       }
       (name === 'carry' ? C.set[m.stand][0] : list[f]).add(tmp, C.col, name === 'die' ? 0.5 : air ? 0.9 : 1.1, m.look);
       if (name !== 'die' && !v.aloft) drawn.foot.add(tmp.makeScale(k * 1.2, 1, k * 1.2).setPosition(x, o.position.y + 0.3, z));
+    }
+  }
+  let fE, fQ, fQ2, fUp, fN, fM;
+  function drawSquad(v, o, C, dt) {
+    const p = o.position;
+    let Q = C.q;
+    if (!Q) Q = muster(C, p.x, p.z, o.rotation.y);
+    const dead = C.dead >= 0;
+    if (dead) {
+      C.dead += Math.max(0, dt);
+      if (!Q.was) (Q.y0 = p.y), fell(C, Q);
+      if (!fE) (fE = new THREE.Euler()), (fQ = new THREE.Quaternion()), (fQ2 = new THREE.Quaternion()), (fUp = new THREE.Vector3(0, 1, 0)), (fN = new THREE.Vector3()), (fM = new THREE.Matrix4());
+      // The slope view.js laid the squad on.
+      const e = o.matrixWorld.elements;
+      fN.set(e[4], e[5], e[6]).normalize();
+      if (fN.y < 0.9) fN.set(0, 1, 0);
+    } else dodge(Q, Math.max(0, dt));
+    for (let i = 0; i < C.men.length; i++) {
+      const m = C.men[i], M = Q.men[i], k = C.s * m.k;
+      let ox = M.ox + M.dx, oz = M.oz + M.dz;
+      const F = dead ? M.fall : null, t = F ? (C.dead - F.at) / F.secs : -1;
+      if (t < 0) {
+        const name = dead ? Q.was : M.step > 0.5 ? 'run' : C.anim;
+        const list = C.set[name];
+        const f = Math.floor(((m.t / crowd.dur[name]) % 1) * list.length) % list.length;
+        const y = dead ? p.y - (fN.x * ox + fN.z * oz) / fN.y : p.y;
+        tmp2.makeRotationY(M.yaw).scale(V3(k));
+        tmp.multiplyMatrices(tilt, tmp2).setPosition(p.x + ox, y, p.z + oz);
+        (name === 'carry' ? C.set[m.stand][0] : list[f]).add(tmp, C.col, 1.1, m.look);
+        drawn.foot.add(tmp.makeScale(k * 1.2, 1, k * 1.2).setPosition(p.x + ox, y + 0.3, p.z + oz));
+        continue;
+      }
+      const list = C.set[F.clip], u = Math.min(1, t);
+      const f = Math.min(list.length - 1, Math.floor(u * list.length));
+      const down = ease(0.15, 0.9, u), slide = 1 - (1 - u) * (1 - u);
+      ox += F.cx * slide; oz += F.cz * slide;
+      const yaw = M.yaw + F.twist * ease(0, 0.7, u);
+      const y = p.y - (fN.x * ox + fN.z * oz) / fN.y;
+      // Lean off the camera's tilt and onto the slope as he goes down.
+      fQ.setFromUnitVectors(fUp, fN);
+      fQ2.setFromEuler(fE.set(-0.5 * (1 - down), 0, 0));
+      fQ.slerp(fQ2, 1 - down);
+      fM.makeRotationFromQuaternion(fQ);
+      tmp2.makeRotationY(yaw).scale(V3(k));
+      tmp.multiplyMatrices(fM, tmp2).setPosition(p.x + ox, y, p.z + oz);
+      list[f].add(tmp, C.col, 1.1 - 0.6 * ease(0, 1, (C.dead - F.at) / 1.6), m.look);
+      // Shade stays under the body until it sinks away.
+      const left = 1 - Math.min(1, Math.max(0, (Q.y0 - p.y) / 1.2));
+      if (left > 0.05) {
+        const mid = (F.clip === 'fore' ? -0.75 : 0.6) * down;
+        tmp2.makeRotationY(yaw).multiply(tmp.makeTranslation(0, 0.3 / k, mid)).scale(V3(1).set((1.2 - 0.35 * down) * left, 1, (1.2 + 0.8 * down) * left));
+        fM.makeRotationFromQuaternion(fQ.setFromUnitVectors(fUp, fN)).scale(V3(k));
+        drawn.foot.add(tmp.multiplyMatrices(fM, tmp2).setPosition(p.x + ox, y, p.z + oz));
+      }
+    }
+    if (!dead && v.parts && v.parts.muzzle) {
+      // Shots leave from the first man, wherever he stands.
+      const M = Q.men[0], c = Math.cos(o.rotation.y), s = Math.sin(o.rotation.y);
+      const wx = M.ox + M.dx - Math.sin(M.yaw) * MAN, wz = M.oz + M.dz - Math.cos(M.yaw) * MAN;
+      const mz = v.parts.muzzle;
+      mz.position.x = wx * c - wz * s; mz.position.z = wx * s + wz * c;
+      mz.updateMatrixWorld(true);
     }
   }
   function V3(k) {
