@@ -45,7 +45,7 @@
     if (!D.Combat || !D.Combat.findHostileInRadius) return false;
     const t = D.Combat.findHostileInRadius(game, u, null);
     if (!t) return false;
-    setOrder(u, { type: 'attack', targetId: t.id });
+    chooseTarget(game, u, t);
     return true;
   }
 
@@ -128,13 +128,25 @@
         const key = o.id + ':' + target.id;
         if (seen.has(key)) continue;
         seen.add(key);
-        setOrder(o, { type: 'attack', targetId: target.id });
+        chooseTarget(game, o, target);
         q.push({ u: o, target });
         group[i] = null;
         took = true;
         left--;
       }
-      if (took) byOwner.set(u.owner, group.filter(Boolean));
+      if (took) {
+        // Single player: the unit that called its friends in joins the fight.
+        // Left on attack-move it drives on through the enemy and drags the battle along.
+        if (u.order && u.order.type === 'attack-move' && ownOrders(game)) {
+          chooseTarget(game, u, target);
+          const at = group.indexOf(u);
+          if (at >= 0) {
+            group[at] = null;
+            left--;
+          }
+        }
+        byOwner.set(u.owner, group.filter(Boolean));
+      }
     }
   }
 
@@ -689,6 +701,191 @@
     return false;
   }
 
+  // Self-chosen attack orders in single player -> the tick they may next look for a spot.
+  const chosen = new WeakMap();
+
+  function chooseTarget(game, u, target) {
+    const order = { type: 'attack', targetId: target.id };
+    setOrder(u, order);
+    if (ownOrders(game)) chosen.set(order, -99);
+  }
+
+  /**
+   * Single player: send a chaser to a free spot on the near side of its
+   * target, clear of parked friends and a little further from enemies, so it
+   * drives there once instead of parking inside a friend and shuffling out.
+   */
+  function takeSpot(game, u, order, target, tc, range) {
+    const def = D.config.units[u.type];
+    if (def.weapon.minRange > 0) return false;
+    // Two units hunting each other would circle; let them meet head on.
+    if (target.order && target.order.type === 'attack' && target.order.targetId === u.id) return false;
+    const veh = def.kind === 'vehicle', gap = 0.95, lim = range + 3;
+    const near = [];
+    for (const o of game.units) {
+      if (o === u || o.hp <= 0) continue;
+      let x = o.x, y = o.y;
+      const s = o.order && o.order.post;
+      if (s && !s.held && !s.lost) {
+        x = s.tx + s.ox;
+        y = s.ty + s.oy;
+      } else if (o.path && o.path.length) continue;
+      if (Math.abs(x - tc.x) > lim || Math.abs(y - tc.y) > lim) continue;
+      const ov = D.config.units[o.type].kind === 'vehicle';
+      let g = veh && ov ? gap : veh || ov ? gap * 0.7 : gap * 0.6;
+      if (o.owner !== u.owner) g = Math.max(g, veh && ov ? 1.6 : 1.0);
+      near.push({ x, y, g2: g * g });
+    }
+    const free = (x, y) => {
+      for (const n of near) if ((n.x - x) ** 2 + (n.y - y) ** 2 < n.g2) return false;
+      return true;
+    };
+    const a0 = Math.atan2(u.y - tc.y, u.x - tc.x);
+    const sg = u.id % 2 ? 1 : -1;
+    let best = null, cost0 = Infinity;
+    for (let ring = 0; ring < 2; ring++) {
+      const r = range - 0.15 - ring * gap * 0.9;
+      if (r < 1.2) break;
+      const da = (gap * 0.5) / r;
+      for (let k = 0; k * da <= 1.2; k++) {
+        const cost = k * da * r + ring * 1.2;
+        if (cost >= cost0) break;
+        for (let side = 0; side < (k ? 2 : 1); side++) {
+          const a = a0 + (side ? -sg : sg) * k * da;
+          const x = tc.x + Math.cos(a) * r, y = tc.y + Math.sin(a) * r;
+          if (free(x, y) && clearLine(game.map, u.x, u.y, x, y)) {
+            best = { x, y };
+            cost0 = cost;
+            break;
+          }
+        }
+      }
+    }
+    if (!best) return false;
+    u.path = [best];
+    order.post = { ox: best.x - tc.x, oy: best.y - tc.y, tx: tc.x, ty: tc.y, held: false, at: game.tick | 0, idle: 0, auto: true };
+    return true;
+  }
+
+  /**
+   * Single player upkeep of a self-chosen attack. Returns true when the unit
+   * is done for this tick.
+   */
+  function tendFight(game, u, order, target, tc, range, dist) {
+    const tick = game.tick | 0;
+    // Leave the layout of an ordered group attack undisturbed.
+    const held = target.order && target.order.post;
+    if (held && !held.auto) {
+      if (order.post) {
+        delete order.post;
+        u.path = [];
+      }
+      return false;
+    }
+    // Another enemy is already in reach: fight that one here rather than
+    // driving on through the opposing line.
+    if (dist > range && (tick + u.id) % 5 === 0) {
+      const c = D.Combat.findHostileInRadius(game, u, 'weapon');
+      if (c && c.tileW == null) {
+        delete order.post;
+        order.targetId = c.id;
+        u.path = [];
+        return true;
+      }
+    }
+    const s = order.post;
+    if (s) {
+      // The spot is fixed ground. If the target leaves, chase the ordinary way.
+      if (s.held ? dist > range : Math.hypot(tc.x - s.tx, tc.y - s.ty) > 0.6) {
+        delete order.post;
+        u.path = [];
+        chosen.set(order, tick);
+      }
+      return false;
+    }
+    if (dist > range && dist < range + 2.5 && tick - chosen.get(order) > 30) {
+      chosen.set(order, tick);
+      return takeSpot(game, u, order, target, tc, range);
+    }
+    return false;
+  }
+
+  // Easing steps still owed from the last separation pass, per game.
+  const easing = new WeakMap();
+
+  /** One tick of easing apart. A fighter is never eased out of range of its target. */
+  function easeStep(game, e) {
+    const u = e.u;
+    if (u.hp <= 0 || u.order !== e.order || (u.path && u.path.length)) return;
+    let nx = u.x + e.dx, ny = u.y + e.dy;
+    const t = e.t;
+    if (t) {
+      if (t.hp <= 0) return;
+      const tc = t.tileW != null ? D.Entities.buildingCenter(t) : t;
+      const dist = Math.hypot(u.x - tc.x, u.y - tc.y);
+      if (dist > e.range) return;
+      const lim = Math.max(dist, e.range - 0.05);
+      const nd = Math.hypot(nx - tc.x, ny - tc.y);
+      if (nd > lim) {
+        nx = tc.x + ((nx - tc.x) / nd) * lim;
+        ny = tc.y + ((ny - tc.y) / nd) * lim;
+      }
+    }
+    if (game.wrecks && !game.wrecks.free(u, nx, ny)) return;
+    if (D.Map.isWalkable(game.map, Math.floor(nx), Math.floor(ny))) {
+      u.x = nx;
+      u.y = ny;
+    }
+  }
+
+  /**
+   * Single player, every side alike: spread each separation push over the
+   * three ticks until the next pass, at about driving pace, so nobody jumps.
+   * At the edge of weapon range the outward part of a push turns sideways
+   * along the firing line, which ends the shove-out-and-drive-back shuffle.
+   */
+  function easeApart(game, list, pushX, pushY, dt) {
+    const owed = [];
+    for (let i = 0; i < list.length; i++) {
+      let px = pushX[i], py = pushY[i];
+      if (px === 0 && py === 0) continue;
+      const u = list[i];
+      if (u.pilot || D.Combat.isImmobile(u)) continue;
+      const order = u.order;
+      if (order && order.post) continue;
+      const len = Math.hypot(px, py);
+      const cap = Math.min(1.4, Math.max(0.5, D.Orders.speedOf(game, u))) * dt;
+      const step = Math.min(cap, len * 0.12);
+      px *= step / len;
+      py *= step / len;
+      const e = { u, order, dx: px, dy: py, t: null, range: 0 };
+      if (order && order.type === 'attack') {
+        const t = D.Entities.getById(game, order.targetId);
+        const def = D.config.units[u.type];
+        if (t && t.hp > 0 && def && def.weapon) {
+          const tc = t.tileW != null ? D.Entities.buildingCenter(t) : t;
+          const range = def.weapon.range;
+          const dist = Math.hypot(u.x - tc.x, u.y - tc.y);
+          // Waiting for a path to chase: don't drift further out meanwhile.
+          if (dist > range) continue;
+          e.t = t;
+          e.range = range;
+          if (dist > 1e-6 && Math.hypot(u.x + px * 3 - tc.x, u.y + py * 3 - tc.y) > range - 0.05) {
+            const rx = (u.x - tc.x) / dist, ry = (u.y - tc.y) / dist;
+            const side = -px * ry + py * rx, out = px * rx + py * ry;
+            const sg = Math.abs(side) > step * 0.05 ? Math.sign(side) : u.id % 2 ? 1 : -1;
+            const s = sg * Math.min(step, Math.abs(side) + Math.max(0, out) * 0.7);
+            e.dx = -ry * s;
+            e.dy = rx * s;
+          }
+        }
+      }
+      easeStep(game, e);
+      owed.push(e);
+    }
+    easing.set(game, owed);
+  }
+
   /**
    * Soft separation for units that are not actively pathing.
    * - Never push units that still have a path (fights followPath / vibration).
@@ -700,12 +897,22 @@
   function applySeparation(game, dt) {
     const units = game.units;
     if (!units || units.length < 2) return;
-    if ((game.tick | 0) % 3 !== 0) return;
+    if ((game.tick | 0) % 3 !== 0) {
+      const owed = easing.get(game);
+      if (owed && owed.length) {
+        if (ownOrders(game)) for (const e of owed) easeStep(game, e);
+        else easing.delete(game);
+      }
+      return;
+    }
+    const ease = !!(D.Combat && D.Entities) && ownOrders(game);
+    if (ease) easing.delete(game);
 
+    // Gentle easing settles closer than a hard shove, so it starts a little wider.
     const r =
-      (D.config.path && D.config.path.separationRadius) != null
+      ((D.config.path && D.config.path.separationRadius) != null
         ? D.config.path.separationRadius
-        : 0.65;
+        : 0.65) * (ease ? 1.4 : 1);
     const strength =
       (D.config.path && D.config.path.separationStrength) != null
         ? D.config.path.separationStrength
@@ -758,8 +965,13 @@
             if (j <= i) continue;
             const b = list[j];
             if (a.owner !== b.owner) continue;
-            const dx = b.x - a.x;
-            const dy = b.y - a.y;
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            // Two units on the very same spot would otherwise stay merged.
+            if (ease && dx * dx + dy * dy < 1e-8) {
+              dx = Math.cos(b.id * 2.4) * 0.01;
+              dy = Math.sin(b.id * 2.4) * 0.01;
+            }
             const d2 = dx * dx + dy * dy;
             if (d2 >= r2 || d2 < 1e-8) continue;
             const d = Math.sqrt(d2);
@@ -775,6 +987,7 @@
         }
       }
     }
+    if (ease) return easeApart(game, list, pushX, pushY, dt);
     for (let i = 0; i < n; i++) {
       if (pushX[i] === 0 && pushY[i] === 0) continue;
       const u = list[i];
@@ -1735,8 +1948,7 @@
       if (D.Crash && D.Pilot) for (const u of game.units) if (u.pilot && u.hp > 0) D.Crash.begin(game, u);
       afoot = false;
       if (D.Pilot && D.Pilot.beginFoot) for (const u of game.units) if (u.pilot && u.hp > 0) { D.Pilot.beginFoot(game, u); afoot = true; }
-      posts = false;
-      for (const u of game.units) if (u.order && u.order.post) { posts = ownOrders(game); break; }
+      posts = !!(D.Combat && D.Entities && game.map) && ownOrders(game);
 
       for (const u of game.units) {
         if (u.hp <= 0) continue;
@@ -2010,6 +2222,7 @@
           const def = D.config.units[u.type];
           const range = def && def.weapon ? def.weapon.range : 1;
           const dist = Math.hypot(u.x - tc.x, u.y - tc.y);
+          if (posts && (chosen.has(order) || (order.post && order.post.auto)) && tendFight(game, u, order, target, tc, range, dist)) continue;
           if (order.post) {
             if (posts && holdPost(game, u, order, tc, range, dist, dt, () => repaths++ < maxRepaths)) continue;
             // Driving began: hand the chase back to the ordinary rules.
