@@ -158,10 +158,12 @@
     uniform vec4 uHullB[${HULLS}]; // half length, half width
     const float TOPS[16] = float[16](${TOPS.map((t) => t.toFixed(3)).join(', ')});
     float kTop() { return TOPS[int(iForm.x + 0.5)]; }
+    uniform vec4 uSink[2]; // quicksand (D.FPWorm): centre, radius, strength
+    float sKept() { float k = 1.0; for (int i = 0; i < 2; i++) if (uSink[i].w > 0.0) k *= 1.0 - uSink[i].w * (1.0 - smoothstep(uSink[i].z * 0.85, uSink[i].z * 1.25, distance(iPos.xz, uSink[i].xy))); return k; }
     float kShow() {
       float R = min(iGnd.w * uEye.w, ${FAR.toFixed(1)});
       float d = distance(iPos.xyz, cameraPosition);
-      return (1.0 - smoothstep(R * 0.55, R, d)) * smoothstep(0.8, 2.5, d);
+      return (1.0 - smoothstep(R * 0.55, R, d)) * smoothstep(0.8, 2.5, d) * sKept();
     }
     float kCrush() {
       float c = 0.0;
@@ -310,7 +312,7 @@
 
   function create(THREE, scene, camera, sun, group) {
     const vecs = () => ({ value: Array.from({ length: HULLS }, () => new THREE.Vector4()) });
-    const U = { uEye: { value: new THREE.Vector4(0, 0, 0, 1) }, uSun: { value: new THREE.Vector4(1, 0, 1, 0.3) }, uWind: { value: new THREE.Vector4(1, 0, 0, 0) }, uHullA: vecs(), uHullB: vecs() };
+    const U = { uEye: { value: new THREE.Vector4(0, 0, 0, 1) }, uSun: { value: new THREE.Vector4(1, 0, 1, 0.3) }, uWind: { value: new THREE.Vector4(1, 0, 0, 0) }, uHullA: vecs(), uHullB: vecs(), uSink: (D.FPScatter && D.FPScatter.sunk) || { value: new Float32Array(8) } };
     const data = new Float32Array(MAX * STRIDE);
     const buf = new THREE.InstancedInterleavedBuffer(data, STRIDE).setUsage(THREE.DynamicDrawUsage);
     const quad = (rows) => {

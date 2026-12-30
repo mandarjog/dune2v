@@ -143,7 +143,9 @@ const SMALL = 0.12;
     // The larger stones of the terrain carry a seed above 2 and are seen from farther off.
     float sFar() { return step(1.5, iForm.w); }
     float sReach() { return sFar() > 0.5 ? clamp(iPos.w * 420.0, 70.0, 240.0) / uLens : min(uEye.w, clamp(iPos.w * 230.0, 16.0, 64.0)); }
-    float sShow() { float R = sReach(); return 1.0 - smoothstep(R * mix(0.6, 0.75, sFar()), R, distance(iPos.xyz, uEye.xyz)); }
+    uniform vec4 uSink[2]; // quicksand (D.FPWorm): centre, radius, strength
+    float sKept() { float k = 1.0; for (int i = 0; i < 2; i++) if (uSink[i].w > 0.0) k *= 1.0 - uSink[i].w * (1.0 - smoothstep(uSink[i].z * 0.85, uSink[i].z * 1.25, distance(iPos.xz, uSink[i].xy))); return k; }
+    float sShow() { float R = sReach(); return (1.0 - smoothstep(R * mix(0.6, 0.75, sFar()), R, distance(iPos.xyz, uEye.xyz))) * sKept(); }
     float sSeed() { return fract(iForm.w); }
     // Flatter stones take the slab-like scans.
     float sKind() {

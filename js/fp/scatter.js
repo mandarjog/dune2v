@@ -185,12 +185,15 @@
     return g;
   }
 
+  const SINK = { value: new Float32Array(8) };
   const COMMON = `
     attribute vec4 iPos; attribute vec4 iForm; attribute vec4 iMix; attribute vec4 iGnd;
     uniform vec4 uEye; // camera position, and how far the set is gathered
     float sReach() { return min(uEye.w, clamp(iPos.w * 230.0, 16.0, ${REACH.toFixed(1)})); }
     // 1 near the camera, easing to 0 before the stone gets small enough to shimmer.
-    float sShow() { float R = sReach(); return 1.0 - smoothstep(R * 0.6, R, distance(iPos.xyz, uEye.xyz)); }
+    uniform vec4 uSink[2]; // quicksand (D.FPWorm): centre, radius, strength
+    float sKept() { float k = 1.0; for (int i = 0; i < 2; i++) if (uSink[i].w > 0.0) k *= 1.0 - uSink[i].w * (1.0 - smoothstep(uSink[i].z * 0.85, uSink[i].z * 1.25, distance(iPos.xz, uSink[i].xy))); return k; }
+    float sShow() { float R = sReach(); return (1.0 - smoothstep(R * 0.6, R, distance(iPos.xyz, uEye.xyz))) * sKept(); }
   `;
 
   const COLOR = `
@@ -352,7 +355,7 @@
   let live = null;
 
   function create(THREE, scene, camera, sun) {
-    const U = { uEye: { value: new THREE.Vector4() }, uSun: { value: new THREE.Vector4(1, 0, 1, 0.3) } };
+    const U = { uEye: { value: new THREE.Vector4() }, uSun: { value: new THREE.Vector4(1, 0, 1, 0.3) }, uSink: SINK };
     const data = new Float32Array(MAX * STRIDE);
     const buf = new THREE.InstancedInterleavedBuffer(data, STRIDE).setUsage(THREE.DynamicDrawUsage);
     const attrs = ['iPos', 'iForm', 'iMix', 'iGnd'].map((n, i) => [n, new THREE.InterleavedBufferAttribute(buf, 4, i * 4)]);
@@ -545,6 +548,8 @@
 
   D.FPScatter = {
     CELL, REACH, STRIDE, reachOf, reader, scatterCell, create,
+    /** Up to two patches [x, z, radius, strength] where loose stones and scrub go under. */
+    sunk: SINK,
     /** Show the scatter for one ground-view frame. */
     show(THREE, scene, camera, sun, terrain, game) {
       if (!live || live.scene !== scene) { live = create(THREE, scene, camera, sun); live.scene = scene; }

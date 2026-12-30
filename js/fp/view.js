@@ -1678,12 +1678,14 @@
     if (D.FPRuins) D.FPRuins.clear();
     if (D.FPSite) D.FPSite.clear();
     if (D.Crash) D.Crash.clear();
+    if (D.FPWorm.clear) D.FPWorm.clear();
   }
 
   /** Leave behind what is left of a destroyed unit. */
   function leaveRemains(v) {
     const u = v.u;
     if (!v.obj.visible || v.driven || !u) return false;
+    if (!cmd && D.FPWorm.busy && D.FPWorm.swallow(game, v, camera)) return true;
     const f = (game.fx || []).find((e) => e.kill && e.x === u.x && e.y === u.y);
     if (!f) return false;
     const man = !!v.info.infantry;
@@ -2007,6 +2009,7 @@
           v.animAcc = 0;
         }
       }
+      if (!cmd && D.FPWorm.busy) D.FPWorm.carry(v, dt);
       v.ring.visible = squadIds.has(u.id) && (st.squad.length <= 12 || dist < 25);
       if (cmd && v.info.infantry) {
         const aiming = !!(u.order && (u.order.type === 'attack' || u.order.type === 'attack-ground')) || v.kick > 0;
@@ -2160,11 +2163,13 @@
     }
     for (const [id, v] of worms) {
       if (!live.has(id)) {
+        if (D.FPWorm.linger && D.FPWorm.linger(THREE, v, dt, terrain, fx)) continue;
         scene.remove(v.obj);
         D.FPWorm.dispose(v);
         worms.delete(id);
       }
     }
+    if (D.FPWorm.busy) D.FPWorm.tend(dt);
   }
 
   function worldPoint(mx, my, lift) {
@@ -2276,6 +2281,7 @@
         if (f.partHit && !cmd) partHit(f.partHit, p);
         if (f.color === '#c2a05a') {
           if (cmd) continue; // the command worm shows its own bites
+          if (D.FPWorm.busy) continue; // the quicksand stirs its own dust
           for (let i = 0; i < 6; i++) fx.dust(p.x, p.y, p.z, 1.5);
           continue;
         }
@@ -2305,7 +2311,7 @@
         else if (!(f.kill === 'building' && cmd && cmd.blast && cmd.blast(f))) fx.explode(p, f.kill === 'building' ? 2.6 : f.kill === 'vehicle' ? 1.4 : s);
         snd.explode(p, s);
         if (dist < 40) st.shake = Math.max(st.shake, (1 - dist / 40) * 0.6 * s);
-      } else if (f.type === 'worm_gulp' && !cmd) {
+      } else if (f.type === 'worm_gulp' && !cmd && !D.FPWorm.busy) {
         const p = hullPoint(f.x, f.y, 0);
         fx.sandBurst(p.x, p.y, p.z, 0.8);
       }

@@ -1129,7 +1129,8 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
         const age = Math.max((now - c.t) / LIFE, 1 - (MAX - (laid - c.n)) / 12), d = Math.hypot(c.x - cam.x, c.z - cam.z);
         if (age >= 1 || d > 160) continue;
         const f = clamp01((age - 0.35) / 0.65);
-        c.k = (1 - f * f * (3 - 2 * f)) * clamp01((now - c.t) / 0.25) * clamp01((160 - d) / 40);
+        c.k = (1 - f * f * (3 - 2 * f)) * clamp01((now - c.t) / 0.25) * clamp01((160 - d) / 40) * turn[(c.n % MAX) * V * 4 + 3];
+        if (c.k <= 0) continue;
         c.d = d;
         near.push(c);
       }
@@ -1147,7 +1148,21 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       });
     }
     let begun = false;
+    const going = []; // craters filling in under quicksand: [slot, number laid, strength left to reach]
     return {
+      /** Fill in the craters within r of (x, z) for good. */
+      erase(x, z, r) {
+        for (let n = 0; n < Math.min(MAX, laid); n++) {
+          const c = (n * V + (V >> 1)) * 3, t = n * V * 4;
+          if (turn[t + 3] <= 0 || U.time.value - mark[t + 2] > LIFE) continue;
+          const d = Math.hypot(pos[c] - x, pos[c + 2] - z);
+          if (d > r) continue;
+          const keep = clamp01((d - r * 0.75) / (r * 0.25));
+          const g = going.find((e) => e[0] === n);
+          if (g) g[2] = Math.min(g[2], keep);
+          else if (keep < turn[t + 3]) going.push([n, turn[t + 2], keep]);
+        }
+      },
       prepare() { if (!begun) { begun = true; setTimeout(bake, 100); } },
       add(x, z, r, cell, ground) {
         bake(true);
@@ -1169,12 +1184,20 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       },
       update(dt, cam) {
         U.time.value += dt;
+        for (let i = going.length - 1; i >= 0; i--) {
+          const [n, id, keep] = going[i], t = n * V * 4;
+          if (turn[t + 2] !== id) { going.splice(i, 1); continue; }
+          const k = Math.max(keep, turn[t + 3] - dt / 0.5);
+          for (let v = 0; v < V; v++) turn[t + v * 4 + 3] = k;
+          attrs[2].addUpdateRange(t, V * 4); attrs[2].needsUpdate = true;
+          if (k <= keep) going.splice(i, 1);
+        }
         const was = mesh.visible;
         mesh.visible = laid > 0 && U.time.value - last < LIFE;
         if (was || mesh.visible) wipe(cam);
       },
       clear() {
-        laid = 0; U.laid.value = 0; spots.length = 0;
+        laid = 0; U.laid.value = 0; spots.length = 0; going.length = 0;
         geo.setDrawRange(0, 0);
         mesh.visible = false;
         wipe(null);
@@ -1350,7 +1373,6 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
     });
     geo.setIndex(new THREE.BufferAttribute(idx, 1));
     const U = { relief: { value: relief }, info: { value: info }, time: { value: 0 }, laid: { value: 0 }, sunK: { value: 1 }, fogDen: { value: 0 }, sunDir: { value: new THREE.Vector3(0, 1, 0) }, overhead: { value: 0 },
-      churn: { value: [0, 1, 2, 3].map(() => new THREE.Vector3()) },
       close: { value: 0 }, tSand: { value: null }, nSand: { value: null }, shade0: { value: null }, shade1: { value: null },
       shadeM0: { value: new THREE.Matrix4() }, shadeM1: { value: new THREE.Matrix4() }, shadeK: { value: new THREE.Vector4() },
       sunW: { value: new THREE.Vector3(0, 1, 0) }, sunC: { value: new THREE.Vector3(1, 1, 1) }, ambC: { value: new THREE.Vector3(1, 1, 1) },
@@ -1358,7 +1380,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       uPitBox: (D.FPTerrain && D.FPTerrain.pits && D.FPTerrain.pits.uPitBox) || { value: new Float32Array([1, 1, 0, 0]) } };
     const mesh = meshOf(THREE, group, geo, new THREE.ShaderMaterial({
       uniforms: U,
-      vertexShader: `attribute vec4 mark; attribute vec4 across; uniform float time; uniform float laid; uniform float fogDen; uniform vec3 sunDir; uniform float overhead; uniform vec3 churn[4];
+      vertexShader: `attribute vec4 mark; attribute vec4 across; uniform float time; uniform float laid; uniform float fogDen; uniform vec3 sunDir; uniform float overhead;
         varying vec4 vM; varying vec3 vSun; varying float vFar; varying float vWho;
         attribute vec4 more; uniform float close; varying vec4 vX; varying vec3 vW;
         void main(){ vec4 mv = viewMatrix * vec4(position, 1.0); float d = max(-mv.z, 0.0);
@@ -1369,7 +1391,6 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
           // The oldest marks also give way gradually before their place is reused.
           float crowd = 1.0 - smoothstep(0.0, ${MAX / 4}.0, ${MAX}.0 - (laid - across.z));
           float vis = (overhead > 1.5 ? 1.0 - smoothstep(260.0, 450.0, d) : overhead > 0.5 ? 1.0 : 1.0 - smoothstep(90.0, 170.0, d)) * exp(-fogDen * fogDen * d * d);
-          for (int i = 0; i < 4; i++) if (churn[i].z > 0.0) vis *= smoothstep(churn[i].z * 0.8, churn[i].z, distance(position.xz, churn[i].xy));
           vWho = across.w;
           vM = vec4(mark.x, mark.y, max(age, crowd), mark.w * vis);
           vFar = overhead > 1.5 ? 0.6 * smoothstep(60.0, 200.0, d) : overhead;
@@ -1488,6 +1509,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
     let laid = 0, dirty = [];
     geo.setDrawRange(0, 0);
     let lamps = null, field = null, fading = [];
+    const goal = new Float32Array(MAX * 2).fill(9); // strength each end is fading toward under quicksand
     const touch = (head) => {
       const last = dirty[dirty.length - 1];
       if (last && last[1] === head) last[1]++;
@@ -1555,6 +1577,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
             more[i * 4] = e.scrub; more[i * 4 + 1] = e.press; more[i * 4 + 2] = e.nx; more[i * 4 + 3] = e.nz;
           }
         }
+        goal[head * 2] = goal[head * 2 + 1] = 9;
         touch(head);
         return laid++;
       },
@@ -1565,6 +1588,33 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
           const i = ((m % MAX) * 4 + end * 2) * 4;
           fading.push({ m, i, dp: more[i + 1] * (1 - keep), dk: Math.max(0, uv[i + 3] - k), left: 1 });
         }
+      },
+      get laid() { return laid; },
+      /**
+       * Wipe out for good the marks within r of (x, z), laid from stretch `from` on.
+       * They fade quickly, with a soft edge. Returns how many ends were touched.
+       */
+      erase(x, z, r, from) {
+        const r2 = r * r, inner = r * 0.72, now = U.time.value;
+        let hit = 0;
+        for (let m = Math.max(from || 0, laid - MAX); m < laid; m++) {
+          const head = m % MAX, p = head * 12;
+          const ax = pos[p] - x, az = pos[p + 2] - z;
+          if (ax > r + 8 || ax < -r - 8 || az > r + 8 || az < -r - 8) continue;
+          for (let e = 0; e < 2; e++) {
+            const i = head * 16 + e * 8, c = p + e * 6;
+            const have = Math.min(uv[i + 3], goal[head * 2 + e]);
+            if (have <= 0 || now - uv[i + 2] > LIFE) continue;
+            const dx = (pos[c] + pos[c + 3]) * 0.5 - x, dz = (pos[c + 2] + pos[c + 5]) * 0.5 - z, d2 = dx * dx + dz * dz;
+            if (d2 >= r2) continue;
+            const t = clamp01((Math.sqrt(d2) - inner) / (r - inner)), keep = t * t * (3 - 2 * t);
+            if (keep >= have - (keep > 0 ? 0.04 : 0)) continue;
+            goal[head * 2 + e] = keep;
+            fading.push({ m, i, dp: more[i + 1] * (1 - keep / Math.max(have, 1e-3)), dk: have - keep, left: 1, fast: 2, end: keep <= 0 });
+            hit++;
+          }
+        }
+        return hit;
       },
       /** How strongly a stretch laid earlier still shows. */
       shows(n) {
@@ -1588,6 +1638,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
             more.fill(0, i * 4, i * 4 + 4);
           }
         });
+        goal[head * 2] = goal[head * 2 + 1] = 9;
         const last = dirty[dirty.length - 1];
         if (last && last[1] === head) last[1]++;
         else dirty.push([head, head + 1]);
@@ -1611,11 +1662,12 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
           let w = 0;
           for (const f of fading) {
             if (laid - f.m > MAX) continue;
-            const q = Math.min(go, f.left), i = f.i;
+            const q = Math.min(f.fast ? go * f.fast : go, f.left), i = f.i;
             more[i + 1] = more[i + 5] = Math.max(0, more[i + 1] - f.dp * q);
             uv[i + 3] = uv[i + 7] = Math.max(0, uv[i + 3] - f.dk * q);
             touch(f.m % MAX);
             if ((f.left -= q) > 1e-4) fading[w++] = f;
+            else if (f.end) uv[i + 3] = uv[i + 7] = more[i + 1] = more[i + 5] = 0;
           }
           fading.length = w;
         }
@@ -1800,6 +1852,7 @@ const DUST = [0.75, 0.52, 0.32];
         }
         P.needsUpdate = true;
         m.userData.life = life || 40;
+        m.userData.x = x; m.userData.z = z; m.userData.gone = false;
         m.visible = true;
         scorches.push(m);
       }
@@ -2354,6 +2407,26 @@ const DUST = [0.75, 0.52, 0.32];
         }
       }
 
+      const wiped = new WeakMap();
+      /** Ruts wiped out no longer hold the ripples down for those laid later. */
+      function forget(x, z, r) {
+        const drop = (list, key) => {
+          let w = 0;
+          for (const o of list) if (Math.hypot(o.x - x, o.z - z) >= r) list[w++] = o;
+          if (!w) ruts.cells.delete(key); else list.length = w;
+        };
+        const n = Math.ceil(r / 2);
+        if ((2 * n + 1) ** 2 > ruts.cells.size) {
+          for (const [key, list] of ruts.cells) if (list.length && Math.abs(list[0].x - x) < r + 4 && Math.abs(list[0].z - z) < r + 4) drop(list, key);
+          return;
+        }
+        const cx = Math.floor(x / 2), cz = Math.floor(z / 2);
+        for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
+          const key = (cx + i) * 4096 + cz + j, list = ruts.cells.get(key);
+          if (list) drop(list, key);
+        }
+      }
+
       const api = {
         group,
 
@@ -2582,12 +2655,45 @@ const DUST = [0.75, 0.52, 0.32];
           if (Math.random() > budget()) return;
           cloud(x + rnd(0.4), y, z + rnd(0.4), { vx: rnd(0.5), vy: rr(2, 3), vz: rnd(0.5), drag: 0.4, rise: 0.6, life: rr(4, 6), s0: 1.5, s1: 7 * k, a: 0.2, c0: GREY, c1: GREY2, fin: 0.5, g: y - 8 });
         },
-        /** Ground turned over by worms wipes out the track marks on it. */
+        /**
+         * Quicksand wipes out for good the track marks, craters and scorch marks under
+         * each patch { x, z, erase } of `list`. Marks laid after it has gone stay.
+         */
         churn(list) {
-          marks.U.churn.value.forEach((c, i) => {
-            const P = list[i];
-            if (P) c.set(P.x, P.z, P.r * Math.max(1.8, P.rimAt + 0.3) * Math.min(1, P.churn * 1.5));
-            else c.set(0, 0, 0);
+          for (const P of list) {
+            const r = P.erase != null ? P.erase : P.r * 1.8 * Math.min(1, (P.churn || 0) * 1.5);
+            if (!(r > 1)) continue;
+            let W = wiped.get(P);
+            const now = marks.U.time.value, laid = marks.laid;
+            if (!W || laid < W.laid) wiped.set(P, (W = { x: 1e9, z: 0, r: 0, laid: 0, at: -1 }));
+            // Look over every mark only once the patch has moved on or grown; otherwise just the new ones.
+            const all = Math.hypot(P.x - W.x, P.z - W.z) > 1.5 || Math.abs(r - W.r) > 1 || now - W.at > 1;
+            if (all) {
+              marks.erase(P.x, P.z, r, 0);
+              craters.erase(P.x, P.z, r);
+              for (const m of scorches) if (Math.hypot(m.userData.x - P.x, m.userData.z - P.z) < r * 0.9) m.userData.gone = true;
+              if (ruts.cells.size) forget(P.x, P.z, r * 0.8);
+              W.x = P.x; W.z = P.z; W.r = r; W.at = now;
+            } else if (laid > W.laid) marks.erase(P.x, P.z, r, W.laid);
+            W.laid = laid;
+          }
+        },
+        /** Low dust carried along (vx, vz) over running quicksand. `size` scales the puff. */
+        swirl(x, y, z, vx, vz, s, size) {
+          if (Math.random() > budget() + 0.3) return;
+          const k = size || 1, f = rr(0.7, 1.2);
+          cloud(x + rnd(1), y + 0.8 * k, z + rnd(1), {
+            vx: vx * f, vy: rr(0.6, 2.4) * (0.5 + s), vz: vz * f, drag: 1.1, life: rr(1.4, 2.4), s0: 2.2 * k, s1: rr(5, 7.5) * k * (0.7 + s * 0.5),
+            a: 0.14 + 0.24 * s, c0: DUST, c1: C.dust2, g: y - 1.5, fin: 0.3, blow: 0.15, spin: 0.6,
+          });
+        },
+        /** Grains skipping and sliding over running quicksand. */
+        sift(x, y, z, vx, vz, s) {
+          if (Math.random() > budget() + 0.3) return;
+          const G = groundCol('sand'), up = rr(1.5, 3.5);
+          cloud(x + rnd(1.5), y + 0.3, z + rnd(1.5), {
+            vx: vx * rr(0.7, 1.2), vy: up, vz: vz * rr(0.7, 1.2), drag: 0.5, grav: 7, life: (up / 7) * 2 + 0.25,
+            s0: 0.5, s1: rr(1.3, 2.2), a: 0.8 * s, c0: G.grain, c1: G.dust, spray: 0.09, fin: 0.06, g: y - 1,
           });
         },
 
@@ -3160,6 +3266,7 @@ const DUST = [0.75, 0.52, 0.32];
 
           for (const m of scorches) {
             m.userData.life -= dt;
+            if (m.userData.gone) m.userData.life = Math.min(m.userData.life, 8) - dt * 16;
             m.material.opacity = 0.85 * clamp01(m.userData.life / 8);
             m.visible = m.userData.life > 0;
           }

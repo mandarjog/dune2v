@@ -62,6 +62,265 @@
   /** The live 3D command view when it is presenting this canvas. */
   const live = () => (D.Command && D.Command.active() ? D.Command : null);
 
+  // ---------- quicksand over a sandworm ----------
+  // Shading is laid over the map's own sand, so it takes that sand's colour.
+  let sandArt = null, sandGame = null;
+  const sandFalls = [], sandNear = new Map();
+  const SAND_R = 2.0; // funnel radius in tiles
+  const SAND_FILL = 2.6; // seconds to fill in
+  const SAND_DROP = 1.2;
+  const sat01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+  const ease01 = (a, b, v) => { const t = sat01((v - a) / (b - a)); return t * t * (3 - 2 * t); };
+
+  function sandCanvas(n, fn) {
+    const c = document.createElement('canvas');
+    c.width = c.height = n;
+    const g = c.getContext('2d'), img = g.createImageData(n, n), d = img.data, o = [0, 0];
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      o[0] = o[1] = 0;
+      fn(((i + 0.5) / n) * 2 - 1, ((j + 0.5) / n) * 2 - 1, o);
+      // o[0] < 0 darkens, > 0 lightens.
+      const k = (j * n + i) * 4, v = o[0];
+      if (v < 0) (d[k] = 58), (d[k + 1] = 34), (d[k + 2] = 14);
+      else (d[k] = 255), (d[k + 1] = 236), (d[k + 2] = 196);
+      d[k + 3] = sat01(Math.abs(v)) * 255;
+    }
+    g.putImageData(img, 0, 0);
+    return c;
+  }
+  function sandKit() {
+    if (sandArt) return sandArt;
+    let seed = 1234;
+    const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+    const G = Float32Array.from({ length: 64 * 64 }, rnd);
+    const noise = (x, y, wrap) => {
+      const i = Math.floor(x), j = Math.floor(y), u = ease01(0, 1, x - i), v = ease01(0, 1, y - j), w = wrap || 64;
+      const at = (a, b) => G[(((b % 64) + 64) % 64) * 64 + (((a % w) + w) % w)];
+      return (at(i, j) * (1 - u) + at(i + 1, j) * u) * (1 - v) + (at(i, j + 1) * (1 - u) + at(i + 1, j + 1) * u) * v;
+    };
+    const fbm = (x, y) => noise(x, y) * 0.55 + noise(x * 2.1 + 7, y * 2.1 + 3) * 0.3 + noise(x * 4.3 + 1, y * 4.3 + 9) * 0.15;
+    // The funnel: lit from the upper left, the sprite spans 1.5 radii.
+    const hgt = (x, y) => {
+      const a = Math.atan2(y, x), r = Math.hypot(x, y) * 1.5 * (1 + 0.07 * Math.sin(a * 2 + 1) + 0.05 * Math.sin(a * 3 + 2) + 0.03 * Math.sin(a * 7));
+      const c = sat01(1 - r), e = (c * c) / (c + 0.1);
+      const rim = Math.exp(-(((r - 1.08) / 0.18) ** 2)) * Math.max(0, 0.5 + 0.5 * Math.sin(a * 3 + 0.5) + 0.3 * Math.sin(a * 5));
+      return -e * 0.75 + rim * 0.07 + (fbm(x * 5 + 9, y * 5 + 4) - 0.5) * 0.05 * sat01(1.4 - r);
+    };
+    const bowl = sandCanvas(160, (x, y, o) => {
+      const e = 0.02, r = Math.hypot(x, y) * 1.5;
+      if (r > 1.48) return;
+      const gx = (hgt(x + e, y) - hgt(x - e, y)) / (2 * e * 1.5), gy = (hgt(x, y + e) - hgt(x, y - e)) / (2 * e * 1.5);
+      const lit = (gx + gy) * 0.75, deep = sat01(-hgt(x, y) / 0.68);
+      const fade = 1 - ease01(1.15, 1.45, r + (fbm(x * 4, y * 4 + 20) - 0.5) * 0.3);
+      o[0] = (lit * 0.6 - deep * deep * 0.4 - deep * 0.08 - (1 - ease01(0, 0.3, r)) * 0.2) * fade;
+      o[0] = Math.max(-0.75, Math.min(0.35, o[0]));
+    });
+    // Streams of running sand, curled toward the middle.
+    const streams = (lo, hi, n, off) => sandCanvas(128, (x, y, o) => {
+      const r = Math.hypot(x, y);
+      if (r < lo || r > hi) return;
+      const a = Math.atan2(y, x) / (Math.PI * 2) + 0.5 + 0.22 * Math.log(r + 0.1);
+      const u = a * n, v = r * 3 + off;
+      const s = noise(u, v, n) * 0.6 + noise(u * 2, v * 2.3 + 11, n * 2) * 0.4;
+      const m = ease01(lo, lo + (hi - lo) * 0.35, r) * (1 - ease01(hi - (hi - lo) * 0.35, hi, r));
+      o[0] = (s - 0.5) * 1.3 * m;
+    });
+    const patch = sandCanvas(96, (x, y, o) => {
+      const r = Math.hypot(x, y), n = fbm(x * 3 + 30, y * 3 + 30);
+      o[0] = -(0.12 + (n - 0.5) * 0.4) * (1 - ease01(0.3, 1, r + (n - 0.5) * 0.5));
+    });
+    const puff = document.createElement('canvas');
+    puff.width = puff.height = 64;
+    const pg = puff.getContext('2d'), gr = pg.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(214,184,134,0.75)'); gr.addColorStop(0.5, 'rgba(206,174,124,0.4)'); gr.addColorStop(1, 'rgba(200,168,120,0)');
+    pg.fillStyle = gr; pg.fillRect(0, 0, 64, 64);
+    const grains = Array.from({ length: 46 }, () => ({ a: rnd() * 6.283, p: rnd(), s: 0.6 + rnd() * 0.8, l: rnd() < 0.5 }));
+    return (sandArt = { bowl, outer: streams(0.4, 1, 24, 3), inner: streams(0.05, 0.62, 16, 17), patch, puff, grains });
+  }
+  function sandSprite(img, x, y, r, alpha, turn) {
+    if (alpha <= 0.01 || r <= 0) return;
+    ctx.globalAlpha = Math.min(1, alpha);
+    if (turn) {
+      ctx.save(); ctx.translate(x, y); ctx.rotate(turn);
+      ctx.drawImage(img, -r, -r, r * 2, r * 2);
+      ctx.restore();
+    } else ctx.drawImage(img, x - r, y - r, r * 2, r * 2);
+    ctx.globalAlpha = 1;
+  }
+  const sandSafe = (u) => (D.Worms && D.Worms.isSafeUnitType ? D.Worms.isSafeUnitType(u.type) : u.type === 'harvester' || u.type === 'saboteur');
+
+  function sandStep(v, w, now) {
+    const dt = Math.min(0.1, Math.max(0, now - v.at));
+    v.at = now; v.t += dt;
+    if (w) {
+      const k = 1 - Math.exp(-dt * 12), mx = (w.x - v.x) * k, my = (w.y - v.y) * k;
+      v.x += mx; v.y += my;
+      v.w = w;
+    }
+    if (w && w.phase === 'surface' && v.mode === 'rumble') (v.mode = 'up'), (v.age = w.phaseT > 2 ? 1 : 0), (v.from = v.open);
+    if (v.mode !== 'down' && (!w || w.phase === 'dive')) (v.mode = 'down'), (v.age = 0), (v.from = v.open), (v.stir0 = v.stir);
+    v.age += dt;
+    if (v.mode === 'rumble') {
+      const q = sat01((w.phaseT || 0) / ((D.config.worms || {}).rumbleSec || 2));
+      v.stir = ease01(0, 0.3, v.t) * (0.5 + 0.5 * q);
+      v.open = 0.3 * ease01(0.1, 1, q);
+      v.spin += dt * (0.15 + 0.4 * q);
+    } else if (v.mode === 'up') {
+      const s = sat01(v.age / 0.8);
+      v.open = v.from + (1 - v.from) * (1 - (1 - s) * (1 - s));
+      v.stir = Math.max(0.3, v.stir - dt);
+      v.spin += dt;
+      const last = v.trail[v.trail.length - 1];
+      if (!last || Math.hypot(last.x - v.x, last.y - v.y) > 0.5) v.trail.push({ x: v.x, y: v.y, t: v.t, a: v.t * 3 });
+    } else {
+      v.open = v.from * (1 - ease01(0, SAND_FILL, v.age));
+      v.stir = v.stir0 * (1 - ease01(0, 1, v.age));
+      v.spin += dt * (1 - ease01(0, SAND_FILL, v.age)) * 0.8;
+      if (v.age > SAND_FILL + 1.5) return false;
+    }
+    while (v.trail.length && v.t - v.trail[0].t > 3) v.trail.shift();
+    return true;
+  }
+
+  /** Advance and draw every funnel, including those still filling in. */
+  function drawSand(game, shown) {
+    if (!wormViews.size && !shown.length && !sandFalls.length) return;
+    const now = performance.now() / 1000;
+    if (sandGame !== game.map) (wormViews.clear(), (sandFalls.length = 0), sandNear.clear(), (sandGame = game.map));
+    for (const w of shown) {
+      const v = wormViews.get(w.id);
+      if (v && ((v.mode === 'down' && w.phase !== 'dive') || Math.hypot(v.x - w.x, v.y - w.y) > 8)) wormViews.delete(w.id);
+      D.Renderer.drawWorm(game, w);
+    }
+    for (const [id, v] of wormViews) {
+      if (shown.some((w) => w.id === id)) continue;
+      if ((game.worms || []).some((w) => w.id === id) || now - v.at > 2 || !sandStep(v, null, now)) { wormViews.delete(id); continue; }
+      paintSand(game, v);
+    }
+    // Units that were near a funnel and are gone have been swallowed.
+    for (const [id, n] of sandNear) {
+      if (game.units.includes(n.u)) { if (now - n.at > 0.5) sandNear.delete(id); continue; }
+      sandNear.delete(id);
+      if (n.u.hp <= 0 && now - n.at < 1 && wormViews.has(n.v.id) && (game.fx || []).some((f) => f.color === '#c2a05a' && Math.abs(f.x - n.u.x) < 0.5 && Math.abs(f.y - n.u.y) < 0.5)) sandFalls.push({ u: n.u, v: n.v, t: now, cx: n.v.x, cy: n.v.y, ox: n.u.x - n.v.x, oy: n.u.y - n.v.y });
+    }
+    for (const v of wormViews.values()) {
+      if (v.mode === 'down' && v.age > 0.5) continue;
+      for (const u of game.units) {
+        if (Math.abs(u.x - v.x) > 3.5 || Math.abs(u.y - v.y) > 3.5 || sandSafe(u) || !D.Renderer.shouldDrawUnit(game, u)) continue;
+        sandNear.set(u.id, { u, v, at: now });
+      }
+    }
+    const A = sandKit(), t = ts();
+    for (let i = sandFalls.length - 1; i >= 0; i--) {
+      const f = sandFalls[i], q = (now - f.t) / SAND_DROP;
+      if (q >= 1) { sandFalls.splice(i, 1); continue; }
+      f.cx += (f.v.x - f.cx) * 0.08; f.cy += (f.v.y - f.cy) * 0.08;
+      const e = ease01(0, 1, q), r = Math.hypot(f.ox, f.oy) * (1 - 0.8 * e), a = Math.atan2(f.oy, f.ox) + q * 1.1;
+      const s = D.Renderer.worldToScreen(game, f.cx + Math.cos(a) * r, f.cy + Math.sin(a) * r);
+      const def = D.config.units[f.u.type], size = (def && def.kind === 'infantry' ? t * 0.7 : t * 0.9) * (1 - 0.45 * e);
+      ctx.globalAlpha = 1 - ease01(0.45, 1, q);
+      D.Sprites.drawUnit(ctx, f.u.type, s.x - size / 2, s.y - size / 2, size, size, { ownerColor: ownerColor(f.u.owner), facing: (f.u.facing || 0) + q * 1.4, cargoRatio: 0, step: null });
+      ctx.globalAlpha = 1;
+      sandSprite(A.puff, s.x, s.y, size * (0.6 + q * 0.6), 0.3 + 0.7 * Math.sin(q * Math.PI));
+    }
+  }
+
+  function paintSand(game, v) {
+    const A = sandKit(), t = ts(), s = D.Renderer.worldToScreen(game, v.x, v.y);
+    const R = SAND_R * t * (0.7 + 0.3 * v.open);
+    if (s.x < -R * 4 || s.y < -R * 4 || s.x > viewW + R * 4 || s.y > viewH + R * 4) return;
+    const fade = v.mode === 'down' ? 1 - ease01(SAND_FILL * 0.6, SAND_FILL + 1.5, v.age) : ease01(0, 0.4, v.t);
+    for (const p of v.trail) {
+      const q = D.Renderer.worldToScreen(game, p.x, p.y);
+      sandSprite(A.patch, q.x, q.y, R * 0.8, 0.55 * (1 - (v.t - p.t) / 3) * fade, p.a);
+    }
+    sandSprite(A.patch, s.x, s.y, R * 1.5, 0.7 * fade * Math.max(v.open, v.stir * 0.6), v.seed);
+    // Tremors run outward through the sand.
+    if (v.stir > 0.02) {
+      for (let i = 0; i < 3; i++) {
+        const ph = (v.t * 0.9 + i / 3) % 1, r = R * (0.35 + ph * 1.1);
+        const al = v.stir * Math.sin(ph * Math.PI);
+        ctx.lineCap = 'round';
+        for (let k = 0; k < 7; k++) {
+          const a0 = k * 0.9 + i * 2 + v.seed, rr = r * (1 + 0.08 * Math.sin(k * 3 + i));
+          ctx.lineWidth = 7; ctx.strokeStyle = `rgba(90,58,26,${0.1 * al})`;
+          ctx.beginPath(); ctx.arc(s.x, s.y, rr, a0, a0 + 0.6); ctx.stroke();
+          ctx.lineWidth = 2.5; ctx.strokeStyle = `rgba(90,58,26,${0.22 * al})`;
+          ctx.beginPath(); ctx.arc(s.x, s.y, rr, a0 + 0.1, a0 + 0.5); ctx.stroke();
+          ctx.strokeStyle = `rgba(255,236,196,${0.2 * al})`;
+          ctx.beginPath(); ctx.arc(s.x, s.y, rr + 3, a0 + 0.1, a0 + 0.5); ctx.stroke();
+        }
+        ctx.lineCap = 'butt';
+      }
+    }
+    sandSprite(A.bowl, s.x, s.y, R * 1.5, v.open);
+    // Running sand in two crossfaded phases, each sliding inward; the inner ring turns faster.
+    const flow = v.open * (v.mode === 'down' ? 1 - ease01(0.3, SAND_FILL, v.age) : 1);
+    if (flow > 0.02) {
+      for (let i = 0; i < 2; i++) {
+        const ph = (v.spin * 0.6 + i * 0.5) % 1, w = 1 - Math.abs(ph * 2 - 1), k = 1.12 - ph * 0.24;
+        sandSprite(A.outer, s.x, s.y, R * 1.08 * k, w * flow * 0.9, v.spin * 0.5 + i * 2.1 + ph * 0.3);
+        sandSprite(A.inner, s.x, s.y, R * 1.08 * k, w * flow, v.spin * 1.5 + i * 1.3 + ph * 0.6);
+      }
+    }
+    const n = Math.round(A.grains.length * Math.max(flow, v.stir * 0.5));
+    for (let i = 0; i < n; i++) {
+      const g = A.grains[i], ph = (g.p + v.spin * 0.45 * g.s + (v.mode === 'rumble' ? v.t * 0.1 : 0)) % 1;
+      const r = R * 1.15 * (1 - ph) * (1 - ph * 0.3), a = g.a + ph * ph * 4 + ph;
+      const al = Math.sin(ph * Math.PI) * 0.7 * Math.max(flow, v.stir * 0.6);
+      ctx.fillStyle = g.l ? `rgba(255,232,190,${al})` : `rgba(80,52,24,${al})`;
+      ctx.fillRect(s.x + Math.cos(a) * r, s.y + Math.sin(a) * r, 1.8, 1.8);
+    }
+    // A little dust turning over the rim.
+    for (let i = 0; i < 6; i++) {
+      const a = i * 1.047 + v.spin * 0.7 + v.seed, r = R * (0.85 + 0.15 * Math.sin(i * 2.4));
+      sandSprite(A.puff, s.x + Math.cos(a) * r, s.y + Math.sin(a) * r, R * 0.4, 0.35 * Math.max(flow, v.stir));
+    }
+  }
+
+  /** A puff of sand where a unit is caught or goes under. */
+  function sandFx(game, f) {
+    const A = sandKit(), t = ts(), s = D.Renderer.worldToScreen(game, f.x, f.y), life = Math.max(0, f.life || 0);
+    const seed = (f.x * 7.13 + f.y * 3.71) % 6.283;
+    if (f.type === 'explode' || f.type === 'worm_gulp') {
+      const gulp = f.type === 'worm_gulp' || (f.r || 0) > 0.7, full = gulp ? 0.5 : 0.28;
+      const q = sat01(1 - life / full), r = (f.r || 0.6) * t * (0.7 + q * 0.8);
+      for (let i = 0; i < 6; i++) {
+        const a = seed + i * 1.047 + q * 1.2, d = r * (gulp ? 0.9 - q * 0.6 : 0.3 + q * 0.5);
+        sandSprite(A.puff, s.x + Math.cos(a) * d, s.y + Math.sin(a) * d, r * 0.55, (1 - q) * 0.9);
+      }
+      ctx.fillStyle = `rgba(120,84,44,${(1 - q) * 0.8})`;
+      for (let i = 0; i < 10; i++) {
+        const a = seed * 3 + i * 2.4, d = r * (0.4 + ((i * 0.37) % 0.6)) * (0.6 + q * 0.6);
+        ctx.fillRect(s.x + Math.cos(a) * d, s.y + Math.sin(a) * d, 2, 2);
+      }
+      return;
+    }
+    // Trembling grains round the edge; the funnel itself shows the rest.
+    const r = (f.r || 1) * t * 1.25, al = Math.min(0.6, life * 3);
+    ctx.fillStyle = `rgba(110,76,40,${al})`;
+    for (let i = 0; i < 8; i++) {
+      const a = seed + i * 0.785 + (game.tick || 0) * 0.05, d = r * (0.9 + 0.2 * Math.sin(i * 5.1 + seed));
+      ctx.fillRect(s.x + Math.cos(a) * d, s.y + Math.sin(a) * d, 1.6, 1.6);
+    }
+  }
+
+  /** Draw a unit, sunk and tilted if quicksand has hold of it. */
+  function drawCaught(game, u) {
+    const n = sandNear.get(u.id), w = n && n.v.w;
+    if (!n || n.v.mode !== 'up' || !w || !w.chew || !w.chew[u.id]) return D.Renderer.drawUnit(game, u);
+    const s = D.Renderer.worldToScreen(game, u.x, u.y), c = D.Renderer.worldToScreen(game, n.v.x, n.v.y);
+    const k = ease01(0, 0.4, (w.phaseT || 0) - ((w.chew[u.id].nextT || 0) - ((D.config.worms || {}).biteIntervalSec || 0.8))) * 0.6 + 0.4;
+    ctx.save();
+    ctx.translate(s.x + (c.x - s.x) * 0.15 * k, s.y + (c.y - s.y) * 0.15 * k);
+    ctx.rotate(0.3 * k);
+    ctx.scale(1 - 0.15 * k, 1 - 0.15 * k);
+    ctx.translate(-s.x, -s.y);
+    D.Renderer.drawUnit(game, u);
+    ctx.restore();
+    sandSprite(sandKit().puff, s.x + (c.x - s.x) * 0.25, s.y + (c.y - s.y) * 0.25, ts() * 0.55, 0.6 * k);
+  }
+
   D.Renderer = {
     init(gameCanvas, minimapCanvas) {
       canvas = gameCanvas;
@@ -231,14 +490,14 @@
           D.Map.isVisible(game, local, Math.floor(w.x), Math.floor(w.y)) ||
           D.Map.isExplored(game, local, Math.floor(w.x), Math.floor(w.y))
       );
-      for (const id of wormViews.keys()) if (!(game.worms || []).some((w) => w.id === id)) wormViews.delete(id);
-      for (const w of shownWorms) D.Renderer.drawWorm(game, w);
+      drawSand(game, shownWorms);
 
       // units (player always; enemy only if currently visible)
       const sortedUnits = game.units.slice().sort((a, b) => a.id - b.id);
       for (const u of sortedUnits) {
         if (!D.Renderer.shouldDrawUnit(game, u)) continue;
-        D.Renderer.drawUnit(game, u);
+        if (sandNear.size) drawCaught(game, u);
+        else D.Renderer.drawUnit(game, u);
       }
 
       // projectiles — show if shell tile or path endpoint is visible to local player
@@ -312,6 +571,8 @@
             ctx.arc(s.x, s.y, (f.r || 0.3) * ts() * (1.4 - f.life), 0, Math.PI * 2);
             ctx.fill();
             ctx.globalAlpha = 1;
+          } else if (f.type === 'explode' && f.color === '#c2a05a') {
+            sandFx(game, f);
           } else if (f.type === 'explode') {
             const s = D.Renderer.worldToScreen(game, f.x, f.y);
             ctx.fillStyle = `rgba(255,160,40,${Math.max(0, f.life * 2)})`;
@@ -319,23 +580,7 @@
             ctx.arc(s.x, s.y, (f.r || 0.5) * ts() * (1.2 - f.life), 0, Math.PI * 2);
             ctx.fill();
           } else if (f.type === 'wormsign' || f.type === 'worm_body' || f.type === 'worm_gulp') {
-            const s = D.Renderer.worldToScreen(game, f.x, f.y);
-            const life = Math.max(0, f.life || 0);
-            const rad = (f.r || 1) * ts() * (0.6 + life);
-            ctx.strokeStyle =
-              f.type === 'worm_gulp'
-                ? `rgba(80,40,10,${Math.min(1, life * 3)})`
-                : `rgba(90,60,20,${Math.min(0.85, life * 4)})`;
-            ctx.lineWidth = f.type === 'wormsign' ? 2.5 : 3;
-            ctx.beginPath();
-            ctx.arc(s.x, s.y, rad, 0, Math.PI * 2);
-            ctx.stroke();
-            if (f.type === 'wormsign') {
-              ctx.strokeStyle = `rgba(200,150,60,${Math.min(0.5, life * 2)})`;
-              ctx.beginPath();
-              ctx.arc(s.x, s.y, rad * 0.55, 0, Math.PI * 2);
-              ctx.stroke();
-            }
+            sandFx(game, f);
           }
         }
       }
@@ -570,75 +815,13 @@
       }
     },
 
+    /** Quicksand over a sandworm. Glides between simulation ticks. */
     drawWorm(game, w) {
-      // Glide between simulation ticks.
       const now = performance.now() / 1000;
       let v = wormViews.get(w.id);
-      if (!v) wormViews.set(w.id, (v = { x: w.x, y: w.y, at: now }));
-      const k = 1 - Math.exp(-Math.min(0.1, Math.max(0, now - v.at)) * 12);
-      v.at = now;
-      v.x += (w.x - v.x) * k;
-      v.y += (w.y - v.y) * k;
-      const s = D.Renderer.worldToScreen(game, v.x, v.y);
-      const t = ts();
-      if (w.phase === 'rumble') {
-        const pulse = 0.5 + 0.5 * Math.sin((game.tick || 0) * 0.4);
-        const rad = (1.2 + pulse * 0.5) * t;
-        ctx.strokeStyle = `rgba(120,80,30,${0.35 + pulse * 0.35})`;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(s.x, s.y, rad, 0, Math.PI * 2);
-        ctx.stroke();
-        // Light fill only — heavy fill hid units without eating them
-        ctx.fillStyle = `rgba(90,55,15,${0.08 + pulse * 0.06})`;
-        ctx.beginPath();
-        ctx.arc(s.x, s.y, rad * 0.7, 0, Math.PI * 2);
-        ctx.fill();
-        // Wormsign chevrons
-        ctx.strokeStyle = `rgba(220,170,60,${0.5 + pulse * 0.3})`;
-        ctx.lineWidth = 2;
-        for (let i = 0; i < 3; i++) {
-          const a = ((game.tick || 0) * 0.08 + i * 2.1) % (Math.PI * 2);
-          const rr = rad * 0.45;
-          ctx.beginPath();
-          ctx.moveTo(s.x + Math.cos(a) * rr, s.y + Math.sin(a) * rr);
-          ctx.lineTo(
-            s.x + Math.cos(a) * (rr + 8),
-            s.y + Math.sin(a) * (rr + 8)
-          );
-          ctx.stroke();
-        }
-        return;
-      }
-      if (w.phase === 'surface' || w.phase === 'dive') {
-        const dive = w.phase === 'dive' ? Math.max(0.2, 1 - (w.phaseT || 0)) : 1;
-        const rad = 1.15 * t * dive;
-        // Ring + maw only (no solid disk) so living units stay readable on top
-        ctx.strokeStyle = `rgba(180,120,40,${0.95 * dive})`;
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.arc(s.x, s.y, rad, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.fillStyle = `rgba(55,35,12,${0.35 * dive})`;
-        ctx.beginPath();
-        ctx.arc(s.x, s.y, rad * 0.92, 0, Math.PI * 2);
-        ctx.fill();
-        // Maw
-        ctx.fillStyle = `rgba(20,10,5,${0.85 * dive})`;
-        ctx.beginPath();
-        ctx.arc(s.x, s.y, rad * 0.4, 0, Math.PI * 2);
-        ctx.fill();
-        // Teeth hints
-        ctx.strokeStyle = `rgba(230,200,140,${0.75 * dive})`;
-        ctx.lineWidth = 1.5;
-        for (let i = 0; i < 6; i++) {
-          const a = (i / 6) * Math.PI * 2 + (game.tick || 0) * 0.05;
-          ctx.beginPath();
-          ctx.moveTo(s.x + Math.cos(a) * rad * 0.45, s.y + Math.sin(a) * rad * 0.45);
-          ctx.lineTo(s.x + Math.cos(a) * rad * 0.88, s.y + Math.sin(a) * rad * 0.88);
-          ctx.stroke();
-        }
-      }
+      if (!v) wormViews.set(w.id, (v = { id: w.id, x: w.x, y: w.y, at: now, t: 0, age: 0, mode: 'rumble', open: 0, stir: 0, spin: 0, from: 0, stir0: 0, trail: [], seed: (w.x * 1.7 + w.y) % 6.283, w }));
+      sandStep(v, w, now);
+      paintSand(game, v);
     },
 
     drawUnit(game, u) {

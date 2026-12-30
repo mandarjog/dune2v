@@ -256,57 +256,26 @@
       gl_FragColor.rgb *= 1.0 - min(1.0, f * 1.08) * uFogOn;
     }`;
 
-  // ---------- ground heaved by sandworms ----------
-  // Each slot moves the loose sand around one worm. churn() and its GLSL twin below
-  // share these constants; tG.a holds how deep the sand lies, so rock never moves.
+  // ---------- quicksand over sandworms ----------
+  // Each slot sinks the loose sand around one worm. churn() and its GLSL twin below
+  // both come from D.FPQuicksand; tG.a holds how deep the sand lies, so rock never moves.
   const PITS = 4;
-  const PIT = { tailW: 1.0, domeW: 1.8, reach: 4.2, soft: 11 };
+  const PIT = { reach: 3.4, soft: 11 };
   const f1 = (v) => v.toFixed(3);
+  const QS = D.FPQuicksand || { height: () => 0, texture: () => null, WAKE: 3,
+    SHAPE_GLSL: 'float qsOutline(float r, float a, float sd){ return r; } float qsProfile(float q, float c){ return 0.0; } float qsHeight(vec4 A, vec4 B, vec4 C, vec2 k, vec2 o){ return 0.0; }',
+    FLOW_GLSL: 'vec4 qsFlow(vec2 o, vec2 gx, vec2 gy, float c, float s, float f, out vec2 l){ l = vec2(0.0); return vec4(0.5); } vec2 qsSlump(vec2 o, float q, float s, float c){ return vec2(0.0); }' };
   /** Offset in meters at o = (dx, dz) from a pit's centre, before the sand mask. */
-  function churn(P, dx, dz) {
-    const R = P.r, r = Math.hypot(dx, dz), a = Math.atan2(dz, dx + 1e-4);
-    const q = (r / R) * (1 + (0.1 * Math.sin(a * 2 + P.seed * 2.3) + 0.08 * Math.sin(a * 3 + P.seed) + 0.05 * Math.sin(a * 5 - P.seed * 1.7) + 0.025 * Math.sin(a * 8 + P.seed)) * sstep(0.8, 1.7, r / R));
-    // Hollow: a rounded bowl.
-    let h = -P.depth * (1 - sstep(P.floor, P.lip, q));
-    const e = (q - P.rimAt) / P.rimW;
-    // Sand is thrown up unevenly around the hole.
-    const heap = 1 + 0.3 * Math.sin(a * 2 - P.seed) + 0.22 * Math.sin(a * 3 + P.seed * 3.1) + 0.12 * Math.sin(a * 7 + P.seed * 0.7);
-    h += P.rim * heap * Math.exp(-e * e);
-    const dm = 1 - sstep(0, PIT.domeW, q);
-    h += P.dome * dm;
-    if (P.tail > 0) {
-      const b = (dx * P.tx + dz * P.tz) / R, s = (dz * P.tx - dx * P.tz) / R;
-      const k = sstep(0.5, 2, b) * (1 - sstep(P.len * 0.5, P.len, b)) * (1 - sstep(PIT.reach - 1, PIT.reach, r / R));
-      h += P.tail * k * Math.exp(-(s * s) / (PIT.tailW * PIT.tailW));
-    }
-    return h * (1 - sstep(PIT.reach - 0.8, PIT.reach, r / R));
-  }
+  const churn = (P, dx, dz) => QS.height(P, dx, dz);
   const CHURN_GLSL = `
-    uniform vec4 uPA[${PITS}]; uniform vec4 uPB[${PITS}]; uniform vec4 uPC[${PITS}]; uniform vec4 uPD[${PITS}]; uniform vec4 uPE[${PITS}]; uniform vec4 uPF[${PITS}]; uniform vec4 uPG[${PITS}];
+    uniform vec4 uPA[${PITS}]; uniform vec4 uPB[${PITS}]; uniform vec4 uPC[${PITS}]; uniform vec4 uPD[${PITS}]; uniform vec4 uPE[${PITS}];
     uniform float uPits;
     vec2 churnUv(vec2 p, vec4 f){ return ((p / f.z + f.w) * ${S}.0) / f.xy; }
+    ${QS.SHAPE_GLSL}
     float churnQ(int i, vec2 o){
-      float r = length(o) / uPA[i].z, a = atan(o.y, o.x + 1e-4), sd = uPA[i].w;
-      return r * (1.0 + (0.1 * sin(a * 2.0 + sd * 2.3) + 0.08 * sin(a * 3.0 + sd) + 0.05 * sin(a * 5.0 - sd * 1.7) + 0.025 * sin(a * 8.0 + sd)) * smoothstep(0.8, 1.7, r));
+      return qsOutline(length(o) / uPA[i].z, atan(o.y, o.x + 1e-4), uPA[i].w);
     }
-    float churnH(int i, vec2 o){
-      float R = uPA[i].z, r = length(o) / R;
-      if (r > ${f1(PIT.reach)}) return 0.0;
-      float q = churnQ(i, o);
-      vec4 B = uPB[i], C = uPC[i], E = uPD[i];
-      float h = -B.x * (1.0 - smoothstep(B.y, B.z, q));
-      float e = (q - C.y) / C.z;
-      float a = atan(o.y, o.x + 1e-4), sd = uPA[i].w;
-      float heap = 1.0 + 0.3 * sin(a * 2.0 - sd) + 0.22 * sin(a * 3.0 + sd * 3.1) + 0.12 * sin(a * 7.0 + sd * 0.7);
-      h += C.x * heap * exp(-e * e);
-      h += B.w * (1.0 - smoothstep(0.0, ${f1(PIT.domeW)}, q));
-      if (E.z > 0.0) {
-        vec2 t = vec2(dot(o, E.xy), dot(o, vec2(-E.y, E.x))) / R;
-        float k = smoothstep(0.5, 2.0, t.x) * (1.0 - smoothstep(E.w * 0.5, E.w, t.x)) * (1.0 - smoothstep(${f1(PIT.reach - 1)}, ${f1(PIT.reach)}, r));
-        h += E.z * k * exp(-(t.y * t.y) / ${f1(PIT.tailW * PIT.tailW)});
-      }
-      return h * (1.0 - smoothstep(${f1(PIT.reach - 0.8)}, ${f1(PIT.reach)}, r));
-    }`;
+    float churnH(int i, vec2 o){ return qsHeight(uPA[i], uPB[i], uPC[i], uPE[i].xy, o); }`;
   const CHURN_VHEAD = CHURN_GLSL + `
     uniform sampler2D tG; uniform vec4 uField;
     float churnAll(vec2 p){
@@ -395,7 +364,7 @@
     return mat;
   }
 
-  const TERRAIN_HEAD = CHURN_GLSL + `
+  const TERRAIN_HEAD = CHURN_GLSL + QS.FLOW_GLSL + `
     uniform sampler2D tF; uniform sampler2D tG; uniform vec4 uField; uniform sampler2D tRel;
     const vec2 WD = vec2(${WX}, ${WZ});
     vec2 gdx, gdy;
@@ -562,79 +531,74 @@
         vec2 o = p - uPA[i].xy;
         float R = uPA[i].z, r = length(o);
         if (r > R * ${f1(PIT.reach)}) continue;
-        vec4 E = uPE[i];    // churn, flow, tremor, time
-        vec4 Fc = uPF[i];   // cut centre, cut radius, fissures
-        // Clear the sand out of the trunk, following its lean.
-        if (Fc.z > 0.0) {
-          vec4 K = uPG[i];
-          vec3 ax = normalize(vec3(K.y, 1.0, K.z)), rel = vec3(p.x - Fc.x, vW.y - K.x, p.y - Fc.y);
-          float al = dot(rel, ax);
-          // Only inside the wall of the trunk and beneath the lip.
-          if (al < K.w && al > -60.0 && length(rel - ax * al) < Fc.z) discard;
-        }
-        vec2 rd = o / max(r, 0.01);
-        float q = churnQ(i, o);
+        vec4 B = uPB[i];    // depth, cone, rim, bank
+        vec4 C = uPC[i];    // wake direction, wake depth, wake shown
+        vec4 E = uPD[i];    // churn, flow, tremor, time
+        float clk = uPE[i].z, sd = uPA[i].w;
+        vec2 rd = o / max(r, 0.01), on = o / R;
+        float q = churnQ(i, o), qr = r / R;
         float h0 = churnH(i, o) * softM;
-        vec2 sl = vec2(churnH(i, o + vec2(1.2, 0.0)), churnH(i, o + vec2(0.0, 1.2))) * softM - h0;
-        sl /= 1.2;
-        vec2 tl = vec2(dot(o, uPD[i].xy), dot(o, vec2(-uPD[i].y, uPD[i].x))) / R;
-        float wake = uPD[i].z > 0.0 ? smoothstep(0.4, 1.6, tl.x) * (1.0 - smoothstep(uPD[i].w * 0.4, uPD[i].w, tl.x)) * (1.0 - smoothstep(0.5, 1.5, abs(tl.y) + (n2.g - 0.5) * 0.8)) * min(1.0, uPD[i].z / 2.0) : 0.0;
-        float amt = max((1.0 - smoothstep(max(uPC[i].y, 1.5) + 0.2, max(uPC[i].y, 1.5) + 1.1, q + (n2.r - 0.5) * 0.9)) * E.x, wake * 0.7 * E.x) * smoothstep(0.02, 0.5, G.a) * (1.0 - rmask);
-        amt *= 1.0 - smoothstep(${f1(PIT.reach - 0.8)}, ${f1(PIT.reach)}, r / R);
-        // Sand streams down the walls, crossfaded between two phases of its travel.
-        float wall = (1.0 - smoothstep(uPB[i].z * 0.8, uPB[i].z * 1.2, q)) * smoothstep(0.5, 4.0, uPB[i].x);
-        float ph0 = fract(E.w * 0.7), ph1 = fract(E.w * 0.7 + 0.5), bl = abs(ph0 * 2.0 - 1.0);
-        vec2 go = rd * (smoothstep(0.0, 0.6, q) * E.y * 5.0);
-        float flw = mix(texture2D(tN, (p + go * ph0) / 26.0).g, texture2D(tN, (p + go * ph1) / 26.0 + 0.37).g, bl);
-        float grit = mix(texture2D(tN, (p + go * ph0 * 1.3) / 40.0).b, texture2D(tN, (p + go * ph1 * 1.3) / 40.0 + 0.5).b, bl);
-        // Slide marks run straight downhill, fading out toward the middle.
-        float gully = texture2D(tN, rd * 0.7 + vec2(q * 0.35 + uPA[i].w, ph0 * 0.0) + n3.r * 0.08 + n2.g * 0.3).g;
-        gully = mix(0.5, gully, smoothstep(0.3, 1.1, q) * smoothstep(0.3, 0.7, n2.r + 0.1));
-        vec4 cl = textureGrad(tA, vec3(p / 14.0 + 0.2, 3.0), gdx / 14.0, gdy / 14.0);
-        vec2 cln = (textureGrad(tB, vec3(p / 14.0 + 0.2, 3.0), gdx / 14.0, gdy / 14.0).xy * 2.0 - 1.0) * vec2(1.0, -1.0);
-        // Soft clods: slope of a noise heightfield.
-        vec2 lu = p / 50.0 + 0.13;
-        float l0 = textureLod(tN, lu, 2.5).r, l1 = textureLod(tN, lu + vec2(0.02, 0.0), 2.5).r, l2 = textureLod(tN, lu + vec2(0.0, 0.02), 2.5).r;
-        // Fresh, loose sand turned up from below.
-        vec3 lc = uSand * (0.88 + 0.22 * n1.r) * 0.95;
-        lc = mix(lc, col, 0.35 * (1.0 - gmask));
-        float stream = wall * (0.3 + 0.6 * min(E.y, 1.0));
-        lc *= 1.0 + ((cl.r - 0.5) * 0.26 + (l0 - 0.5) * 0.16) * (1.0 - stream * 0.6);
-        lc *= mix(1.0, 1.0 + 0.22 * (gully - 0.5) + (flw - 0.5) * (0.1 + 0.25 * min(E.y, 1.0)) + (grit - 0.5) * 0.15, stream);
-        vec2 tng = vec2(-rd.y, rd.x);
-        vec2 heaped = cln * 0.38 + vec2(l0 - l1, l0 - l2) * 1.8;
-        vec2 ln = mix(heaped, tng * (gully - 0.5) * 0.4 + rd * (flw - 0.5) * 0.25 + heaped * 0.4, stream);
+        vec2 sl = (vec2(churnH(i, o + vec2(1.0, 0.0)), churnH(i, o + vec2(0.0, 1.0))) * softM - h0);
+        float loose = smoothstep(0.02, 0.5, G.a) * (1.0 - rmask) * (1.0 - smoothstep(${f1(PIT.reach - 0.6)}, ${f1(PIT.reach)}, qr));
+        // A short trail of turned sand behind a moving funnel.
+        vec2 tl = vec2(dot(o, C.xy), dot(o, vec2(-C.y, C.x))) / R;
+        float wake = 0.0;
+        if (C.w > 0.0 && tl.x > 0.2) {
+          float ww = 0.75 - 0.15 * max(0.0, tl.x - 1.0);
+          wake = smoothstep(0.2, 1.0, tl.x) * (1.0 - smoothstep(1.0, ${f1(QS.WAKE)}, tl.x + (n2.g - 0.5) * 0.8)) * (1.0 - smoothstep(ww * 0.5, ww * 1.25, abs(tl.y) + (n3.r - 0.5) * 0.3 + (n2.r - 0.5) * 0.4)) * C.w;
+        }
+        float amt = max((1.0 - smoothstep(1.05, 1.5, q + (n2.r - 0.5) * 0.5 + (n3.g - 0.5) * 0.2)) * E.x, wake * 0.85 * E.x) * loose;
+        // Fresh, loose sand turned up from below, in the colour of the sand around it.
+        vec3 lc = mix(uSand * (0.88 + 0.24 * n1.r) * (0.95 + 0.1 * n2.g), col, 0.4 * (1.0 - gmask));
+        vec2 lu = p / 46.0 + 0.13;
+        float l0 = textureLod(tN, lu, 2.0).r, l1 = textureLod(tN, lu + vec2(0.02, 0.0), 2.0).r, l2 = textureLod(tN, lu + vec2(0.0, 0.02), 2.0).r;
+        vec2 ln = vec2(l0 - l1, l0 - l2) * 2.2;
+        lc *= 0.97 + (l0 - 0.5) * 0.14;
+        if (wake > 0.0) {
+          // Furrows dragged along the trail.
+          vec2 wu = vec2(tl.y * 1.3, tl.x * 0.45 + sd);
+          vec4 wf = textureLod(tQS, wu, 1.0);
+          lc *= 1.0 + (wf.r - 0.5) * 0.3 * wake;
+          ln += vec2(-C.y, C.x) * (wf.g - 0.5) * 0.9 * wake;
+        }
+        float inside = 1.0 - smoothstep(0.92, 1.22, q + (n3.r - 0.5) * 0.12);
+        if (q < 1.4) {
+          vec2 lean;
+          vec4 fl = qsFlow(on, gdx / R, gdy / R, clk, sd, E.y, lean);
+          float k = inside * (0.25 + 0.75 * E.y) * smoothstep(0.0, 0.12, qr);
+          // Running streams are smoother and a shade paler than the sand between them.
+          lc *= 1.0 + (fl.x - 0.5) * 0.6 * k;
+          ln = mix(ln, lean * (0.75 + 0.3 * fl.w), k);
+          vec2 sm = qsSlump(on, q, sd, clk) * B.y;
+          ln -= rd * sm.x * 0.55;
+          lc *= 1.0 - sm.y * 0.1;
+        }
         col = mix(col, lc, amt);
         dn = mix(dn, ln, amt);
         gE *= 1.0 - amt;
-        // Tremors run outward through the sand.
+        // Tremors shiver outward through the sand.
         if (E.z > 0.0) {
-          float tw = E.z * softM * (1.0 - smoothstep(1.0, 3.2, q)) * smoothstep(0.25, 0.7, n2.g + n3.r * 0.4 - 0.15);
-          float wv = sin(q * 10.0 - E.w * 10.0 + n2.r * 5.0 + n3.g * 1.5);
-          dn += rd * wv * 0.16 * tw;
-          col *= 1.0 + wv * 0.03 * tw;
+          float tw = E.z * loose * (1.0 - smoothstep(0.9, 2.4, q)) * smoothstep(0.2, 0.65, n2.g + n3.r * 0.4 - 0.15);
+          float wv = sin(qr * 13.0 - E.w * 11.0 + n2.r * 6.0 + n3.g * 2.0);
+          dn += rd * wv * 0.2 * tw;
+          col *= 1.0 + wv * 0.045 * tw;
         }
-        // The crust splits over the rising head.
-        if (Fc.w > 0.0) {
-          float cr = texture2D(tN, o / R * 0.4 + uPA[i].w).a;
-          float fis = smoothstep(0.97 - Fc.w * 0.12, 1.05, cr + (n3.g - 0.5) * 0.2) * (1.0 - smoothstep(0.4, 1.3, q)) * softM;
-          col *= 1.0 - fis * 0.5;
-        }
-        // Deeper sand sees less sky.
-        float deep = clamp(-h0 / max(4.0, uPB[i].x), 0.0, 1.0);
-        col *= 1.0 - 0.5 * deep * deep * min(1.0, uPB[i].x / 8.0);
+        // Deeper sand sees less sky; the throat least of all.
+        float deep = clamp(-h0 / max(3.0, B.x), 0.0, 1.0) * smoothstep(1.0, 7.0, B.x);
+        float throat = (1.0 - smoothstep(0.02, 0.32, qr + (n3.r - 0.5) * 0.08)) * B.y * smoothstep(2.0, 8.0, B.x) * softM;
+        col *= mix(vec3(1.0), vec3(0.66, 0.6, 0.55), deep * (0.3 + 0.7 * deep)) * (1.0 - 0.55 * throat * throat);
         // Shadow cast by the far side of the hollow.
         if (h0 < -0.2) {
-          vec2 sd2 = normalize(uSun.xz);
+          vec2 sd2 = normalize(uSun.xz + 1e-4);
           float rs = uSun.y / max(0.2, length(uSun.xz)), sh = 1.0;
           for (int j = 1; j <= 4; j++) {
-            float t = R * (0.25 + float(j) * float(j) * 0.09);
+            float t = R * (0.12 + float(j) * float(j) * 0.07);
             float hs = churnH(i, o + sd2 * t) * softM;
-            sh = min(sh, clamp(1.0 - (hs - h0 - rs * t) / (1.0 + t * 0.12), 0.0, 1.0));
+            sh = min(sh, clamp(1.0 - (hs - h0 - rs * t) / (0.8 + t * 0.15), 0.0, 1.0));
           }
           shadowT = min(shadowT, sh);
         }
-        base = normalize(mix(base, vec3(0.0, 1.0, 0.0), amt * 0.8) + vec3(-sl.x, 0.0, -sl.y) * 1.35);
+        base = normalize(mix(base, vec3(0.0, 1.0, 0.0), amt * 0.8) + vec3(-sl.x, 0.0, -sl.y) * 1.5);
       }
     }
     gSh = shadowT;
@@ -1276,8 +1240,9 @@
       uFogOn: { value: 0 },
       uSun: { value: new THREE.Vector3(0, 1, 0) },
       uPits: { value: 0 },
+      tQS: { value: QS.texture(THREE) },
     };
-    for (const k of 'ABCDEFG') U['uP' + k] = { value: Array.from({ length: PITS }, () => new THREE.Vector4()) };
+    for (const k of 'ABCDE') U['uP' + k] = { value: Array.from({ length: PITS }, () => new THREE.Vector4()) };
     const ground = patch(new THREE.MeshStandardMaterial({ roughness: 1 }), 'cmd-ground', U, '', '', TERRAIN_HEAD, TERRAIN_BODY, GROUND_LIFT);
 
     const stone = patch(new THREE.MeshStandardMaterial({ roughness: 1 }), 'cmd-stone', U, 'attribute vec4 st; varying vec4 vSt;', 'vSt = st;', STONE_HEAD, STONE_BODY, STONE_LIFT);
@@ -1412,15 +1377,12 @@
         const P = pits[i];
         if (!P) {
           U.uPA.value[i].set(0, 0, 0, 0);
-          U.uPF.value[i].set(0, 0, 0, 0);
         } else {
           U.uPA.value[i].set(P.x, P.z, P.r, P.seed);
-          U.uPB.value[i].set(P.depth, P.floor, P.lip, P.dome);
-          U.uPC.value[i].set(P.rim, P.rimAt, P.rimW, 0);
-          U.uPD.value[i].set(P.tx, P.tz, P.tail, P.len);
-          U.uPE.value[i].set(P.churn, P.flow, P.tremor, P.t);
-          U.uPF.value[i].set(P.cx, P.cz, P.cut, P.crack);
-          U.uPG.value[i].set(P.cy || 0, P.kx || 0, P.kz || 0, P.top || 0);
+          U.uPB.value[i].set(P.depth, P.cone, P.rim, P.bank);
+          U.uPC.value[i].set(P.tx, P.tz, P.wake, P.trail || 0);
+          U.uPD.value[i].set(P.churn, P.flow, P.tremor, P.t);
+          U.uPE.value[i].set(P.bx, P.bz, P.clock, 0);
         }
       }
     }
@@ -1442,7 +1404,7 @@
   }
 
   D.CmdTerrain = {
-    SHELF, PITS, preload, build, noise: fbm,
+    SHELF, PITS, preload, build, noise: fbm, churn,
     shader: { patch, groundHead: TERRAIN_HEAD, groundBody: TERRAIN_BODY, groundLift: GROUND_LIFT,
       stoneHead: STONE_HEAD, stoneBody: STONE_BODY, churnHead: CHURN_VHEAD,
       stoneLift: STONE_LIFT },
