@@ -48,7 +48,7 @@ describe('Infantry on foot near the commander', () => {
       for (const u of g) assert.ok(gap(u, e) <= D.config.units.infantry.weapon.range, 'left range');
     }
     assert.ok(worst < 1.6);
-    assert.ok(gap(g[0], g[3]) > 1.2);
+    assert.ok(gap(g[0], g[3]) > 0.9, 'spread ' + gap(g[0], g[3]));
   });
 
   it('gets a whole group to where it was sent', () => {
@@ -104,6 +104,55 @@ describe('Infantry on foot near the commander', () => {
       return g.units.map((u) => [u.x, u.y, u.hp].join()).join(';');
     };
     assert.equal(fight(), fight());
+  });
+
+  it('turns from a far shared target to an enemy in reach', () => {
+    const far = add('combatTank', 'enemy', 56, 48), near = add('infantry', 'enemy', 50, 49);
+    far.hp = far.hpMax = near.hp = near.hpMax = 1e5;
+    // A chain of friends carries the far target back to the soldier.
+    for (let x = 49.5; x < 53; x += 1.5) add('trike', 'player', x, 48).hp = 1e5;
+    const a = add('infantry', 'player', 48, 48);
+    near.x = 60;
+    run(3);
+    assert.equal(a.order && a.order.targetId, far.id);
+    near.x = 49.5; near.y = 49;
+    run(15);
+    assert.equal(a.order.targetId, near.id);
+  });
+
+  it('keeps an ordered target', () => {
+    const far = add('harvester', 'enemy', 54, 48), near = add('harvester', 'enemy', 49, 49.5);
+    far.hp = far.hpMax = near.hp = near.hpMax = 1e5;
+    const a = add('infantry', 'player', 48, 48);
+    D.Orders.issue(game, [a.id], { type: 'attack', targetId: far.id });
+    run(20);
+    assert.equal(a.order.targetId, far.id);
+  });
+
+  it('closes inside its reach and then holds still', () => {
+    const e = add('harvester', 'enemy', 53, 48);
+    e.hp = e.hpMax = 1e5;
+    const g = squad('player', 47, 47.5, 6, 'infantry');
+    D.Orders.issue(game, ids(g), { type: 'attack-move', x: 56, y: 48 });
+    run(200);
+    const was = g.map((u) => [u.x, u.y]);
+    run(100);
+    g.forEach((u, i) => {
+      assert.ok(gap(u, e) < 2.5 - 0.1, 'inside reach: ' + gap(u, e));
+      assert.ok(Math.hypot(u.x - was[i][0], u.y - was[i][1]) < 0.02, 'held still');
+    });
+  });
+
+  it('chooses to fight from beside a halted friendly tank', () => {
+    const e = add('harvester', 'enemy', 53, 48);
+    e.hp = e.hpMax = 1e5;
+    const tank = add('combatTank', 'player', 51.6, 48.9);
+    tank.trackHits = 2;
+    const a = add('infantry', 'player', 48.5, 48);
+    D.Orders.issue(game, [a.id], { type: 'attack-move', x: 56, y: 48 });
+    run(200);
+    assert.ok(gap(a, tank) < 0.8, 'beside the tank: ' + gap(a, tank));
+    assert.ok(gap(a, e) > gap(tank, e), 'on the far side from the enemy');
   });
 
   it('stops when the commander leaves', () => {

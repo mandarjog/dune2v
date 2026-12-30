@@ -795,6 +795,7 @@
     const order = { type: 'attack', targetId: target.id };
     setOrder(u, order);
     if (ownOrders(game)) chosen.set(order, -99);
+    if (D.Pilot && D.Pilot.chose && !game.multiplayer && !game.replay && !game._serverSim) D.Pilot.chose(u, order);
   }
 
   /**
@@ -2514,6 +2515,10 @@
           order.type === 'attack-move' ||
           order.type === 'attack-ground'
         ) {
+          if (afoot && order.type === 'attack-move' && D.Pilot.engage) {
+            const t = D.Pilot.engage(game, u);
+            if (t) { chooseTarget(game, u, t); continue; }
+          }
           const prevX = u.x;
           const prevY = u.y;
           const arrive =
@@ -2690,6 +2695,7 @@
         if (order.type === 'attack') {
           const target = D.Entities.getById(game, order.targetId);
           if (!target || target.hp <= 0) {
+            if (afoot && D.Pilot.rearm && D.Pilot.rearm(game, u)) { clearStuck(u); continue; }
             clearStuck(u);
             clearOrder(u);
             continue;
@@ -2702,6 +2708,7 @@
           const range = def && def.weapon ? def.weapon.range : 1;
           const dist = Math.hypot(u.x - tc.x, u.y - tc.y);
           if (posts && (chosen.has(order) || (order.post && order.post.auto)) && tendFight(game, u, order, target, tc, range, dist)) continue;
+          if (afoot && D.Pilot.fight && D.Pilot.fight(game, u, target, tc, range, dist, dt)) continue;
           if (order.post) {
             if (posts && holdPost(game, u, order, tc, range, dist, dt, () => repaths++ < maxRepaths)) continue;
             // Driving began: hand the chase back to the ordinary rules.

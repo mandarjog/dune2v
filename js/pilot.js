@@ -331,6 +331,217 @@
     return { x: c.x, y: c.y, r: w.range };
   }
 
+  // ---- Infantry choosing and holding a fight near the commander -----------------
+  // A soldier passed a far-off target by a friend looks for a nearer enemy of its
+  // own, closes a little inside its reach, and then stands its ground.
+
+  const FIGHT_LOOK = 4; // tiles beyond reach a soldier looks for an enemy of its own
+  const FIGHT_IN = 0.4; // tiles inside reach a soldier closes to before halting
+  const FIGHT_ROOM = 0.42; // tiles a fighting soldier keeps from the next
+  const FIGHT_HULL = 0.3; // tiles a fighting soldier keeps off a hull
+  const FIGHT_WAIT = 0.6; // seconds out of reach before following a target that edged away
+  const own = new WeakSet(); // attack orders soldiers took up by themselves
+
+  /** How many soldiers are on each target this tick. */
+  function load() {
+    if (foot.load) return foot.load;
+    const m = (foot.load = new Map());
+    for (const o of crowd) if (o.order && o.order.type === 'attack' && onFoot(o)) m.set(o.order.targetId, (m.get(o.order.targetId) || 0) + 1);
+    return m;
+  }
+
+  /** The enemy soldier u would rather fight: near, and not already mobbed. */
+  function pickFoe(game, u, reach, cur) {
+    const L = load(), w = D.config.units[u.type].weapon;
+    let best = null, bs = Infinity;
+    for (const o of crowd) {
+      if (o.owner === u.owner || o.hp <= 0) continue;
+      const dx = o.x - u.x, dy = o.y - u.y;
+      if (dx > reach || dx < -reach || dy > reach || dy < -reach) continue;
+      const d = Math.hypot(dx, dy);
+      if (d > reach) continue;
+      const def = D.config.units[o.type];
+      let s = d + Math.min(2.5, (L.get(o.id) || 0) * 0.35);
+      if (d <= w.range) s -= 3;
+      if (o === cur) s -= 0.8;
+      if (!def.weapon) s += 2;
+      else if (((def.kind === 'infantry' ? w.vsI : w.vsV) || 1) < 0.6) s += 0.8;
+      if (s >= bs || !D.Combat.canSee(game, u.owner, o.x, o.y)) continue;
+      bs = s; best = o;
+    }
+    return best;
+  }
+
+  function retarget(u, t) {
+    const L = load(), o = u.order;
+    L.set(o.targetId, Math.max(0, (L.get(o.targetId) || 1) - 1));
+    L.set(t.id, (L.get(t.id) || 0) + 1);
+    o.targetId = t.id;
+    delete o.post;
+    u.path = [];
+    u._noProgressSec = 0;
+  }
+
+  /** A free place to fight from, inside reach of (tx, ty). */
+  function firingSpot(game, u, tx, ty, range) {
+    const r0 = range - FIGHT_IN - 0.1, a0 = Math.atan2(u.y - ty, u.x - tx), sg = u.id % 2 ? 1 : -1;
+    const near = [];
+    for (const o of crowd) {
+      if (o === u || o.hp <= 0) continue;
+      let x = o.x, y = o.y;
+      const man = onFoot(o);
+      if (man) {
+        const q = gaits.get(o);
+        if (q && q.spot && game.tick - q.spotAt < 10) { x = q.spot.x; y = q.spot.y; }
+        else if (o.path && o.path.length) continue;
+      }
+      if (Math.abs(x - tx) > range + 1 || Math.abs(y - ty) > range + 1) continue;
+      const gap = man ? FIGHT_ROOM + 0.08 : body(o).r + body(u).r + FIGHT_HULL;
+      near.push(x, y, gap * gap);
+    }
+    const W = game.wrecks;
+    let best = null, bc = Infinity;
+    for (let ring = 0; ring < 3; ring++) {
+      const r = r0 - ring * 0.45;
+      if (r < 0.9) break;
+      for (let k = 0; k <= 7; k++) {
+        const cost = k * 0.45 + ring * 0.9;
+        if (cost >= bc) break;
+        for (let side = 0; side < (k ? 2 : 1); side++) {
+          const a = a0 + ((side ? -sg : sg) * k * 0.45) / r;
+          const x = tx + Math.cos(a) * r, y = ty + Math.sin(a) * r;
+          let ok = true;
+          for (let i = 0; i < near.length; i += 3) if ((near[i] - x) ** 2 + (near[i + 1] - y) ** 2 < near[i + 2]) { ok = false; break; }
+          if (!ok || !walkable(game.map, x, y) || (W && !W.free(u, x, y)) || !openLine(game.map, u.x, u.y, x, y)) continue;
+          best = { x, y }; bc = cost;
+          break;
+        }
+      }
+    }
+    return best;
+  }
+
+  const COVER_SEEK = 1.6; // tiles a soldier will go out of its way for cover
+  const SHELTERS = { combatTank: 1, siegeTank: 1, quad: 1, harvester: 1 };
+
+  /** A place beside a wreck or a halted friendly hull, on the side away from (tx, ty). */
+  function coverSpot(game, u, tx, ty, range, most) {
+    const tick = game.tick | 0, cands = [];
+    const W = game.wrecks && game.wrecks.list;
+    if (W) for (const w of W) if (Math.abs(w.x - u.x) < most + 1 && Math.abs(w.y - u.y) < most + 1) cands.push({ x: w.x, y: w.y, r: w.r, of: w, cost: 0 });
+    for (const o of crowd) {
+      if (o.owner !== u.owner || o.pilot || o.hp <= 0 || !SHELTERS[o.type] || (o.path && o.path.length)) continue;
+      if (Math.abs(o.x - u.x) < most + 1 && Math.abs(o.y - u.y) < most + 1) cands.push({ x: o.x, y: o.y, r: body(o).r, of: o, cost: 0.3 });
+    }
+    if (!cands.length) return null;
+    let best = null, bc = Infinity;
+    for (const c of cands) {
+      let fx = tx - c.x, fy = ty - c.y;
+      const d = Math.hypot(fx, fy);
+      if (d < 1 || d > range + c.r) continue;
+      fx /= d; fy /= d;
+      for (const side of [1, -1]) {
+        const back = c.r + 0.12, lat = (c.r + 0.05) * side;
+        const x = c.x - fx * back - fy * lat, y = c.y - fy * back + fx * lat;
+        const go = Math.hypot(x - u.x, y - u.y), cost = go + c.cost;
+        if (go > most || cost >= bc || Math.hypot(tx - x, ty - y) > range - 0.25) continue;
+        let ok = walkable(game.map, x, y);
+        for (let i = 0; ok && i < crowd.length; i++) {
+          const o = crowd[i];
+          if (o === u || o === c.of || o.hp <= 0) continue;
+          let ox = o.x, oy = o.y, gap = 0.5;
+          if (onFoot(o)) {
+            const q = gaits.get(o);
+            if (q && q.spot && tick - q.spotAt < 10) { ox = q.spot.x; oy = q.spot.y; }
+            else if (o.path && o.path.length) continue;
+          } else gap = body(o).r + 0.3;
+          if ((ox - x) ** 2 + (oy - y) ** 2 < gap * gap) ok = false;
+        }
+        if (ok && W) for (const w of W) if (w !== c.of && Math.hypot(w.x - x, w.y - y) < w.r + 0.2) ok = false;
+        if (!ok || !openLine(game.map, u.x, u.y, x, y)) continue;
+        best = { x, y, tx, ty, cover: c.of, cx: c.x, cy: c.y }; bc = cost;
+      }
+    }
+    return best;
+  }
+
+  const shelters = (game, s) => {
+    const c = s.cover;
+    if (c.hp !== undefined) return c.hp > 0 && Math.hypot(c.x - s.cx, c.y - s.cy) < 0.3;
+    return !!(game.wrecks && game.wrecks.list && game.wrecks.list.includes(c));
+  };
+
+  function stand(u, g, target) {
+    g.cover = g.spot && g.spot.cover && Math.hypot(g.spot.x - u.x, g.spot.y - u.y) < 0.3 ? g.spot : null;
+    g.stood = true; g.stoodFor = target; g.spot = null; g.push = 0; g.out = 0;
+    u.path = [];
+    u.stuck = false; u.stuckReason = null;
+    return true;
+  }
+
+  /** Upkeep of soldier u's attack. Returns true when u is done for this tick. */
+  function fight(game, u, target, tc, range, dist, dt) {
+    if (!footOf(game, u)) return false;
+    const o = u.order, g = gait(u), tick = game.tick | 0;
+    if (g.order !== o) { g.order = o; g.spot = g.cover = null; g.seek = tick + 10; g.stood = false; g.out = g.push = g.look2 = 0; }
+    if (dist > range && own.has(o) && tick >= g.look2) {
+      g.look2 = tick + 6 + (u.id % 4);
+      const c = pickFoe(game, u, range + FIGHT_LOOK, target);
+      if (c && c !== target) {
+        const cd = Math.hypot(c.x - u.x, c.y - u.y);
+        if (cd <= range || cd < dist - 0.5 || (load().get(target.id) || 0) > 4) {
+          retarget(u, c);
+          g.spot = g.cover = null; g.stood = false; g.out = g.push = 0; g.spotNext = 0;
+          target = tc = c; dist = cd;
+        }
+      }
+    }
+    const fresh = g.stoodFor !== target;
+    if (dist <= range) {
+      g.out = 0;
+      if (g.stood && !fresh) {
+        if (u.path.length) u.path = [];
+        // Caught in the open, a soldier makes one dash for cover close by.
+        if (own.has(o) && tick >= g.seek) {
+          g.seek = tick + 100 + (u.id % 40);
+          if (g.cover && !shelters(game, g.cover)) g.cover = null;
+          const c = !g.cover && coverSpot(game, u, tc.x, tc.y, range, 0.7);
+          if (c) {
+            if (Math.hypot(c.x - u.x, c.y - u.y) < 0.25) g.cover = c;
+            else { g.spot = c; g.stood = false; g.push = 0; g.held = 0; u.path = [c]; g.spotAt = tick; walk(game, u, dt); }
+          }
+        }
+        return true;
+      }
+      // Just come into reach: go on to the chosen place, or a few steps further in.
+      const s = g.spot, hid = !!(s && s.cover);
+      const there = s ? Math.hypot(s.x - u.x, s.y - u.y) < 0.12 || (hid ? !shelters(game, s) : Math.hypot(tc.x - s.tx, tc.y - s.ty) > 0.8) : dist <= range - FIGHT_IN;
+      if (there || !(s || walking(game, u)) || (walking(game, u) && g.held > 0.5) || (g.push += dt) > 2.5) { g.seek = tick + 40 + (u.id % 20); return stand(u, g, target); }
+      if (s) { if (u.path[0] !== s) u.path = [s]; g.spotAt = tick; }
+      else if (!D.Pilot.chase(game, u, tc.x, tc.y)) return stand(u, g, target);
+      walk(game, u, dt);
+      return true;
+    }
+    g.push = 0;
+    if (g.stood && !fresh && dist < range + 0.5 && (g.out += dt) < FIGHT_WAIT) { if (u.path.length) u.path = []; return true; }
+    g.stood = false;
+    if (target.tileW != null || dist > range + 3) { g.spot = null; return false; }
+    let s = g.spot;
+    g.cover = null;
+    if (s && ((s.cover ? !shelters(game, s) || Math.hypot(tc.x - s.x, tc.y - s.y) > range - 0.1 : Math.hypot(tc.x - s.tx, tc.y - s.ty) > 0.8) || (walking(game, u) && g.held > 0.8))) { s = g.spot = null; g.spotNext = tick + 20; }
+    if (!s && tick >= (g.spotNext || 0)) {
+      g.spotNext = tick + 20;
+      s = g.spot = (own.has(o) && coverSpot(game, u, tc.x, tc.y, range, Math.min(3, dist - range + COVER_SEEK))) || firingSpot(game, u, tc.x, tc.y, range);
+      if (s) { s.tx = tc.x; s.ty = tc.y; }
+    }
+    if (!s) return false;
+    if (u.path[0] !== s) u.path = [s];
+    g.spotAt = tick;
+    walk(game, u, dt);
+    u._noProgressSec = 0;
+    return true;
+  }
+
   /** Standing soldiers step apart, sliding along their firing line to stay in range. */
   function makeRoom(game, me, near, dt) {
     const still = [];
@@ -347,13 +558,17 @@
       // Settled soldiers look round less often.
       if (!g.vx && !g.vy && (game.tick + u.id) % 4) continue;
       let px = 0, py = 0, crowd = 0;
+      const fights = !!u.order && (u.order.type === 'attack' || u.order.type === 'attack-ground');
+      const hid = fights && g.stood && g.cover ? g.cover.cover : null;
       for (const o of around(u)) {
-        if (o.owner !== u.owner) continue;
+        if (o.owner !== u.owner || o === hid) continue;
         const rx = u.x - o.x, ry = u.y - o.y;
-        if (rx > FOOT_ROOM || rx < -FOOT_ROOM || ry > FOOT_ROOM || ry < -FOOT_ROOM) continue;
+        // In a fight soldiers stand closer, and only make way for a hull that crowds them.
+        const room = !fights ? FOOT_ROOM : onFoot(o) ? FIGHT_ROOM : body(o).r + body(u).r + FIGHT_HULL * 0.6;
+        if (rx > room || rx < -room || ry > room || ry < -room) continue;
         const d = Math.hypot(rx, ry);
-        if (d >= FOOT_ROOM) continue;
-        const f = (FOOT_ROOM - d) / FOOT_ROOM;
+        if (d >= room) continue;
+        const f = (room - d) / room;
         crowd = Math.max(crowd, f);
         if (d < 1e-4) { px += Math.cos(u.id) * f; py += Math.sin(u.id) * f; } else { px += (rx / d) * f; py += (ry / d) * f; }
       }
@@ -373,7 +588,9 @@
         }
       }
       const pl = Math.hypot(px, py);
-      if (crowd > 0.08 && pl > 0.03) {
+      // Once settled in a fight, a soldier stays put until truly crowded.
+      g.shift = fights ? crowd > (g.shift ? 0.06 : 0.2) : crowd > 0.08;
+      if (g.shift && pl > 0.03) {
         const v = D.Orders.speedOf(game, u) * 0.7 * Math.min(1, 0.4 + pl * 2);
         tx = (px / pl) * v; ty = (py / pl) * v;
       }
@@ -718,6 +935,28 @@
       foot = null;
     },
     onFoot: footOf,
+    fight,
+    /** Mark an attack order as one the unit took up by itself. */
+    chose(u, order) {
+      if (onFoot(u)) own.add(order);
+    },
+    /** An enemy in reach that soldier u, advancing to attack, should stop and fight. */
+    engage(game, u) {
+      if (!footOf(game, u) || ((game.tick | 0) + u.id) % 4) return null;
+      return pickFoe(game, u, D.config.units[u.type].weapon.range, null);
+    },
+    /** A soldier whose target has just fallen turns on another in reach where it stands. */
+    rearm(game, u) {
+      if (!footOf(game, u) || !u.order || !own.has(u.order)) return false;
+      const c = pickFoe(game, u, D.config.units[u.type].weapon.range, null);
+      if (!c) return false;
+      retarget(u, c);
+      const g = gait(u), kept = g.cover;
+      g.order = u.order; g.look2 = 0; g.seek = (game.tick | 0) + 20; g.spot = null;
+      stand(u, g, c);
+      g.cover = kept;
+      return true;
+    },
     /** Walk a soldier one step along its path. False when the ordinary way applies. */
     walk(game, u, dt) {
       if (!footOf(game, u) || (u.order && u.order.escort)) return false;

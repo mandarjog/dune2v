@@ -804,6 +804,7 @@
     m.x = m.tx = m.homeX; m.z = m.tz = m.homeZ; m.yaw = m.tyaw = m.homeYaw; m.sp = 0;
     if (m.dodge) m.dodge.on = m.dodge.rock = false;
     if (m.rock) D.FPDetour.reset(m.rock);
+    if (D.FPCover) D.FPCover.reset(m);
     m.low = 0; m.rest = null; m.act = null; m.w = 0; m.planted = false; m.tilt = 0;
     if (m.gait) m.gait.w = 0;
     m.rush = 0;
@@ -855,7 +856,7 @@
     const busy = q.busy || !!(g && g.go), alert = q.alert > 0 && !busy;
     const moving = g ? g.go : q.moving;
     if (busy || alert) { m.calm = 0; if (m.act) { m.act = null; m.wait = rr(0.5, 2.5); } m.down = false; m.tx = g ? m.x : m.homeX; m.tz = g ? m.z : m.homeZ;
-      m.tyaw = alert ? clamp(wrap(faceTo(m, q.tx, q.tz)), -1.2, 1.2) : moving ? (g ? g.yaw : 0) : m.homeYaw; }
+      m.tyaw = alert ? clamp(wrap(faceTo(m, q.tx, q.tz)), -1.2, 1.2) : moving ? (g ? g.yaw : 0) : m.cover && m.cover.on ? D.FPCover.face(m, m.homeYaw) : m.homeYaw; }
     else m.calm += dt;
 
     // Small habits.
@@ -978,6 +979,7 @@
       const m = man.idle;
       keep(m, 'x', 'z'); keep(m, 'tx', 'tz'); keep(m, 'homeX', 'homeZ');
       if (m.dodge) m.dodge.yaw = wrap(m.dodge.yaw - a);
+      if (m.cover) keep(m.cover, 'ax', 'az');
       m.yaw = wrap(m.yaw - a); m.tyaw = wrap(m.tyaw - a);
       if (m.endYaw !== undefined) m.endYaw = wrap(m.endYaw - a);
       for (const f of m.feet) {
@@ -1800,6 +1802,7 @@
     F.next = act;
     F.ndur = Math.min(room, act === 'reload' ? 1.9 : act === 'bolt' ? rr(0.95, 1.25) : rr(1.1, 1.5));
     F.aimTX = rr(-0.025, 0.025); F.aimTY = rr(-0.015, 0.012);
+    if (m.cover) D.FPCover.fired(m, F, q);
   }
 
   function stanceBody(P, F, m) {
@@ -1848,7 +1851,7 @@
     const F = fighter(m);
     if (hot && !F.on) {
       F.on = true;
-      F.want = F.pin || pickStance(m, F, null);
+      F.want = F.pin || (m.cover && D.FPCover.stance(m)) || pickStance(m, F, null);
       F.stay = rr(6, 13);
       if (F.w <= 0) {
         F.act = F.next = null; F.since = 9; F.rise = 0; F.cut = 1;
@@ -1862,6 +1865,8 @@
         if (fresh && dist > 30) { takeStance(F, 'crouch', true); G.u = 1; G.wait = 0; fitGround(m, q, G); }
       } else if (F.gnd && F.gnd.pin) { goDown(m, F, 0, false); F.gnd.keep = true; }
     }
+    const shel = m.cover ? D.FPCover.stance(m) : null;
+    if (m.cover) D.FPCover.step(m, F, q, dt);
     if (F.gnd) {
       proneStep(m, F, dt, q, runs, dist);
       if (F.gnd.u > 0) { F.rise = toward(F.rise, 0, dt / 0.5); F.swing = 0; }
@@ -1883,9 +1888,12 @@
         }
       } else {
         if (miss > 0.9) F.swing = 1; else if (miss < 0.12) F.swing = 0;
-        F.rise = toward(F.rise, F.swing ? 0.75 : 0, dt / (F.swing ? 0.35 : 0.7));
+        const up = !!m.cover && (m.cover.back || (m.cover.on && !m.cover.there && m.cover.wait < 0.35));
+        F.rise = toward(F.rise, up ? 1 : F.swing ? 0.75 : 0, dt / (up ? 0.3 : F.swing ? 0.35 : 0.7));
+        if (shel && !F.pin && m.cover.there) { F.want = shel; if (F.wait > 0.2) F.wait = 0.2; }
         if ((F.wait -= dt) <= 0) {
           if (F.pin) F.want = F.pin;
+          else if (shel) F.stay = Math.max(F.stay, 3);
           else if (!lying && (F.stay -= dt) < 0 && !F.act) {
             F.stay = rr(7, 15);
             if (wantsProne(m, F, q)) { goDown(m, F, 0.2, false); F.gnd.keep = true; F.stay = rr(12, 24); }
@@ -1965,6 +1973,8 @@
     const P = F.P, { Q, P: W } = K;
     common(P);
     stanceBody(P, F, m);
+    const tuck = !G && m.cover && m.cover.k > 0 ? D.FPCover.tucked(m, F) : 0;
+    if (!G && m.cover && m.cover.k > 0) D.FPCover.body(m, F, P, C);
     const L = G ? ramp(G.u, 0.5, 0.95) : 0, hug = G ? ease(G.hugK) * L : 0;
     if (G) proneBody(P, F, m);
     const u = F.act ? F.t / F.dur : 0, c = F.act ? ease(F.cut) : 0;
@@ -2002,6 +2012,7 @@
       hx = lerp(-0.02, -0.06, shut); hy = 0.13 - press * 0.05 - shut * 0.04; hz = lerp(0.06, -0.06, ramp(u, 0.12, 0.2)) + shut * 0.08 + ramp(u, 0.4, 0.54) * 0.1;
       nod = 0.4 * load;
     }
+    if (tuck > 0) { off = Math.max(off, tuck * 0.8); nod += 0.45 * tuck; glance += 0.5 * tuck; }
     const breath = Math.sin(m.breath * 1.4) * (1 + m.wind);
     const lead = G ? m.lead * (1 - ramp(G.u, 0, 0.3)) : m.lead;
     const up = 1 - L;
@@ -2012,7 +2023,7 @@
     add(P, 'chestR', 2, -F.sway * 0.03);
     const aimYaw = F.aimX + lead * 0.6 + (G ? G.aim : 0);
     const weld = 1 - Math.max(off, load);
-    put(P, 'headR', aimYaw + glance + load * 0.25 - 0.08 * weld, 0.06 + 0.1 * weld + nod + F.knee * 0.04, 0.16 * weld + m.style.tilt * 0.5);
+    put(P, 'headR', aimYaw + glance + load * 0.25 - 0.08 * weld, 0.06 + 0.1 * weld + nod + F.knee * 0.04, 0.16 * weld + m.style.tilt * 0.5 + (!G && m.cover ? D.FPCover.tilt(m, F) : 0));
 
     if (G) {
       // Head up behind the sights; ducked and turned aside under a burst.
@@ -2062,6 +2073,11 @@
         g.lerp(alt, carryK); dir.lerp(altD.set(0.05, 0.16, 1).normalize(), carryK).normalize();
         upv.lerp(tgt.set(-0.3, 1, 0), carryK);
       }
+    }
+    if (tuck > 0) {
+      // Ducked behind cover the rifle comes in across the chest, muzzle up.
+      alt.set(-0.08, -0.02, 0.26).applyQuaternion(rot(K.q, P[C.chestR] * 0.5, P[C.chestR + 1] * 0.5, 0)).add(Ch);
+      g.lerp(alt, tuck); dir.lerp(altD.set(0.5, 0.55, 0.65).normalize(), tuck).normalize();
     }
     if (load > 0) {
       altD.set(0.55, 0.3, 0.78).normalize();
@@ -2367,7 +2383,8 @@
 
   /** Whether man m means to fight lying down. */
   function wantsProne(m, F, q) {
-    if (!proneOn() || F.pin || q.dist > PRONE_IN) return false;
+    if (!proneOn() || F.pin || q.dist > PRONE_IN || (m.cover && (m.cover.on || m.cover.back))) return false;
+    if (q.cover && D.FPCover.seeking(m, q)) return false;
     const G = proneOf(m, F);
     if (G.cool > 0) return false;
     const o = mateOf(m), og = o && o.fight.gnd;
@@ -2389,6 +2406,7 @@
 
   /** Caught in the open by a burst or a stream of fire: throw down, or hug the ground if already there. */
   function takeCover(m, k, delay) {
+    if (m.cover && m.cover.on && D.FPCover.flinch(m, k, delay)) return;
     if (!proneOn() || !m.s.holder.visible) return;
     const q = m.ss[0].squadIdle;
     if (!q || q.moving || q.dist > PRONE_IN || (m.dodge && m.dodge.on && m.dodge.go) || m.low > 0.05 || m.hold) return;
@@ -3104,6 +3122,7 @@
    * would be found ahead of the squad's new one.
    */
   function forget(q) {
+    if (q.cover && q.ss) D.FPCover.forget(q, q.ss);
     if (!q.marked || q.u.hp <= 0) return;
     q.marked = false;
     marked.splice(marked.indexOf(q), 1);
@@ -3241,6 +3260,7 @@
       q.kept = kept;
       q.ter = terrain; q.dist = life;
       if (proneOn()) { if (fresh) { q.pseq = undefined; q.heat = 0; } underFire(ss, q, u, q.hurtNow, dt); }
+      if (D.FPCover) D.FPCover.squad(ss, q, u, game, hulls, rockL, folk, dt, fresh, dodger, dist);
       q.aside = false;
       let away = false;
       for (const s of ss) {
@@ -3252,9 +3272,10 @@
           continue;
         }
         restore(m);
-        const aside = skirt(m, q, dt, fresh, fresh && !!lead.afar && !!lead.afar.walked);
+        const shel = !!q.cover && D.FPCover.move(m, q, dt);
+        const aside = shel || skirt(m, q, dt, fresh, fresh && !!lead.afar && !!lead.afar.walked);
         // A way round stones rides along with the root, so distant squads keep their sparser pace.
-        if (aside && m.dodge.go && !m.dodge.rock) q.aside = true;
+        if (aside && m.dodge.go && !m.dodge.rock && !shel) q.aside = true;
         if (aside) away = true;
         stepMan(m, dt, q, near);
         if (D.FPIdle.hulls) note(m, q);
@@ -3364,6 +3385,7 @@
       const m = s.idle;
       if (!m) return;
       m.gone = true;
+      if (D.FPCover) D.FPCover.reset(m);
       if (m.folk) folk.delete(m.folk);
       easeOut(m); restore(m); unmount(m); calm(m);
       m.w = 0; m.low = 0;

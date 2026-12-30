@@ -1,0 +1,971 @@
+/* global Dune2 */
+/**
+ * Soldiers taking cover in the tank view.
+ *
+ * A man who halts to fight near a burnt-out hull, a halted tank of his own side or a sizeable boulder moves a few
+ * metres to its sheltered side. Behind low cover he kneels, crouches or stands so as to
+ * fire over it; at tall cover he leans out past its edge. He ducks back behind it to
+ * reload, now and then between shots, and when a burst lands nearby. He leaves when
+ * his squad is ordered on, when the threat swings round, or when a hull bears down.
+ * In the open he likewise keeps his ground while his squad is only jostled.
+ *
+ * He walks there in the same state js/fp/idle.js uses for going round hulls, so his
+ * gait, the muzzle flash, incoming shots and the player's aim all follow him. Hull
+ * avoidance keeps priority. Stones are only read from D.FPDetour. Presentation only.
+ */
+(function (global) {
+  'use strict';
+  const D = (global.Dune2 = global.Dune2 || {});
+
+  const REACH = 8; // metres a man will go from his place for cover
+  const APART = 1.3; // metres between men in cover
+  const LOWEST = 0.42; // least height of a stone worth sheltering behind
+  const TALL = 1.3; // above this he fires round the edge instead of over the top
+  const SKIN = 0.5; // room js/fp/idle.js keeps from a hull
+  const SOLID = 0.35; // share of the sinking after which a wreck no longer shelters
+  const TILE = 10;
+  const LEASH = 2.2; // metres his squad may be jostled before a man in the open follows
+  const PARKED = 0.4; // seconds a live hull must have stood before it serves as cover
+  const SHELTER = { combatTank: 2.8, siegeTank: 3.2, quad: 1.8, harvester: 3.5 };
+
+  const hyp = (a, b) => Math.sqrt(a * a + b * b);
+  const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+  const ease = (x) => ((x = clamp(x, 0, 1)), x * x * (3 - 2 * x));
+  const toward = (x, to, d) => (x < to ? Math.min(to, x + d) : Math.max(to, x - d));
+  const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  let seed = 173;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const rr = (a, b) => a + (b - a) * rnd();
+
+  const taken = new Set(); // men holding or making for a spot
+  const byUnit = new WeakMap();
+  const stats = { picks: 0, changes: 0, left: 0, ducks: 0, yielded: 0 };
+
+  // ---------- shapes ----------
+  // A piece of cover: centre, axis (c, n), half length l, half width w, height h.
+  // `round` for boulders, which are ellipses; hulls are boxes.
+
+  const along = (o, x, z) => (x - o.x) * o.c + (z - o.z) * o.n;
+  const across = (o, x, z) => (z - o.z) * o.c - (x - o.x) * o.n;
+  const wx = (o, a, b) => o.x + a * o.c - b * o.n;
+  const wz = (o, a, b) => o.z + a * o.n + b * o.c;
+
+  /** Convex hull of points [x, z, ...], counter-clockwise. */
+  function convex(P) {
+    const L = [];
+    for (let i = 0; i < P.length; i += 2) L.push([P[i], P[i + 1]]);
+    L.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const turn = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const half = (A) => { const H = []; for (const p of A) { while (H.length > 1 && turn(H[H.length - 2], H[H.length - 1], p) <= 1e-6) H.pop(); H.push(p); } H.pop(); return H; };
+    return half(L).concat(half(L.slice().reverse())).flat();
+  }
+  function polyGap(P, x, z) {
+    let inside = true, best = 1e9;
+    const n = P.length;
+    for (let i = 0; i < n; i += 2) {
+      const ax = P[i], az = P[i + 1], j = (i + 2) % n, ex = P[j] - ax, ez = P[j + 1] - az;
+      const t = clamp(((x - ax) * ex + (z - az) * ez) / (ex * ex + ez * ez || 1), 0, 1);
+      if (ex * (z - az) - ez * (x - ax) < 0) inside = false;
+      const d = hyp(x - ax - ex * t, z - az - ez * t);
+      if (d < best) best = d;
+    }
+    return inside ? -best : best;
+  }
+  function polyCross(P, x0, z0, x1, z1, r) {
+    const dx = x1 - x0, dz = z1 - z0, n = P.length;
+    let t0 = 0, t1 = 1;
+    for (let i = 0; i < n; i += 2) {
+      const ax = P[i], az = P[i + 1], j = (i + 2) % n, ex = P[j] - ax, ez = P[j + 1] - az, l = hyp(ex, ez) || 1;
+      const nx = ez / l, nz = -ex / l; // outward
+      const f = (x0 - ax) * nx + (z0 - az) * nz - r, v = dx * nx + dz * nz;
+      if (Math.abs(v) < 1e-9) { if (f >= 0) return false; continue; }
+      const t = -f / v;
+      if (v < 0) { if (t > t0) t0 = t; } else if (t < t1) t1 = t;
+      if (t0 >= t1) return false;
+    }
+    return true;
+  }
+
+  function gap(o, x, z) {
+    if (o.P) return polyGap(o.P, x, z);
+    const a = along(o, x, z), b = across(o, x, z);
+    if (o.round) {
+      const q = hyp(a / o.l, b / o.w);
+      return q < 1e-4 ? -Math.min(o.l, o.w) : ((q - 1) * hyp(a, b)) / q;
+    }
+    const ea = Math.abs(a) - o.l, eb = Math.abs(b) - o.w;
+    return ea > 0 || eb > 0 ? hyp(Math.max(ea, 0), Math.max(eb, 0)) : Math.max(ea, eb);
+  }
+  /** Half the breadth measured along unit (ux, uz). */
+  function span(o, ux, uz) {
+    const u = (ux * o.c + uz * o.n) * o.l, v = (uz * o.c - ux * o.n) * o.w;
+    return o.round ? hyp(u, v) : Math.abs(u) + Math.abs(v);
+  }
+  const BACKS = [0.7, 1.3, 2.2], rim = new Float64Array(192);
+  /** Whether the segment from (x0, z0) to (x1, z1) passes within r of o. */
+  function crosses(o, x0, z0, x1, z1, r) {
+    const dx = x1 - x0, dz = z1 - z0, d = hyp(dx, dz), R = o.l + o.w + r;
+    const t = d > 1e-6 ? clamp(((o.x - x0) * dx + (o.z - z0) * dz) / (d * d), 0, 1) : 0;
+    if (hyp(x0 + dx * t - o.x, z0 + dz * t - o.z) > R) return false;
+    if (o.P) return polyCross(o.P, x0, z0, x1, z1, r);
+    if (!o.round) {
+      const a = along(o, x0, z0), b = across(o, x0, z0), da = dx * o.c + dz * o.n, db = dz * o.c - dx * o.n;
+      let t0 = 0, t1 = 1;
+      for (let k = 0; k < 2; k++) {
+        const p = k ? b : a, v = k ? db : da, E = (k ? o.w : o.l) + r;
+        if (Math.abs(v) < 1e-9) { if (Math.abs(p) >= E) return false; continue; }
+        let s0 = (-E - p) / v, s1 = (E - p) / v;
+        if (s0 > s1) { const s = s0; s0 = s1; s1 = s; }
+        if (s0 > t0) t0 = s0; if (s1 < t1) t1 = s1;
+        if (t0 >= t1) return false;
+      }
+      return true;
+    }
+    const n = Math.max(1, Math.ceil(d / 0.3));
+    for (let i = 0; i <= n; i++) if (gap(o, x0 + (dx * i) / n, z0 + (dz * i) / n) < r) return true;
+    return false;
+  }
+
+  // ---------- what stands about a squad ----------
+
+  const shapes = new WeakMap(); // wreck or stone -> its shape
+  const near = []; // cover about the squad being looked at
+  let hulls = [], stones = [], folk = null, game = null, squadQ = null;
+
+  const outlines = new Map();
+  /**
+   * The outline of a hull at the height of a man's body, in its own frame, found by
+   * casting level rays at the plates the model was built with. Null when unknown.
+   */
+  function outline(v) {
+    const W = D.FPWW1, U = v.obj.userData;
+    if (!W || !W.partAt || !U || !U.nation) return null;
+    const key = U.nation + v.u.type;
+    if (outlines.has(key)) return outlines.get(key);
+    const sink = (U.height || 2.6) * 0.12, len = (U.len || 8) / 2 + 0.5, P = [];
+    const cast = (o, d) => { const h = W.partAt(v.obj, v.u.type, o, d); if (h) P.push(o[0] + d[0] * h.t, o[2] + d[2] * h.t); };
+    for (const y of [0.8 + sink, 1.3 + sink]) {
+      for (let i = 0; i <= 16; i++) { const z = -len + (2 * len * i) / 16; cast([-6, y, z], [1, 0, 0]); cast([6, y, z], [-1, 0, 0]); }
+      for (let i = -8; i <= 8; i++) { const x = i * 0.3; cast([x, y, -8], [0, 0, 1]); cast([x, y, 8], [0, 0, -1]); }
+    }
+    const H = P.length >= 16 ? convex(P) : null;
+    outlines.set(key, H);
+    return H;
+  }
+
+  function wreckShape(r) {
+    let o = shapes.get(r);
+    if (o) return o;
+    const v = r.v, type = v.u.type, d = v.drive;
+    const size = D.Crash ? D.Crash.size(type) : d && d.hl ? [d.hl, d.hw] : null;
+    if (!size) return null;
+    const hd = v.hull || 0, h = (v.info && v.info.height) || 2.6;
+    o = { kind: 'wreck', id: d || r, src: r, x: v.obj.position.x, z: v.obj.position.z, c: Math.cos(hd), n: Math.sin(hd), l: size[0], w: size[1] + (type === 'combatTank' || type === 'siegeTank' ? 0.3 : 0), h: h * 0.85, round: false, pad: SKIN + 0.12, P: null };
+    o.box = Object.assign({}, o);
+    const H = outline(v);
+    if (H) {
+      // Model -z lies along the heading.
+      const k = v.obj.scale ? v.obj.scale.x : 1;
+      o.P = [];
+      for (let i = 0; i < H.length; i += 2) o.P.push(wx(o, -H[i + 1] * k, H[i] * k), wz(o, -H[i + 1] * k, H[i] * k));
+      o.P = convex(o.P);
+    } else o.P = convex([wx(o, o.l, o.w), wz(o, o.l, o.w), wx(o, o.l, -o.w), wz(o, o.l, -o.w), wx(o, -o.l, o.w), wz(o, -o.l, o.w), wx(o, -o.l, -o.w), wz(o, -o.l, -o.w)]);
+    shapes.set(r, o);
+    return o;
+  }
+  function stoneShape(S) {
+    let o = shapes.get(S);
+    if (!o) shapes.set(S, (o = { kind: 'rock', id: S, src: S, x: S.x, z: S.z, c: S.c, n: S.s, l: S.a, w: S.b, h: S.h, round: true, pad: 0.6 }));
+    return o;
+  }
+  const parked = new WeakMap(); // live hull -> where and since when it has stood
+  /** Whether live hull h has stood still long enough to shelter a man of side `owner`. */
+  function halted(h, owner) {
+    const now = game && game.tick != null ? game.tick * 0.05 : squadQ.clock || 0;
+    const s = h.id, u = s && s.unit;
+    if (!u || u.owner !== owner || u.pilot || !SHELTER[u.type]) return false;
+    let p = parked.get(s);
+    if (!p || now < p.since || hyp(h.x - p.x, h.z - p.z) > 0.8 || Math.abs(h.v) > 1.8) parked.set(s, (p = { x: h.x, z: h.z, since: now }));
+    return now - p.since >= PARKED;
+  }
+  function hullShape(h) {
+    const s = h.id;
+    let o = shapes.get(s);
+    if (o && hyp(o.x - h.x, o.z - h.z) < 0.3 && o.c * h.c + o.n * h.n > 0.995) return o;
+    o = { kind: 'hull', id: s, src: s, x: h.x, z: h.z, c: h.c, n: h.n, l: h.l, w: h.w, h: SHELTER[s.unit.type], round: false, pad: SKIN + 0.12, P: null };
+    o.box = Object.assign({}, o);
+    // The corners are drawn in a little, as hulls taper.
+    const a = o.l * 0.8, b = o.w * 0.8, P = [];
+    for (const [i, j] of [[o.l, b], [a, o.w], [-a, o.w], [-o.l, b], [-o.l, -b], [-a, -o.w], [a, -o.w], [o.l, -b]]) P.push(wx(o, i, j), wz(o, i, j));
+    o.P = convex(P);
+    shapes.set(s, o);
+    return o;
+  }
+  const stays = (o) => o.src.unit && o.src.unit.hp > 0 && Math.abs(o.src.speed || 0) < 2.2 && hyp(o.src.x - o.x, o.src.z - o.z) < 1.5;
+
+  const stands = (o) => o.kind === 'hull' ? stays(o) : (o.kind === 'wreck' ? !(o.src.sink >= SOLID) && o.src.v.obj.parent !== null : !o.src.off && !(o.src.src && o.src.src.gone));
+
+  function gather(q) {
+    near.length = 0;
+    const W = game && game.wrecks && game.wrecks.list;
+    if (W) for (let i = 0; i < W.length; i++) {
+      const r = W[i].key, v = r && r.v;
+      if (!v || !v.obj || !v.u || r.sink >= SOLID || r.out || r.age < 1.5 || r.left < 6) continue;
+      const p = v.obj.position;
+      if (Math.abs(p.x - q.px) > 12 || Math.abs(p.z - q.pz) > 12) continue;
+      const o = wreckShape(r);
+      if (o && gap(o.box, q.px, q.pz) < REACH + 0.5) near.push(o);
+    }
+    for (let i = 0; i < hulls.length; i++) {
+      const h = hulls[i];
+      if (halted(h, q.cover.u.owner) && gap(h, q.px, q.pz) < REACH + 0.5) near.push(hullShape(h));
+    }
+    for (let i = 0; i < stones.length; i++) {
+      const S = stones[i];
+      if (S.h < LOWEST || Math.min(S.a, S.b) < 0.3 || S.r < 0.45) continue;
+      if (hyp(S.x - q.px, S.z - q.pz) - S.r < REACH) near.push(stoneShape(S));
+    }
+    return near;
+  }
+
+  /** Whether anything worth sheltering behind lies near, cheaply. */
+  function any(q) {
+    const W = game && game.wrecks && game.wrecks.list;
+    if (W) for (let i = 0; i < W.length; i++) {
+      const r = W[i].key, p = r && r.v && r.v.obj && r.v.obj.position;
+      if (p && Math.abs(p.x - q.px) < 12 && Math.abs(p.z - q.pz) < 12) return true;
+    }
+    let some = false;
+    for (let i = 0; i < hulls.length; i++) if (halted(hulls[i], q.cover.u.owner, q.seen) && gap(hulls[i], q.px, q.pz) < REACH + 0.5) some = true;
+    if (some) return true;
+    for (let i = 0; i < stones.length; i++) if (stones[i].h >= LOWEST) return true;
+    return false;
+  }
+
+  // ---------- the threat ----------
+
+  /** Where squad q is shooting, in world metres. */
+  function threat(q, u, T) {
+    const o = u.order;
+    let x = NaN, z = NaN;
+    if (o && o.type === 'attack' && o.targetId != null && D.Entities && D.Entities.getById) {
+      const e = D.Entities.getById(game, o.targetId);
+      if (e && e.hp > 0) {
+        if (e.tileX !== undefined && e.tileW) (x = (e.tileX + e.tileW / 2) * TILE), (z = (e.tileY + e.tileH / 2) * TILE);
+        else if (e.x !== undefined) {
+          x = e.x * TILE; z = e.y * TILE;
+          // An enemy who has himself stepped into cover is shot at where he is drawn.
+          const c = byUnit.get(e);
+          if (c && c.on && c.there) (x = c.x), (z = c.z);
+        }
+      }
+    } else if (o && o.type === 'attack-ground' && o.x !== undefined) (x = o.x * TILE), (z = o.y * TILE);
+    // The way the squad faces. Its drawn root may still be swinging round.
+    const fx = u.facing !== undefined ? Math.cos(u.facing) : -q.sn, fz = u.facing !== undefined ? Math.sin(u.facing) : -q.c;
+    if (x !== x && q.shotAt !== T.shot && game.fx) {
+      // Firing without an order: where his last round went.
+      T.shot = q.shotAt;
+      for (let i = game.fx.length - 1; i >= 0; i--) {
+        const f = game.fx[i];
+        if (f.type === 'tracer' && f.src === u.id) { x = f.x1 * TILE; z = f.y1 * TILE; break; }
+      }
+    }
+    if (x === x) {
+      const dx = x - q.px, dz = z - q.pz, d = hyp(dx, dz);
+      if (d > 4 && (dx * fx + dz * fz) / d > 0.7) { T.x = x; T.z = z; T.known = true; return T; }
+    }
+    // Without a target in hand, keep the one last seen while the squad still faces it.
+    if (T.known) {
+      const dx = T.x - q.px, dz = T.z - q.pz, d = hyp(dx, dz);
+      if (d > 4 && (dx * fx + dz * fz) / d > 0.9) return T;
+    }
+    T.x = q.px + fx * 25; T.z = q.pz + fz * 25; T.known = true;
+    return T;
+  }
+
+  // ---------- choosing a spot ----------
+
+  function open(x, z) {
+    const map = game && game.map;
+    if (map && map.blocked && D.Map && D.Map.isWalkable && !D.Map.isWalkable(map, Math.floor(x / TILE), Math.floor(z / TILE))) return false;
+    return true;
+  }
+  /** Whether a man may stand at (x, z). */
+  function free(o, x, z, own) {
+    if (o.box && gap(o, x, z) < own) return false;
+    for (let i = 0; i < hulls.length; i++) {
+      const h = hulls[i];
+      // His feet keep the room the hull avoidance asks for; his shoulders may lean in past it.
+      if (h.id === o.id) { if (own > 0.4 && gap(h, x, z) < SKIN + 0.05) return false; continue; }
+      if (gap(h, x, z) < (Math.abs(h.v) > 0.8 ? 2.2 : 1.0)) return false;
+    }
+    for (let i = 0; i < stones.length; i++) {
+      const S = stones[i];
+      if (Math.abs(S.x - x) > S.r + 1 || Math.abs(S.z - z) > S.r + 1) continue;
+      if (D.FPDetour.gap(S, x, z) < (S === o.id ? own : 0.5)) return false;
+    }
+    return open(x, z);
+  }
+  function walkable(x0, z0, x1, z1) {
+    for (let i = 0; i < hulls.length; i++) {
+      const h = hulls[i], r = Math.min(SKIN, Math.max(0.2, gap(h, x0, z0) - 0.05));
+      if (crosses(h, x0, z0, x1, z1, r)) return false;
+    }
+    for (let i = 0; i < stones.length; i++) {
+      const S = stones[i], s = stoneShape(S), r = Math.min(0.3, Math.max(0.05, gap(s, x0, z0) - 0.05));
+      if (crosses(s, x0, z0, x1, z1, r)) return false;
+    }
+    return true;
+  }
+  const way = { x: 0, z: 0, via: false, len: 0 };
+  /** A way from (x0, z0) to (x1, z1), straight or by one bend round o. */
+  function path(o, x0, z0, x1, z1) {
+    way.via = false; way.len = hyp(x1 - x0, z1 - z0);
+    if (walkable(x0, z0, x1, z1)) return true;
+    let best = 1e9, bx = 0, bz = 0;
+    const A = o.l + o.pad + 0.3, B = o.w + o.pad + 0.3;
+    for (let i = 0; i < (o.round ? 8 : 4); i++) {
+      let a, b;
+      if (o.round) { const t = (i / 8) * 6.2832; a = Math.cos(t) * A; b = Math.sin(t) * B; }
+      else { a = i & 1 ? A : -A; b = i & 2 ? B : -B; }
+      const x = wx(o, a, b), z = wz(o, a, b), len = hyp(x - x0, z - z0) + hyp(x1 - x, z1 - z);
+      if (len >= best || len > REACH * 1.5) continue;
+      if (!free(o, x, z, o.pad - 0.1) || !walkable(x0, z0, x, z) || !walkable(x, z, x1, z1)) continue;
+      best = len; bx = x; bz = z;
+    }
+    if (best === 1e9) return false;
+    way.via = true; way.x = bx; way.z = bz; way.len = best;
+    return true;
+  }
+  const lost = (m) => m.gone || !m.s.holder.visible || !m.s.holder.parent || m.s.holder.parent.parent === null;
+  function crowded(m, x, z) {
+    for (const c of taken) {
+      if (c.m === m) continue;
+      if (Math.abs(c.x - x) < APART && Math.abs(c.z - z) < APART && hyp(c.x - x, c.z - z) < APART) {
+        if (squadQ.seen - c.seen > 3000 || lost(c.m) || c.u.hp <= 0) { taken.delete(c); continue; }
+        return true;
+      }
+    }
+    if (folk) for (const f of folk) {
+      if (f.m === m || Math.abs(f.x - x) > 1.1 || Math.abs(f.z - z) > 1.1) continue;
+      if (lost(f.m) || squadQ.seen - f.at > 1500) continue;
+      if (f.m.cover && f.m.cover.on) continue; // counted at his spot
+      if (hyp(f.x - x, f.z - z) < 1.1) return true;
+    }
+    return false;
+  }
+  function pressed(m, x, z) {
+    if (folk) for (const f of folk) {
+      if (f.m === m || Math.abs(f.x - x) > 0.7 || Math.abs(f.z - z) > 0.7 || lost(f.m) || squadQ.seen - f.at > 1000) continue;
+      if (hyp(f.x - x, f.z - z) < 0.7 && !(f.m.s.mps > 0.5)) return true;
+    }
+    return false;
+  }
+  /** Whether fire from (x, z) toward (tx, tz) is clear of o and of other tall cover. */
+  function lineClear(o, x, z, tx, tz, r) {
+    const dx = tx - x, dz = tz - z, d = hyp(dx, dz) || 1, L = Math.min(d, 2 * (o.l + o.w) + 3);
+    const ex = x + (dx / d) * L, ez = z + (dz / d) * L;
+    if (crosses(o, x, z, ex, ez, r)) return false;
+    for (let i = 0; i < hulls.length; i++) if (hulls[i].id !== o.id && crosses(hulls[i], x, z, ex, ez, 0)) return false;
+    for (let i = 0; i < stones.length; i++) if (stones[i] !== o.id && stones[i].h > 0.9 && crosses(stoneShape(stones[i]), x, z, ex, ez, 0)) return false;
+    return true;
+  }
+  /** Whether o lies between a man at (x, z) and the threat, close in front of him. */
+  function shields(o, x, z, tx, tz, r) {
+    const dx = tx - x, dz = tz - z, d = hyp(dx, dz) || 1;
+    return crosses(o, x, z, x + (dx / d) * 4, z + (dz / d) * 4, r);
+  }
+
+  /** The stance that puts the rifle over cover of height h. */
+  function over(h, k) {
+    if (h < 0.62) return k < 0.5 ? 'heel' : 'kneel';
+    if (h < 0.82) return 'kneel';
+    if (h < 1.05) return 'crouch';
+    return 'stand';
+  }
+
+  let best = null;
+  function offer(m, C, o, x, z, side, T, hx, hz, px, pz, extra = 0) {
+    const off = hyp(x - hx, z - hz);
+    if (off > REACH) return;
+    let cost = extra + off * 0.5 + hyp(x - px, z - pz) * 1.0 + Math.max(0, gap(o, x, z) - 1) * 1.2 + (o.kind === 'wreck' ? 0 : o.kind === 'hull' ? 0.6 : 0.8 - Math.min(o.h, 1.5) * 0.5);
+    // A right-handed man leans out more readily to his right.
+    if (side > 0) cost += 0.5;
+    // Squadmates spread over both ends when they can.
+    for (const s of m.ss) { const c = s !== m.s && s.idle && s.idle.cover; if (c && c.on && c.o === o && c.side === side && side) cost += 3.5; }
+    if (best && cost >= best.cost) return;
+    if (!free(o, x, z, o.pad - 0.12) || crowded(m, x, z)) return;
+    const dx = T.x - x, dz = T.z - z, d = hyp(dx, dz) || 1, fx = dx / d, fz = dz / d;
+    let tuck = 0;
+    if (side) {
+      // The rifle rides on his right, so leaning out to the left needs a little more room.
+      if (!lineClear(o, x, z, T.x, T.z, side > 0 ? 0.14 : 0)) return;
+      if (!shields(o, x, z, T.x, T.z, 1.0)) return;
+      // How far he can draw back behind the edge. `side` > 0: he leans out to his left.
+      const lx = fz * side, lz = -fx * side; // outward
+      for (const k of [0.5, 0.4, 0.3]) if (free(o, x - lx * k, z - lz * k, 0.3)) { tuck = k; break; }
+      if (!tuck) return;
+    } else {
+      if (!shields(o, x, z, T.x, T.z, 0)) return;
+      const ex = x + fx * 8, ez = z + fz * 8;
+      for (let i = 0; i < hulls.length; i++) if (crosses(hulls[i], x, z, ex, ez, 0)) return;
+      for (let i = 0; i < stones.length; i++) if (stones[i] !== o.id && stones[i].h > o.h + 0.3 && crosses(stoneShape(stones[i]), x, z, ex, ez, 0)) return;
+    }
+    const ter = squadQ.ter;
+    if (ter && ter.heightAt) {
+      const y = ter.heightAt(x, z);
+      if (Math.abs(ter.heightAt(x + 0.6, z) - y) > 0.3 || Math.abs(ter.heightAt(x, z + 0.6) - y) > 0.3) return;
+    }
+    if (!path(o, px, pz, x, z)) return;
+    cost += (way.len - hyp(x - px, z - pz)) * 0.8 + (way.via ? 0.5 : 0);
+    if (folk) for (const f of folk) {
+      // Rather not barge through another man on the way.
+      if (f.m === m || Math.abs(f.x - px) > 7 || Math.abs(f.z - pz) > 7 || lost(f.m) || squadQ.seen - f.at > 1500) continue;
+      const ex = x - px, ez = z - pz, t = clamp(((f.x - px) * ex + (f.z - pz) * ez) / (ex * ex + ez * ez || 1), 0, 1);
+      if (hyp(px + ex * t - f.x, pz + ez * t - f.z) < 0.6) cost += 2.5;
+    }
+    if (best && cost >= best.cost) return;
+    best = { o, x, z, side, tuck, cost, via: way.via, vx: way.x, vz: way.z, fx, fz };
+  }
+
+  /** The best spot for man m, or null. */
+  function choose(m, C, T, hx, hz, px, pz) {
+    best = null;
+    for (let i = 0; i < near.length; i++) {
+      const o = near[i];
+      let fx = T.x - o.x, fz = T.z - o.z;
+      const d = hyp(fx, fz);
+      if (d < 8) continue;
+      fx /= d; fz /= d;
+      // Left of the line of fire, seen from above with +z south.
+      const lx = fz, lz = -fx;
+      const E = span(o, fx, fz), W = span(o, lx, lz);
+      if (o.h >= TALL) {
+        for (let s = -1; s <= 1; s += 2) {
+          const nx = lx * s, nz = lz * s;
+          // The corner that bounds the silhouette as the enemy sees it, and how far back that flank runs.
+          let cx = 0, cz = 0, most = -1e9;
+          const N = o.P ? Math.min(64, o.P.length / 2) : 16;
+          for (let c = 0; c < N; c++) {
+            let x, z;
+            if (o.P) (x = o.P[c * 2]), (z = o.P[c * 2 + 1]);
+            else { const a = Math.cos((c / N) * 6.2832) * o.l, b = Math.sin((c / N) * 6.2832) * o.w; x = wx(o, a, b); z = wz(o, a, b); }
+            const ex = x - T.x, ez = z - T.z, deep = -(ex * fx + ez * fz);
+            const ang = (ex * nx + ez * nz) / Math.max(1, deep);
+            rim[c * 3] = x; rim[c * 3 + 1] = z; rim[c * 3 + 2] = ang;
+            if (ang > most) (most = ang), (cx = x), (cz = z);
+          }
+          let ux = T.x - cx, uz = T.z - cz; const ul = hyp(ux, uz) || 1; ux /= ul; uz /= ul;
+          const ox = uz * s, oz = -ux * s;
+          let tail = 0;
+          for (let c = 0; c < N; c++) {
+            const ex = rim[c * 3] - cx, ez = rim[c * 3 + 1] - cz;
+            if (-(ex * ox + ez * oz) < 0.9) tail = Math.max(tail, -(ex * ux + ez * uz));
+          }
+          // The rifle rides on his right, so leaning out to the left takes a little more room.
+          const out = s > 0 ? 0.22 : 0.08;
+          // Just behind the rear of that flank, or alongside it.
+          for (let k = 0; k < 6; k++) {
+            const back = k < 3 ? tail + BACKS[k] : k === 3 ? tail * 0.5 : k === 4 ? tail - 1.6 : 0.6;
+            if (k >= 3 && (back < 0.4 || tail < 1.5)) continue;
+            let lat = out;
+            const x = cx - ux * back, z = cz - uz * back;
+            for (let j = 0; j < 10; j++) { const X = x + ox * lat, Z = z + oz * lat, g = o.box ? Math.min(gap(o, X, Z), gap(o.box, X, Z)) : gap(o, X, Z); if (g >= o.pad - 0.04) break; lat += Math.max(0.06, o.pad - g); }
+            for (let j = 0; j < 6 && crosses(o, x + ox * lat, z + oz * lat, T.x, T.z, s > 0 ? 0.16 : 0.02); j++) lat += 0.06;
+            if (lat > out + 0.9) continue;
+            offer(m, C, o, x + ox * lat, z + oz * lat, s, T, hx, hz, px, pz, k === 5 ? 1.2 : k >= 3 ? 0.2 : k * 0.6);
+          }
+        }
+      } else {
+        const n = W > 1.6 ? 2 : W > 0.9 ? 1 : 0;
+        for (let k = -n; k <= n; k++) {
+          const lat = n ? (k / n) * (W - 0.6) : 0;
+          // Walk in from behind until just off the stone.
+          let t = -E - o.pad - 0.4;
+          for (let j = 0; j < 12; j++) {
+            const g = gap(o, o.x + fx * t + lx * lat, o.z + fz * t + lz * lat);
+            if (g < o.pad + 0.03) break;
+            t += Math.max(0.05, (g - o.pad) * 0.8);
+          }
+          offer(m, C, o, o.x + fx * t + lx * lat, o.z + fz * t + lz * lat, 0, T, hx, hz, px, pz);
+        }
+      }
+    }
+    return best;
+  }
+
+  // ---------- one man ----------
+
+  function of(m) {
+    if (m.cover) return m.cover;
+    const h = (k) => { const v = Math.sin(m.ph * 5.31 + k * 19.19) * 43758.5453; return v - Math.floor(v); };
+    return (m.cover = {
+      m, on: false, there: false, back: false, o: null, x: 0, z: 0, side: 0, tuck: 0, via: false, vx: 0, vz: 0, fx: 0, fz: 0,
+      top: 0, wait: 0, look: 0, held: 0, bad: 0, cool: 0, seen: 0, stance: null, ax: 0, az: -20,
+      // Pose: how far he leans out, how far he has ducked, and the feet following.
+      k: 0, ps: 0, pt: 0, duck: 0, duckFor: 0, duckIn: 0, calm: 0, shot: 9, rounds: 1 + Math.floor(h(2) * 3),
+      lag: 0.1 + h(3) * 0.5 + m.i * 0.4, pace: 4.6 + h(4) * 0.9, taste: h(5), nerve: h(6), picks: 0, stuck: 0,
+    });
+  }
+
+  function take(m, C, B, fresh) {
+    const again = C.on;
+    if (!again) C.k = 0;
+    C.ps = B.side; C.pt = B.tuck;
+    Object.assign(C, { on: true, there: false, back: false, o: B.o, x: B.x, z: B.z, side: B.side, tuck: B.tuck, via: B.via, vx: B.vx, vz: B.vz, fx: B.fx, fz: B.fz, held: 0, bad: 0, stuck: 0, duckFor: 0, duckIn: 0, calm: 0 });
+    C.wait = fresh ? 0 : again ? 0.1 + C.lag * 0.4 : 0.15 + C.lag + rr(0, 0.3);
+    C.top = 0;
+    C.picks++;
+    if (again) stats.changes++; else stats.picks++;
+    // Stance to suit the cover, unlike his mate's where the cover allows.
+    let theirs = null;
+    for (const s of m.ss) { const c = s !== m.s && s.idle && s.idle.cover; if (c && c.on) theirs = c.stance; }
+    if (B.side) {
+      const L = m.s.heavy ? ['kneel', 'crouch', 'kneel'] : ['crouch', 'kneel', 'crouch', 'stand', 'kneel'];
+      let i = Math.floor(C.taste * L.length);
+      if (L[i] === theirs) i = (i + 1) % L.length;
+      if (L[i] === theirs) i = (i + 1) % L.length;
+      C.stance = L[i];
+    } else C.stance = over(B.o.h, theirs === 'kneel' ? 0 : theirs === 'heel' ? 1 : C.taste);
+    taken.add(C);
+  }
+
+  function drop(C, cool) {
+    if (!C.on) return;
+    C.on = C.there = false; C.via = false; C.cool = cool; C.duckFor = C.duckIn = 0;
+    taken.delete(C);
+    stats.left++;
+  }
+
+  /** A live hull too near, or bearing down on (x, z). */
+  function menaced(x, z, r) {
+    for (let i = 0; i < hulls.length; i++) {
+      const h = hulls[i], v = Math.abs(h.v);
+      const g = gap(h, x, z);
+      if (v < 1.8) { if (g < SKIN * 0.9) return true; continue; }
+      if (g < r) return true;
+      const dir = h.v < 0 ? -1 : 1, a = along(h, x, z) * dir, b = Math.abs(across(h, x, z));
+      if (a > -h.l && a < h.l + 1.5 + Math.min(v, 10) * 0.6 && b < h.w + 1.1) return true;
+    }
+    return false;
+  }
+
+  function place(m, q, g) {
+    const X = g.x - q.px, Z = g.z - q.pz;
+    m.x = m.tx = X * q.c - Z * q.sn; m.z = m.tz = X * q.sn + Z * q.c;
+    m.sp = 0;
+    m.s.holder.position.x = m.x; m.s.holder.position.z = m.z;
+    if (m.ss[0].at) m.ss[0].at.x = null;
+  }
+
+  /** Walk man m toward (tx, tz). True once there. */
+  function walk(m, q, g, C, tx, tz, dt, top) {
+    const gx = C.via ? C.vx : tx, gz = C.via ? C.vz : tz;
+    const dx = gx - g.x, dz = gz - g.z, d = hyp(dx, dz);
+    if (C.via && d < 0.35) { C.via = false; return walk(m, q, g, C, tx, tz, dt, top); }
+    if (dt <= 0) return d < 0.06;
+    const left = C.via ? d + hyp(tx - gx, tz - gz) : d;
+    const yaw = Math.atan2(-(dx * q.c - dz * q.sn), -(dx * q.sn + dz * q.c));
+    const miss = Math.abs(wrap(yaw - m.yaw));
+    let v = Math.min(top, left * 3.2 + 0.7);
+    // Turn toward the way before setting off.
+    if (g.sp < 1.5 && left > 0.3) v *= 1 - 0.85 * ease((miss - 0.5) / 1.0);
+    let ux = d > 1e-6 ? dx / d : 0, uz = d > 1e-6 ? dz / d : 0;
+    if (folk && left > 1) {
+      // Bear aside from a man standing in the way.
+      let push = 0;
+      for (const f of folk) {
+        const ox = f.x - g.x, oz = f.z - g.z;
+        if (ox > 1.6 || ox < -1.6 || oz > 1.6 || oz < -1.6 || f.m === m || lost(f.m) || q.seen - f.at > 1000) continue;
+        const ahead = ox * ux + oz * uz, lat = oz * ux - ox * uz;
+        if (ahead < 0 || ahead > 1.6 || Math.abs(lat) > 0.8) continue;
+        push -= (lat < 0 ? -1 : 1) * (0.8 - Math.abs(lat)) * (1.6 - ahead);
+      }
+      if (push) {
+        push = clamp(push, -0.7, 0.7);
+        const nx = ux - uz * push, nz = uz + ux * push, l = hyp(nx, nz);
+        let ok = true;
+        for (let i = 0; i < hulls.length; i++) if (gap(hulls[i], g.x + (nx / l) * 0.6, g.z + (nz / l) * 0.6) < SKIN + 0.05) { ok = false; break; }
+        if (ok && stones.length && D.FPDetour.blocked(stones, g.x + (nx / l) * 0.6, g.z + (nz / l) * 0.6, 0.3)) ok = false;
+        if (ok) (ux = nx / l), (uz = nz / l);
+      }
+    }
+    let ax = ux * v - g.vx, az = uz * v - g.vz;
+    const a = hyp(ax, az), lim = (left < 1 ? 22 : 14) * dt;
+    if (a > lim) (ax *= lim / a), (az *= lim / a);
+    g.vx += ax; g.vz += az;
+    let sx = g.vx * dt, sz = g.vz * dt;
+    const done = !C.via && (hyp(sx, sz) >= d || d < 0.03);
+    if (done) { sx = dx; sz = dz; }
+    g.x += sx; g.z += sz;
+    g.tx = tx; g.tz = tz;
+    if (d > 0.25 || !g.go) g.yaw = d > 0.05 ? yaw : g.yaw;
+    const kf = 1 - Math.exp(-dt * 16);
+    g.fx += (g.vx - g.fx) * kf; g.fz += (g.vz - g.fz) * kf;
+    g.sp = Math.max(hyp(g.fx, g.fz), 0.7);
+    g.go = true; g.pivot = false;
+    if (done) { g.vx = g.vz = g.fx = g.fz = g.sp = 0; g.go = false; }
+    place(m, q, g);
+    return done;
+  }
+
+  function hold(m, q, g) {
+    g.vx = g.vz = g.fx = g.fz = g.sp = 0; g.go = false; g.pivot = false;
+    g.tx = g.x; g.tz = g.z;
+    const X = g.x - q.px, Z = g.z - q.pz, x = X * q.c - Z * q.sn, z = X * q.sn + Z * q.c;
+    if (Math.abs(x - m.x) + Math.abs(z - m.z) > 1e-5) place(m, q, g);
+    else { m.tx = m.x; m.tz = m.z; m.sp = 0; }
+  }
+
+  function begin(m, q, g, x, z) {
+    if (!g.on) { g.on = true; g.far = 0; g.cut = false; g.hull = g.turnHull = g.faceHull = null; g.side = 0; g.x = x; g.z = z; g.vx = g.vz = g.fx = g.fz = g.sp = 0; g.go = false; g.yaw = m.yaw; g.tx = x; g.tz = z; }
+    g.rock = false; g.pivot = false; g.cut = false; g.far = 0;
+  }
+
+  /** Hand the man back to the avoidance in idle.js. */
+  function release(C, g, cool) {
+    drop(C, cool);
+    C.back = false; C.via = false;
+    if (g) { g.rock = false; g.turnHull = null; }
+  }
+
+  /** Whether the spot still serves against the threat where it is now. */
+  function serves(C, T) {
+    const dx = T.x - C.x, dz = T.z - C.z, d = hyp(dx, dz) || 1, fx = dx / d, fz = dz / d;
+    const turn = fx * C.fx + fz * C.fz;
+    C.shut = !!C.side && crosses(C.o, C.x, C.z, T.x, T.z, -0.25);
+    if (turn < 0.6) return false;
+    // He keeps a spot while he can still fire from it and it still shelters him somewhat.
+    if (C.side) return !crosses(C.o, C.x, C.z, T.x, T.z, C.side > 0 ? 0 : -0.14) && (turn > 0.9 || shields(C.o, C.x, C.z, T.x, T.z, 1.6));
+    return shields(C.o, C.x, C.z, T.x, T.z, 0.15);
+  }
+
+  // ---------- per squad and per man, from js/fp/idle.js ----------
+
+  /** Once per squad update, after hulls and stones have been gathered. */
+  function squad(ss, q, u, g, H, L, F, dt, fresh, dodger, dist) {
+    hulls = H; stones = L; folk = F; game = g; squadQ = q;
+    api.dodger = dodger;
+    let S = q.cover;
+    if (!api.on || !D.FPIdle.hulls) { if (S) S.live = false; return; }
+    const want = !!q.fight && q.dist < 60;
+    if (!S) {
+      if (!want) return;
+      S = q.cover = { live: false, still: 0, gone: 0, scan: 0, some: false, T: { x: 0, z: 0, known: false }, gathered: false, watched: false, u };
+    }
+    S.gathered = false; S.u = u;
+    // Jostling in a crowd does not count as moving off; only ground actually covered does.
+    if (S.sx === undefined || hyp(q.px - S.sx, q.pz - S.sz) > 2) { S.ran = S.sx !== undefined; S.sx = q.px; S.sz = q.pz; S.still = 0; }
+    else S.still += dt;
+    S.gone = q.fight ? 0 : S.gone + dt;
+    // Only a squad first seen from afar appears already in cover.
+    S.snap = fresh && dist > 60;
+    if (fresh) { S.scan = 0; S.T.known = false; if (S.snap) S.still = 1; }
+    S.calm = want && S.still > 0.6 && !(u.order && u.order.type === 'move');
+    if (want && (S.scan -= dt) <= 0) { S.scan = 0.4 + rnd() * 0.3; S.some = any(q); }
+    S.live = want && S.some;
+    if (S.live || S.busy) threat(q, u, S.T);
+    S.busy = false;
+  }
+
+  /**
+   * Move man m to or from cover. True while this module holds him; false leaves him to
+   * the usual avoidance.
+   */
+  function move(m, q, dt) {
+    const S = q.cover;
+    if (!S) return false;
+    if (shelter(m, q, S, dt)) { m.plant = null; return true; }
+    return plant(m, q, S);
+  }
+
+  /**
+   * A man fighting in the open keeps his ground while his squad is jostled about him.
+   * A real move, a hull or the end of the fight hands him back.
+   */
+  function plant(m, q, S) {
+    if (!api.on || !api.steady || !D.FPIdle.hulls) { m.plant = null; return false; }
+    const g0 = m.dodge && m.dodge.on ? m.dodge : null;
+    const hx = q.px + m.homeX * q.c + m.homeZ * q.sn, hz = q.pz - m.homeX * q.sn + m.homeZ * q.c;
+    let P = m.plant;
+    if (P) {
+      const ordered = q.order && q.order.type === 'move';
+      if (!g0 || g0.rock || ordered || S.gone > 1.5 || hyp(hx - P.x, hz - P.z) > LEASH || (hulls.length && menaced(g0.x, g0.z, 1.5))) { m.plant = null; return false; }
+      hold(m, q, g0);
+      return true;
+    }
+    if (!S.calm || m.hold || m.low > 0.05) return false;
+    const F = m.fight;
+    if (!F || !F.on || F.w < 0.5 || (g0 && g0.go)) return false;
+    const x = q.px + m.x * q.c + m.z * q.sn - q.dx, z = q.pz - m.x * q.sn + m.z * q.c - q.dz;
+    if (hulls.length && menaced(x, z, 2)) return false;
+    m.plant = { x, z };
+    const g = api.dodger(m);
+    begin(m, q, g, x, z);
+    hold(m, q, g);
+    return true;
+  }
+
+  function shelter(m, q, S, dt) {
+    const fresh = S.snap;
+    let C = m.cover;
+    if (!C || (!C.on && !C.back)) {
+      if (C && C.cool > 0) C.cool -= dt;
+      if (C && C.k > 0) C.k = toward(C.k, 0, dt / 0.3);
+      if (!S.live || (C && C.cool > 0)) return false;
+      C = of(m);
+      if (!fresh && (C.look -= dt) > 0) return false;
+      if (S.still < (S.ran ? 0.5 : q.moving ? 0.6 : 0.2) || (q.order && q.order.type === 'move' && q.moving)) { C.look = 0; return false; }
+      C.look = rr(0.8, 1.4);
+      const F = m.fight, G = F && F.gnd;
+      // A man already flat on the ground stays there; one pinned for inspection too.
+      if (m.hold || m.low > 0.05 || (F && F.pin) || (G && G.pin)) return false;
+      if (G && (G.u > 0.3 || (G.dive && G.u > 0))) { if (!G.want) C.look = 0.3; return false; }
+      if (m.dodge && m.dodge.on && m.dodge.go && m.dodge.sp > 2.5) { C.look = 0.2; return false; }
+      const hx = q.px + m.homeX * q.c + m.homeZ * q.sn, hz = q.pz - m.homeX * q.sn + m.homeZ * q.c;
+      const px = q.px + m.x * q.c + m.z * q.sn, pz = q.pz - m.x * q.sn + m.z * q.c;
+      if (menaced(px, pz, 1.8)) { C.missed = true; return false; }
+      if (!S.gathered) { gather(q); S.gathered = true; }
+      if (!near.length) { C.missed = true; return false; }
+      const B = choose(m, C, S.T, hx, hz, px, pz);
+      C.missed = !B;
+      if (!B) return false;
+      take(m, C, B, fresh);
+      C.seen = q.seen; C.hx = hx; C.hz = hz; C.u = S.u; C.pressed = 0;
+      if (!byUnit.has(S.u) || !byUnit.get(S.u).on) byUnit.set(S.u, C);
+      // The man whose muzzle flashes sets off just after a shot, so as to be there for the next.
+      if (!fresh && !m.i && q.due > 0.3 && q.due < 0.8 && q.due < C.wait + 0.5 + hyp(B.x - px, B.z - pz) / C.pace) C.wait = Math.max(C.wait, q.due + 0.2);
+      if (!S.watched && m.s.holder.parent) { S.watched = true; m.s.holder.parent.addEventListener('removed', () => forget(q, m.ss)); }
+      const g = api.dodger(m);
+      begin(m, q, g, px, pz);
+      if (G) { G.want = G.keep = G.turn = false; }
+      if (fresh) { g.x = C.x; g.z = C.z; C.via = false; C.there = true; place(m, q, g); C.k = 1; }
+    }
+    const g = api.dodger(m);
+    if (!g.on) { release(C, g, 1); return false; }
+    S.busy = true;
+    C.seen = q.seen;
+    const hx = q.px + m.homeX * q.c + m.homeZ * q.sn, hz = q.pz - m.homeX * q.sn + m.homeZ * q.c;
+
+    // Hulls come first.
+    if (!api.on || !D.FPIdle.hulls) { release(C, g, 0); return false; }
+    if (hulls.length && (menaced(g.x, g.z, 1.5) || (C.on && !C.there && menaced(C.x, C.z, 1.5)))) { stats.yielded++; release(C, g, 1.5); return false; }
+    // Ordered on: fall back in by the usual way round whatever stands between.
+    const drift = hyp(hx - C.hx, hz - C.hz);
+    // Shuffling about in a fight leaves him where he is; a real move takes him along.
+    const ordered = q.order && q.order.type === 'move';
+    if (drift > 5.5 || (q.moving && (((C.back || ordered) && drift > 0.5) || (!q.fight && drift > 1.5)))) {
+      release(C, g, 0.8 + C.lag);
+      return false;
+    }
+
+    if (C.on) {
+      C.held += dt;
+      const T = S.T;
+      if (!stands(C.o)) leave(m, C, g, hx, hz, 1);
+      else if (S.gone > 2.5 + C.lag * 2) leave(m, C, g, hx, hz, 0.5);
+      else if (hyp(C.x - hx, C.z - hz) > REACH + 2.5) { release(C, g, 1.5); return false; }
+      else if ((C.look -= dt) <= 0) {
+        C.look = 0.3;
+        // Someone else has come to stand on his spot.
+        C.pressed = C.there && pressed(m, g.x, g.z) ? C.pressed + 0.3 : 0;
+        // The threat must have swung, and stayed swung, before he gives the spot up.
+        C.bad = serves(C, T) ? Math.max(0, C.bad - 0.6) : C.bad + (C.shut ? 0.9 : 0.3);
+        if (q.fight && ((C.bad > 1.2 + C.lag * 0.6 && C.held > (C.shut ? 1.5 : 3)) || C.pressed > 1.2 + C.lag)) {
+          C.pressed = 0;
+          if (!S.gathered) { gather(q); S.gathered = true; }
+          const B = choose(m, C, T, hx, hz, g.x, g.z);
+          if (B && hyp(B.x - C.x, B.z - C.z) > 0.4) { const ps = C.ps, pt = C.pt; take(m, C, B, false); C.ps = ps; C.pt = pt; C.hx = hx; C.hz = hz; }
+          else if (B && B.side === C.side) { C.fx = B.fx; C.fz = B.fz; C.bad = 0; }
+          else leave(m, C, g, hx, hz, 3 + C.lag * 2);
+        }
+      }
+      // Where he aims, in the squad's frame.
+      const X = T.x - q.px, Z = T.z - q.pz;
+      C.ax = X * q.c - Z * q.sn; C.az = X * q.sn + Z * q.c;
+    }
+
+    if (C.on) {
+      if (C.there) {
+        hold(m, q, g);
+        if (C.ps !== C.side || C.pt !== C.tuck) { C.k = toward(C.k, 0, dt / 0.3); if (C.k <= 0) (C.ps = C.side), (C.pt = C.tuck); }
+        else C.k = toward(C.k, 1, dt / 0.5);
+        return true;
+      }
+      C.k = toward(C.k, 0, dt / 0.3);
+      const d = hyp(C.x - g.x, C.z - g.z);
+      if (d < 0.3 && !C.via && !g.go) { C.there = true; hold(m, q, g); return true; }
+      if (C.wait > 0) {
+        C.wait -= dt;
+        // Get up off the knee first.
+        if (C.wait <= 0 && m.fight && m.fight.w > 0 && m.fight.down > 0.3 && C.held < C.lag + 1.2 && m.fight.rise < 0.6) C.wait = 0.01;
+        hold(m, q, g);
+        return true;
+      }
+      C.stuck += dt;
+      if (C.stuck > 5) { release(C, g, 4); return false; }
+      if (!C.top) C.top = d < 1.4 && !C.via ? 1.9 : C.pace;
+      if (walk(m, q, g, C, C.x, C.z, dt, C.top)) { C.there = true; C.top = 0; }
+      return true;
+    }
+    if (C.back) {
+      C.k = toward(C.k, 0, dt / 0.3);
+      if (C.wait > 0) { C.wait -= dt; hold(m, q, g); return true; }
+      C.stuck += dt;
+      if (C.stuck > 5) { release(C, g, C.cool); return false; }
+      if (walk(m, q, g, C, hx, hz, dt, C.pace * 0.85)) {
+        C.back = false;
+        g.on = g.rock = g.go = false;
+        m.x = m.tx = m.homeX; m.z = m.tz = m.homeZ; m.sp = 0;
+        m.s.holder.position.x = m.x; m.s.holder.position.z = m.z;
+        if (m.ss[0].at) m.ss[0].at.x = null;
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /** Give the spot up while the squad stays put: walk back to his place. */
+  function leave(m, C, g, hx, hz, cool) {
+    const o = C.o;
+    drop(C, cool);
+    let shut = stones.length > 0 && D.FPDetour.blocked(stones, hx, hz, 0.45);
+    for (let i = 0; i < hulls.length; i++) if (gap(hulls[i], hx, hz) < SKIN + 0.15) shut = true;
+    if (shut || !path(o, g.x, g.z, hx, hz)) { release(C, g, cool); return; }
+    C.back = true; C.via = way.via; C.vx = way.x; C.vz = way.z; C.stuck = 0; C.wait = 0.15 + C.lag * 0.4;
+  }
+
+  // ---------- how he holds himself there ----------
+
+  /** The stance cover calls for, or null. */
+  function stance(m) {
+    const C = m.cover;
+    if (!C || !C.on) return null;
+    return C.there ? C.stance : 'stand';
+  }
+  const holds = (m) => !!m.cover && m.cover.on;
+  /** Whether cover lies near and he has yet to look for it. */
+  const seeking = (m, q) => !!q.cover && q.cover.live && !(m.cover && m.cover.missed);
+
+  /** Facing in the squad's frame for a man in cover, or `yaw`. */
+  function face(m, yaw) {
+    const C = m.cover;
+    if (!C || !C.on || !C.there) return yaw;
+    return Math.atan2(-(C.ax - m.x), -(C.az - m.z));
+  }
+
+  /** A burst or heavy fire nearby. True when he answers it by ducking behind his cover. */
+  function flinch(m, k, delay) {
+    const C = m.cover;
+    if (!C || !C.on) return false;
+    if (!C.there || C.calm > 0 || C.duckFor > 0) return true;
+    if (rnd() > 0.35 + k * (0.9 - C.nerve * 0.4)) { C.calm = 0.8; return true; }
+    if (mateDown(m)) { C.calm = 0.8; return true; }
+    duck(C, rr(0.8, 1.4), delay + rr(0, 0.15) + m.i * 0.12);
+    return true;
+  }
+  /** One man of a squad keeps watch while the other is down behind cover. */
+  function mateDown(m) {
+    for (const s of m.ss) { const c = s !== m.s && s.idle && s.idle.cover; if (c && c.on && (c.duckFor > 0 || c.loading || c.duck > 0.3)) return true; }
+    return false;
+  }
+  function duck(C, t, delay) {
+    C.duckIn = Math.max(0.001, delay); C.duckFor = t;
+    stats.ducks++;
+  }
+
+  /** He has fired. Now and then he draws back to work the bolt. */
+  function fired(m, F, q) {
+    const C = m.cover;
+    if (!C || !C.on || !C.there) return;
+    C.shot = 0;
+    const room = (m.i ? q.gap || 2.4 : q.due) - 1.0;
+    if (--C.rounds > 0 || room < 0.6 || F.next === 'reload' || mateDown(m)) return;
+    C.rounds = 3 + Math.floor(rnd() * 3);
+    duck(C, Math.min(room, rr(0.7, 1.2)), 0.3);
+  }
+
+  /** Advance the pose of a man in cover. F is his fighting state. */
+  function step(m, F, q, dt) {
+    const C = m.cover;
+    if (!C) return;
+    C.shot += dt;
+    if (C.calm > 0) C.calm -= dt;
+    let want = 0;
+    if (C.on && C.there && F.on) {
+      if (C.duckIn > 0) C.duckIn -= dt;
+      else if (C.duckFor > 0) { C.duckFor -= dt; want = 1; if (C.duckFor <= 0) C.calm = rr(2, 3.5); }
+      if (F.act === 'reload' && F.cut >= 1 && F.dur - F.t > 0.4 && (C.loading || !mateDown(m))) { if (!C.loading) stats.ducks++; C.loading = true; want = 1; }
+      else C.loading = false;
+      // Back on the sights before the next round leaves.
+      if (!m.i && q.due > 0 && q.due < 0.55) { want = 0; if (C.duckIn <= 0 && C.duckFor > 0) { C.duckFor = 0; C.calm = 1; } }
+      if (C.shot < 0.25) want = 0;
+    } else C.duckFor = C.duckIn = 0;
+    if (C.pin !== undefined) want = C.pin;
+    C.duck = toward(C.duck, want, dt / (want ? 0.4 : 0.45));
+  }
+
+  /**
+   * Lay the lean and the duck over fighting pose P. `ch` maps channel names to offsets.
+   * Asset space: +x to his left, +z ahead; roll leans right.
+   */
+  function body(m, F, P, ch) {
+    const C = m.cover;
+    if (!C || C.k <= 0) return;
+    const k = ease(C.k) * (1 - ease(F.rise)), dk = ease(C.duck) * k, out = k - dk;
+    const hip = ch.hip, hr = ch.hipR, cr = ch.chestR, f0 = ch.foot0, f1 = ch.foot1;
+    const kn = F.knee;
+    if (C.ps) {
+      const s = C.ps;
+      // Lean out past the edge, the outer foot planted wide.
+      const lean = out * (s > 0 ? 1.15 : 1);
+      P[hip] += s * 0.12 * lean;
+      P[hr + 2] -= s * 0.08 * lean;
+      P[cr + 2] -= s * 0.28 * lean;
+      P[cr] += 0.15 * lean * (s > 0 ? 1 : 0.3);
+      // Draw back in behind it: hips first, then one foot and the other.
+      const sh = -s * C.pt * k;
+      const lead = ease(C.duck / 0.6), trail = ease((C.duck - 0.35) / 0.65);
+      P[hip] += sh * ease(C.duck);
+      P[hip + 1] -= 0.05 * Math.sin(Math.PI * C.duck) * k;
+      const a = s > 0 ? f1 : f0, b = s > 0 ? f0 : f1;
+      P[a] += sh * lead; P[b] += sh * trail;
+      P[a + 1] += 0.07 * Math.sin(Math.PI * lead) * k; P[b + 1] += 0.07 * Math.sin(Math.PI * trail) * k;
+      P[b] += s * 0.08 * out * (1 - kn);
+      P[cr + 2] += s * 0.12 * dk;
+    }
+    // Down behind it.
+    P[hip + 1] -= (0.2 - 0.1 * kn) * dk;
+    P[hip + 2] -= 0.04 * dk;
+    P[hr + 1] += 0.15 * dk;
+    P[cr + 1] += (0.38 - 0.1 * kn) * dk;
+    P[cr] += 0.25 * dk;
+  }
+  /** How far the head is tucked, 0..1. */
+  const tucked = (m, F) => (m.cover && m.cover.k > 0 ? ease(m.cover.duck) * ease(m.cover.k) * (1 - ease(F.rise)) : 0);
+  /** Head roll that goes with the lean. */
+  const tilt = (m, F) => { const C = m.cover; return C && C.k > 0 && C.ps ? -C.ps * 0.2 * ease(C.k) * (1 - ease(C.duck)) * (1 - ease(F.rise)) : 0; };
+
+  // ---------- cleanup ----------
+
+  function reset(m) {
+    m.plant = null;
+    const C = m.cover;
+    if (!C) return;
+    taken.delete(C);
+    C.on = C.there = C.back = C.via = false; C.o = null;
+    C.k = C.duck = C.duckFor = C.duckIn = C.cool = C.bad = 0; C.look = 0.1;
+  }
+  function forget(q, ss) {
+    for (const s of ss || []) if (s.idle) reset(s.idle);
+    if (q && q.cover) { q.cover.live = q.cover.busy = false; }
+  }
+
+  const api = (D.FPCover = {
+    on: true, steady: true, REACH, stats, squad, move, stance, holds, seeking, face, flinch, fired, step, body, tucked, tilt, reset, forget,
+    count: () => taken.size,
+    /** For inspection: hold a man ducked (1), out (0), or let him be (undefined). */
+    pin(s, v) { if (s.idle && s.idle.cover) s.idle.cover.pin = v; },
+  });
+})(typeof window !== 'undefined' ? window : globalThis);
