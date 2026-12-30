@@ -16,6 +16,7 @@
     concrete: ['diff', 'nor', 'arm'],
     castwall: ['diff', 'nor', 'arm'],
     cladding: ['diff', 'nor', 'arm'],
+    bldgcast: ['nor'], bldgwear: ['nor', 'arm'],
     worm: ['diff', 'nor'],
     ww1: ['diff', 'nor', 'arm'],
     ww1detail: ['nor'],

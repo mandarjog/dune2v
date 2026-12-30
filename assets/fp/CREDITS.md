@@ -14,6 +14,7 @@ Other textures from [Poly Haven](https://polyhaven.com), released under CC0.
 - panel: concrete_panels
 - castwall: concrete_wall_006
 - cladding: worn_corrugated_iron
+- bldgcast, bldgwear: cast concrete, water runs, flaking and aggregate for buildings seen from the ground, baked from concrete_wall_007, concrete_wall_009, concrete_layers_02, rough_concrete, dirty_concrete, worn_concrete_floor, rusty_metal_02, rusty_metal_03 and rusty_metal_05 with generated pores and streaks
 - worm: blended from rock_boulder_cracked and tiger_rock
 - ww1, ww1detail: riveted plate and surface detail baked from rusty_metal_04, blue_metal_plate, rusty_painted_metal, weathered_planks and hessian_230
 - ww1wear, ww1mud: chipped paint, rust runs, paint relief and caked earth for tanks, baked from rusty_metal_02, rusty_metal_03, rusty_metal_sheet, rust_coarse_01, brown_mud_02 and brown_mud_dry with generated streaks, scratches and spatter

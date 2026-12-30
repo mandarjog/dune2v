@@ -243,6 +243,640 @@
     return { ext, ox, oy };
   }
 
+  // ---------- building surfaces seen from the ground ----------
+
+  const GROUND = '#if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS == 2';
+  const gated = (near, far) => `\n${GROUND}\n${near}\n#else\n${far}\n#endif\n`;
+
+  /**
+   * Let `old` patch a shader, then give the ground view its own text at the
+   * chunks named in `near`. Every other view keeps exactly what `old` wrote.
+   */
+  function groundOnly(m, make) {
+    const old = m.onBeforeCompile;
+    m.onBeforeCompile = (sh, r) => {
+      const G = make();
+      if (!G) return old.call(m, sh, r);
+      const mark = (s, keys) => keys.reduce((t, k) => t.replace(`#include <${k}>`, `//@${k}[\n#include <${k}>\n//@${k}]`), s);
+      const fk = Object.keys(G.frag);
+      sh.fragmentShader = mark(sh.fragmentShader, fk);
+      old.call(m, sh, r);
+      Object.assign(sh.uniforms, G.uniforms);
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\n' + G.vpars).replace('#include <begin_vertex>', '#include <begin_vertex>\n' + G.vbody);
+      for (const k of fk) {
+        const a = sh.fragmentShader.indexOf(`//@${k}[`), b = sh.fragmentShader.indexOf(`//@${k}]`);
+        const was = sh.fragmentShader.slice(a + k.length + 4, b);
+        const now = typeof G.frag[k] === 'function' ? G.frag[k](was) : G.frag[k];
+        sh.fragmentShader = sh.fragmentShader.slice(0, a) + gated(now, was) + sh.fragmentShader.slice(b + k.length + 4);
+      }
+    };
+  }
+
+  /**
+   * The four elevations of each building, in one shared atlas. R: how far below
+   * the nearest overhang, G: how much water that overhang sheds, B: shade from
+   * what stands out beside, A: how far out the outermost surface lies.
+   */
+  const EW = 128, EH = 64, EC = 16, ER = 16, ETOP = 16, EREACH = 5;
+  let elevTex = null, elevN = 0;
+  function elevAtlas() {
+    if (!elevTex) {
+      elevTex = new THREE.DataTexture(new Uint8Array(EW * EC * EH * ER * 4), EW * EC, EH * ER, THREE.RGBAFormat);
+      elevTex.magFilter = elevTex.minFilter = THREE.LinearFilter;
+      elevTex.needsUpdate = true;
+    }
+    return elevTex;
+  }
+  // Side 0 +z, 1 -z, 2 +x, 3 -x.
+  const sideOf = (nx, ny, nz) => (Math.abs(ny) > 0.6 ? -1 : Math.abs(nx) > Math.abs(nz) ? (nx > 0 ? 2 : 3) : nz > 0 ? 0 : 1);
+  function bakeElev(builder, w, d) {
+    if (elevN + 4 > EC * ER) return null;
+    const tex = elevAtlas(), data = tex.image.data;
+    const ext = Math.max(w, d) + 2, cw = ext / EW, ch = ETOP / EH, S = EW * EC;
+    const parts = [];
+    for (const [mat, list] of builder.parts) {
+      if (mat === mats.glow) continue;
+      for (const p of list) {
+        const bb = p.g.boundingBox || (p.g.computeBoundingBox(), p.g.boundingBox);
+        if (bb.max.y < 0.9) continue;
+        const hx = (bb.max.x - bb.min.x) / 2, hz = (bb.max.z - bb.min.z) / 2;
+        if (Math.max(hx, hz) < 0.12) continue;
+        parts.push({ bb, hx, hz, cx: (bb.max.x + bb.min.x) / 2, cz: (bb.max.z + bb.min.z) / 2, round: p.round || p.dome, dome: p.dome });
+      }
+    }
+    const at = [];
+    const NONE = -1e3;
+    for (let f = 0; f < 4; f++) {
+      const D0 = new Float32Array(EW * EH).fill(NONE);
+      const sg = f & 1 ? -1 : 1;
+      for (const p of parts) {
+        const cu = f < 2 ? p.cx : p.cz, hu = f < 2 ? p.hx : p.hz, co = (f < 2 ? p.cz : p.cx) * sg, ho = f < 2 ? p.hz : p.hx;
+        if (p.bb.max.y - p.bb.min.y < 0.05) continue;
+        const i0 = Math.max(0, Math.ceil((cu - hu + ext / 2) / cw - 0.5)), i1 = Math.min(EW - 1, Math.floor((cu + hu + ext / 2) / cw - 0.5));
+        let j0 = Math.max(0, Math.ceil(p.bb.min.y / ch - 0.5)), j1 = Math.min(EH - 1, Math.floor(p.bb.max.y / ch - 0.5));
+        if (j1 < j0) { j0 = j1 = Math.max(0, Math.min(EH - 1, Math.floor((p.bb.min.y + p.bb.max.y) / 2 / ch))); }
+        for (let i = i0; i <= i1; i++) {
+          let o = co + ho, top = j1;
+          if (p.round) {
+            const t = ((i + 0.5) * cw - ext / 2 - cu) / hu, q = Math.sqrt(Math.max(0, 1 - t * t));
+            o = co + ho * q;
+            if (p.dome) top = Math.min(j1, Math.floor((p.bb.min.y + (p.bb.max.y - p.bb.min.y) * q) / ch));
+          }
+          for (let j = j0; j <= top; j++) { const k = j * EW + i; if (o > D0[k]) D0[k] = o; }
+        }
+      }
+      const slot = elevN++, ox = (slot % EC) * EW, oy = Math.floor(slot / EC) * EH;
+      at.push([ox, oy]);
+      const fall = new Float32Array(EW * EH).fill(EREACH), shed = new Float32Array(EW * EH);
+      for (let i = 0; i < EW; i++) {
+        let from = 0, amt = 0, lip = NONE;
+        for (let j = EH - 1; j >= 0; j--) {
+          const k = j * EW + i, o = D0[k];
+          if (o === NONE) { amt = 0; continue; }
+          const up = j < EH - 1 ? D0[k + EW] : NONE;
+          const step = up - o;
+          if (up !== NONE && step > 0.06 && step < 2.5) {
+            const a = Math.min(1, 0.5 + step * 2.2);
+            // A slight lip under a deep one does not stop the water.
+            if (amt > 0 && step < 0.12 && lip > up + 0.1 && (from - j) * ch < 2) { from = Math.round((from + j + 1) / 2); amt = Math.max(a, amt * 0.9); lip = up; }
+            else { from = j + 1; amt = a; lip = up; }
+          } else if (up === NONE || step <= -0.06) amt = 0;
+          if (amt > 0) { fall[k] = Math.min(EREACH, (from - j - 0.5) * ch); shed[k] = amt; }
+        }
+        // Carry each run up into the lip, so filtering leaves no gap under it.
+        for (let j = 0; j < EH - 1; j++) {
+          const k = j * EW + i;
+          if (shed[k] > 0 && fall[k] < ch && !(shed[k + EW] > 0 && fall[k + EW] < ch * 3)) { fall[k + EW] = 0; shed[k + EW] = shed[k]; }
+        }
+      }
+      const R = 4;
+      for (let j = 0; j < EH; j++) {
+        for (let i = 0; i < EW; i++) {
+          const k = j * EW + i, o = D0[k];
+          let occ = 0;
+          if (o !== NONE) {
+            for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+              for (let s = 1; s <= R; s++) {
+                const a = i + di * s, b = j + dj * s;
+                if (a < 0 || a >= EW || b < 0 || b >= EH) break;
+                const q = D0[b * EW + a] - o;
+                if (q > 0.1 && q < 3) { occ += (1 - (s - 1) / R) * Math.min(1, q * 2.5) * (dj < 0 ? 0.6 : 1); break; }
+              }
+            }
+          }
+          const t = ((oy + j) * S + ox + i) * 4;
+          data[t] = (fall[k] / EREACH) * 255;
+          data[t + 1] = shed[k] * 255;
+          data[t + 2] = Math.min(1, occ * 0.8) * 255;
+          data[t + 3] = o === NONE ? 0 : Math.max(1, Math.min(255, ((o + ext / 2) / ext) * 255));
+        }
+      }
+    }
+    tex.needsUpdate = true;
+    return { ext, at };
+  }
+
+  const G_VPARS = 'attribute vec4 bAux; varying vec4 vBAux; varying vec3 vEye; varying vec3 vAx; varying vec3 vAy;';
+  const G_VBODY = `vBAux = bAux; vEye = (inverse(modelMatrix) * vec4(cameraPosition, 1.0)).xyz;
+    vAx = normalize(mat3(modelViewMatrix) * vec3(1.0, 0.0, 0.0)); vAy = normalize(mat3(modelViewMatrix) * vec3(0.0, 1.0, 0.0));`;
+  const G_PARS = `
+    varying vec4 vBAux; varying vec3 vEye; varying vec3 vAx; varying vec3 vAy;
+    uniform sampler2D tWear;
+    mat3 bsToView(){ vec3 a = normalize(vAx), b = normalize(vAy); return mat3(a, b, cross(a, b)); }
+    float bsLine(float d, float w, float px){ float s = max(px, 0.002); return (1.0 - smoothstep(w - s * 0.5, w + s, abs(d))) * min(1.0, (w * 2.0 + 0.004) / (w * 2.0 + s)); }`;
+
+  // A sky over a darker horizon, so that smooth metal and glass read as such.
+  const gEnv = (k) => `
+    #if defined( RE_IndirectSpecular ) && defined( USE_ENVMAP )
+    {
+      vec3 gRef = inverseTransformDirection(reflect(-geometryViewDir, geometryNormal), viewMatrix);
+      float gW = 0.03 + material.roughness * 0.5;
+      float gSky = smoothstep(-gW, gW + 0.06, gRef.y);
+      float gAz = atan(gRef.z, gRef.x);
+      float gAround = 0.85 + 0.22 * sin(gAz * 3.0 + gRef.y * 5.0) + 0.12 * sin(gAz * 7.0 - gRef.y * 9.0);
+      vec3 gShape = mix(vec3(0.62, 0.54, 0.46), vec3(1.35) * gAround, gSky);
+      radiance *= mix(vec3(1.0), gShape, (1.0 - smoothstep(0.5, 0.9, material.roughness)) * ${k});
+    }
+    #endif`;
+
+  function groundTextures() {
+    const X = D.FPAssets.tex, c = X.bldgcast, w = X.bldgwear;
+    if (!c || !c.nor || !w || !w.arm || !w.nor) return null;
+    return { tCast: { value: c.nor }, tWear: { value: w.arm }, tGrain: { value: w.nor }, tElev: { value: elevAtlas() } };
+  }
+
+  function groundSurface(name, o) {
+    const U = groundTextures();
+    if (!U) return null;
+    const f = (v) => v.toFixed(3), kind = o.kind, W = D.FPScars, slab = name === 'slab';
+    const pars = `#include <common>
+      uniform sampler2D tPlan; uniform sampler2D tGrit; uniform sampler2D tGritS; uniform sampler2D tCast; uniform sampler2D tGrain; uniform sampler2D tElev;
+      varying vec3 vObj; varying vec3 vObjN; varying vec4 vPart; varying vec4 vBox; varying vec4 vPlan; varying vec2 vSeed;
+      float bh(vec2 p){ vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+      float bn(vec2 x){ vec2 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(bh(i), bh(i + vec2(1,0)), f.x), mix(bh(i + vec2(0,1)), bh(i + vec2(1,1)), f.x), f.y); }
+      float bf(vec2 x){ return bn(x) * 0.55 + bn(x * 2.13 + 7.1) * 0.3 + bn(x * 4.37 + 3.3) * 0.15; }
+      float bSand; float bAO; float bWear; float bRust;${W ? W.PARS : 'float wFlat = 0.0; float wPaint = 0.0;'}
+      ${G_PARS}
+      float bsR = 0.8; float bsM = 0.0; float bsSun = 1.0; float bsOcc = 1.0; float bsSpec = 1.0; vec3 bsTilt = vec3(0.0);
+      // Profile of a ribbed sheet: 1 on the crest, 0 in the trough.
+      float bsRib(float x){ float t = abs(fract(x) - 0.5) * 2.0; return 1.0 - smoothstep(0.2, 0.9, t); }`;
+
+    let body = '';
+    if (kind === 0) body = `
+      // Formwork panels on broad cast faces, sawn bays on slabs.
+      vec2 cellS = ${slab ? 'vec2(2.5, 2.5)' : 'vec2(2.4, 1.2)'};
+      float span = abs(bN.y) > 0.7 ? min(vBox.z, vBox.w) * 2.0 : (abs(bN.x) > abs(bN.z) ? vBox.w : vBox.z) * 2.0;
+      float cast_ = boxed ? smoothstep(1.6, 2.2, span) * (${slab ? '1.0' : 'smoothstep(1.6, 2.4, tall) * bSide'}) : 0.0;
+      ${slab ? 'if (bSide > 0.5) { cellS = vec2(2.5, 8.0); }' : ''}
+      vec2 fp0 = vec2(gm.x, gm.y - vPart.z * 1.7 * ${f(o.uv)});
+      fp0.x -= vPart.z * 3.1 * ${f(o.uv)};
+      ${slab ? '' : 'fp0.y -= 0.2;'}
+      // Joints sit a little back in the face.
+      vec2 pq = fp0 - gV.xy * 0.012 * cast_ * close;
+      vec2 pc = floor(pq / cellS), pf = (fract(pq / cellS) - 0.5) * cellS;
+      float pr = bh(pc + vPart.z * 17.0);
+      vec2 jd = cellS * 0.5 - abs(pf);
+      ${slab ? 'if (bSide > 0.5) jd.y = 9.0;' : ''}
+      float sc = ${slab ? '0.24' : '0.3'};
+      vec2 cuv = gm * sc + vSeed * 0.13;
+      vec3 cA = textureGrad(tCast, cuv + cast_ * vec2(pr * 7.3, pr * 3.1), gdx * sc, gdy * sc).rgb;
+      if (cast_ < 0.5) {
+        // Elsewhere two layings of the scan trade places, so it never repeats.
+        vec3 cB = textureGrad(tCast, vec2(-cuv.x, cuv.y) * 0.73 + 0.41, vec2(-gdx.x, gdx.y) * sc * 0.73, vec2(-gdy.x, gdy.y) * sc * 0.73).rgb;
+        cB.r = 1.0 - cB.r;
+        cA = mix(cA, cB, smoothstep(0.42, 0.58, macro));
+      }
+      float tone = cA.b - 0.5;
+      float lum = 1.0 + tone * 1.5;
+      vec3 detail = vec3(clamp(1.0 + tone * 1.2, 0.65, 1.35));
+      vec2 nb = (cA.rg - 0.5) * 2.0 * 0.9 * (0.45 + 0.55 * mid);
+      vec3 col = base * detail * (0.94 + vPart.z * 0.12);
+      col *= 1.1 + macro * 0.32;
+      col *= 1.0 + (meso - 0.5) * 0.32 + mot * 0.55;
+      col = mix(col, col * vec3(1.05, 1.0, 0.93), smoothstep(0.4, 0.7, meso));
+      col = mix(col, vec3(dot(col, vec3(0.333))) * vec3(1.02, 1.0, 0.98), 0.12 * smoothstep(0.55, 0.8, macro + mot));
+      bsR = clamp(0.86 + tone * 0.5 - mot * 0.4, 0.7, 1.0);
+      float under = 9.0; // metres below the nearest joint above
+      if (cast_ > 0.0) {
+        col *= mix(1.0, 0.93 + pr * 0.14, cast_);
+        nb += (vec2(pr, fract(pr * 13.7)) - 0.5) * 0.05 * cast_;
+        float jw = ${slab ? '0.014' : '0.009'};
+        float jx = bsLine(jd.x, jw, px), jy = bsLine(jd.y, jw, px);
+        float joint = max(jx, jy) * cast_;
+        col *= 1.0 - joint * ${slab ? '0.5' : '0.3'};
+        bsOcc *= 1.0 - joint * 0.4;
+        float bw = 0.035 + px;
+        vec2 bev = (1.0 - smoothstep(0.0, bw, jd)) * sign(pf) * cast_ * mid;
+        nb += bev * 0.4;
+        bsR = mix(bsR, 1.0, joint);
+        ${slab ? '' : `
+        under = mix(9.0, jd.y * step(0.0, pf.y) + (cellS.y * 0.5 - pf.y) * step(pf.y, -0.0001), cast_);
+        // Holes left by the form ties.
+        vec2 th = abs(pf) - vec2(0.6, 0.3);
+        float tr = length(th);
+        float hole = (1.0 - smoothstep(0.016, 0.024 + px, tr)) * cast_ * near;
+        float lipH = (1.0 - smoothstep(0.03, 0.05 + px, tr)) * cast_ * near;
+        col *= 1.0 - hole * 0.4 - (lipH - hole) * 0.08;
+        nb -= th * sign(pf) / max(tr, 1e-3) * (lipH - hole * 0.5) * 0.5;
+        bsOcc *= 1.0 - hole * 0.6;
+        float tieRun = (1.0 - smoothstep(0.01, 0.05 + px, abs(th.x))) * step(abs(pf.y) , 0.3) * step(0.0, pf.y) * (1.0 - smoothstep(0.0, 0.3, 0.3 - pf.y)) * step(0.5, fract(pr * 5.1 + sign(pf.x) * 0.3));
+        col *= mix(vec3(1.0), vec3(0.72, 0.6, 0.5), tieRun * cast_ * near * 0.8);`}
+      }`;
+    else if (kind === 1) body = `
+      // Ribbed sheet, lapped in lengths.
+      float drum = (!boxed && vBox.z < -0.5 && abs(vBox.z + vBox.w) < 0.05) ? 1.0 : 0.0;
+      float formed = (boxed || drum > 0.5 || (vBox.z == 0.0 && vPlan.z > 0.5 && vPart.w == 0.0)) ? 1.0 : 0.0;
+      float ribs = 4.0; // per metre; twelve to a turn of the old texture
+      float ribK = formed * (1.0 - smoothstep(0.035, 0.1, px));
+      float depth = 0.02 * ribK;
+      float rx = gm.x;
+      if (ribK > 0.0) {
+        // Walk down into the troughs.
+        float hgt = 1.0, prev = 1.0, hit = 0.0;
+        for (int i = 1; i <= 6; i++) {
+          float t = float(i) / 6.0;
+          float s = bsRib((gm.x - gV.x * depth * t) * ribs);
+          if (s >= 1.0 - t) { float a = prev - (1.0 - t + 1.0 / 6.0), b = s - (1.0 - t); hit = t - (1.0 / 6.0) * b / max(b - a, 1e-4); break; }
+          prev = s; hit = t;
+        }
+        rx = gm.x - gV.x * depth * hit;
+      }
+      float ph = rx * ribs;
+      float crest = bsRib(ph);
+      float slope = (bsRib(ph + 0.04) - bsRib(ph - 0.04)) / 0.08 * ribs * 0.02;
+      float crestM = mix(0.5, crest, ribK);
+      // Shade one rib throws on the next.
+      float sh1 = bsRib(ph + gL.x * 0.03 * (1.0 - crest) * ribs);
+      bsSun = mix(1.0, 1.0 - 0.4 * clamp((sh1 - crest) * 1.6, 0.0, 1.0), ribK * step(0.0, gLn));
+      vec2 nb = vec2(-slope * 1.2 * ribK, 0.0);
+      bsOcc = mix(1.0, 0.85 + 0.15 * crest, ribK);
+
+      float colI = floor(gm.x);
+      float course = boxed ? 3.0 : 2.0;
+      vec2 sh2 = vec2(gm.x, (gm.y + (boxed ? bh(vec2(colI, 3.0)) * 2.0 : 0.6)) / course);
+      float sheet = bh(floor(sh2) + vPart.z * 31.0);
+      float lapped = formed * (1.0 - smoothstep(0.1, 0.3, px));
+      float lapY = fract(sh2.y) * course;          // above the lower edge of this sheet
+      float lapX = min(fract(sh2.x), 1.0 - fract(sh2.x));
+      float under = mix(9.0, course - lapY, formed);
+      vec2 nbw = (texture2D(tCast, gm * 0.07 + sheet).rg - 0.5) * 0.25;
+      nb += nbw + (vec2(sheet, fract(sheet * 7.7)) - 0.5) * 0.08 * lapped;
+      float lap = bsLine(min(lapY, course - lapY), 0.012, px) * lapped * (boxed ? 0.5 : 0.8);
+      float seam = bsLine(lapX, 0.008, px) * lapped * 0.6;
+      nb.y -= (1.0 - smoothstep(0.0, 0.04 + px, lapY)) * 0.6 * lapped * mid;
+      float lum = 1.0 + gr * 1.2;
+      vec3 detail = vec3(clamp(1.0 + gr * 0.8 + (crestM - 0.5) * 0.25, 0.6, 1.4));
+      vec3 col = base * detail * (0.98 + vPart.z * 0.12 - 0.14 * smoothstep(0.12, 0.2, bl)) * mix(0.93, 1.0, ribK);
+      col *= mix(1.0, 0.9 + sheet * 0.2, lapped);
+      col *= 0.95 + macro * 0.24;
+      col *= 1.0 + (crestM - 0.5) * 0.12;
+      col *= 1.0 - lap * 0.5 - seam * 0.4;
+      // Fasteners along each lap.
+      float bolt = (1.0 - smoothstep(0.012, 0.018 + px, length(vec2((fract(gm.x * 2.0) - 0.5) * 0.5 - 0.125, lapY - 0.07)))) * lapped * close;
+      col = mix(col, vec3(0.05), bolt * 0.8);
+      // Sun fades the paint; crests chalk first.
+      float fade = clamp(smoothstep(0.4, 0.75, meso * 0.6 + macro * 0.4 + mot * 0.5) * 0.8 + (crestM - 0.5) * 0.3 + (sheet - 0.5) * 0.3 * lapped, 0.0, 1.0);
+      col = max(mix(vec3(dot(col, vec3(0.333))), col, 1.2), 0.0);
+      col = mix(col, vec3(bl) * vec3(1.08, 1.0, 0.9) * 1.1, fade * 0.28);
+      bsR = mix(0.42, 0.62, fade) + gr * 0.2 + (sheet - 0.5) * 0.1;
+      bsM = 0.15 * (1.0 - fade * 0.6);
+      bsSpec = 1.3;`;
+    else body = `
+      float under = 9.0;
+      float lum = 1.0 + gr * 0.9;
+      vec3 detail = vec3(clamp(lum, 0.7, 1.3));
+      vec3 gn = texture2D(tGrain, gm * 0.7 + vPart.z).rgb - 0.5;
+      vec2 nb = gn.rg * 0.18 * mid;
+      float darkK = 1.0 - smoothstep(0.025, 0.05, bl);
+      // Bare steel reflects most of what falls on it.
+      vec3 col = base * mix(3.6, 2.2, darkK) * detail * (0.92 + vPart.z * 0.16);
+      col = mix(col, vec3(dot(col, vec3(0.333))), 0.3);
+      bsR = clamp(0.38 + gr * 0.3 + mot * 0.4 + (vPart.z - 0.5) * 0.1, 0.24, 0.7);
+      bsM = mix(0.8, 0.35, darkK);
+      // Broad dark panels are slatted: roller shutters and louvres.
+      float span = (abs(bN.x) > abs(bN.z) ? vBox.w : vBox.z) * 2.0;
+      if (boxed && darkK > 0.5 && bSide > 0.5 && ((span > 4.0 && tall > 2.5) || (span > 1.0 && span < 2.2 && abs(tall - 0.7) < 0.02))) {
+        float pitch = tall > 2.5 ? 0.16 : 0.1;
+        float k = 1.0 - smoothstep(0.02, 0.06, px);
+        float s = fract((vObj.y - gV.y * 0.015) / pitch);
+        nb.y += (0.5 - s) * 1.4 * k;
+        float gap = bsLine(min(s, 1.0 - s) * pitch, 0.008, px) * k;
+        col = col * 1.5 * (1.0 - gap * 0.7);
+        bsOcc *= 1.0 - gap * 0.6;
+        bsR = 0.45 + gr * 0.4; bsM = 0.6;
+      }`;
+
+    const color = `#include <color_fragment>
+      vec3 bN = normalize(vObjN);
+      float bTop = smoothstep(0.35, 0.9, bN.y);
+      float bSide = 1.0 - smoothstep(0.35, 0.9, abs(bN.y));
+      vec2 sp = vec2(vObj.x * 0.83 + vObj.z * 1.19, vObj.y + vObj.z * 0.71 - vObj.x * 0.6);
+      vec2 sq = sp + vSeed;
+      vec2 gm = vMapUv * ${f(o.uv)};
+      vec2 gdx = dFdx(gm), gdy = dFdy(gm);
+      float px = max(length(gdx), length(gdy));
+      float near = 1.0 - smoothstep(0.03, 0.12, px);
+      float mid = 1.0 - smoothstep(0.02, 0.08, px);
+      float close = 1.0 - smoothstep(0.008, 0.025, px);
+
+      // The frame of the face, in the model's space.
+      vec3 dpx = dFdx(vObj), dpy = dFdy(vObj);
+      float gdet = gdx.x * gdy.y - gdy.x * gdx.y;
+      gdet = abs(gdet) < 1e-12 ? 1e-12 : gdet;
+      vec3 gT = (dpx * gdy.y - dpy * gdx.y) / gdet, gB = (dpy * gdx.x - dpx * gdy.x) / gdet;
+      gT -= bN * dot(gT, bN); gB -= bN * dot(gB, bN);
+      gT = dot(gT, gT) > 1e-8 ? normalize(gT) : vec3(1.0, 0.0, 0.0);
+      gB = dot(gB, gB) > 1e-8 ? normalize(gB) : vec3(0.0, 1.0, 0.0);
+      vec3 V = normalize(vEye - vObj);
+      vec2 gV = vec2(dot(V, gT), dot(V, gB)) / max(dot(V, bN), 0.3);
+      mat3 toV = bsToView();
+      vec3 L = directionalLights[0].direction * toV;
+      float gLn = dot(L, bN);
+      vec2 gL = vec2(dot(L, gT), dot(L, gB)) / max(gLn, 0.2);
+
+      vec3 wA = texture2D(tWear, sq * 0.071).rgb;
+      vec3 wB = texture2D(tWear, gm * 0.29 + vPart.z * 3.7 + vSeed * 0.1).rgb;
+      float macro = clamp(0.5 + (wA.b - 0.5) * 0.9 + (bn(sq * 0.22) - 0.5) * 0.6, 0.0, 1.0);
+      float meso = bn(sq * 0.9 + 17.0) * 0.65 + bn(sq * 2.1 + 4.0) * 0.35;
+      float mot = wB.b - 0.5;
+      float flake = wB.g;
+      vec3 grit = vec3(mot, mot * 0.6, wB.r - 0.3) * 0.6;
+      float gr = texture2D(tGrain, gm * 0.53 + 0.37).b - 0.5;
+      float fine = gr * 0.5;
+
+      vec3 base = diffuseColor.rgb;
+      float bl = dot(base, vec3(0.333));
+      float y = vObj.y + vPart.w;
+      float h = y - 0.8;
+      float fromBot = vObj.y - vPart.x, fromTop = vPart.y - vObj.y, tall = vPart.y - vPart.x;
+      float big = smoothstep(0.8, 2.5, tall);
+      bool boxed = vBox.z > 0.0;
+      vec2 ex = abs(vBox.zw) - abs(vBox.xy);
+      float ey = min(fromBot, fromTop);
+      float e3a = min(ex.x, min(ex.y, ey)), e3c = max(ex.x, max(ex.y, ey));
+      float edgeD = boxed ? ex.x + ex.y + ey - e3a - e3c : ey;
+      float thin = min(min(vBox.z, vBox.w) * 2.0, tall);
+      ${body}
+      ${W && kind < 2 ? W.PAINT : ''}
+
+      // What stands out from the wall around this point.
+      vec4 el = textureLod(tElev, vBAux.xy, 0.0);
+      float seen = vBAux.w * step(0.0, vObj.y) * step(vObj.y, 15.5) * (1.0 - smoothstep(0.35, 0.7, (el.a - vBAux.z) * 24.0));
+      float ledgeD = el.r * ${f(EREACH)}, ledge = el.g * seen;
+
+      // Water runs off every ledge and the head of each mass.
+      float along = gm.x + vSeed.x;
+      float r1 = textureGrad(tWear, vec2(along * 0.16, (y + ledgeD) * 0.013 + vPart.z), gdx * vec2(0.16, 0.0), gdy * vec2(0.16, 0.0)).r;
+      float r2 = textureGrad(tWear, vec2(along * 0.23 + 0.3, vPart.z * 1.7 + 0.2), gdx * vec2(0.23, 0.0), gdy * vec2(0.23, 0.0)).r;
+      float r3 = textureGrad(tWear, vec2(along * 0.21 + 0.6, (gm.y + under) * 0.37), gdx * vec2(0.21, 0.0), gdy * vec2(0.21, 0.0)).r;
+      float grp = smoothstep(0.25, 0.7, bn(vec2(along * 0.8, vPart.z * 9.0 + 2.0)));
+      float topD = vPlan.w > 0.0 && vObj.y < vPlan.w ? vPlan.w - vObj.y : fromTop;
+      float reachT = (0.6 + 6.0 * r1 * (0.4 + 0.6 * r1) * (0.5 + grp)) * (0.4 + 0.6 * big);
+      float runT = (1.0 - smoothstep(reachT * 0.25, reachT, topD + mot * 0.4)) * (0.35 + 0.65 * smoothstep(0.1, 0.5, r1)) * (0.35 + 0.65 * big);
+      float reachL = 0.15 + 4.0 * r2 * r2 * (0.5 + 0.7 * grp);
+      float runL = (1.0 - smoothstep(reachL * 0.35, reachL, ledgeD + mot * 0.3)) * ledge * (0.25 + 0.75 * smoothstep(0.3, 0.7, r2));
+      float reachJ = 0.1 + ${kind === 0 ? '0.9' : '2.2'} * r3 * r3 * (0.3 + grp);
+      float runJ = (1.0 - smoothstep(reachJ * 0.2, reachJ, under)) * smoothstep(0.15, 0.6, r3);
+      float run = max(runT, runL) * bSide;
+      float stain = clamp(max(run, runJ * bSide * 0.45), 0.0, 1.0) * (0.75 + mot * 0.8 + gr * 0.6);
+      stain = clamp(stain, 0.0, 1.0) * (1.0 - wPaint * 0.5);
+      col *= mix(vec3(1.0), vec3(0.44, 0.4, 0.36), stain * ${f(Math.min(1, o.stain * 1.05))});
+      ${kind === 0 ? `
+      // Pale lime leached out under some ledges.
+      float lime = runL * smoothstep(0.7, 0.9, r3) * bSide * (1.0 - wPaint);
+      col = mix(col, col * 1.2 + 0.01, lime * 0.3);` : ''}
+
+      // Rust.
+      float aa = 0.02 + px * 2.0;
+      ${kind === 0 ? 'bRust = 0.0;' : kind === 1 ? `
+      float lowEdge = (1.0 - smoothstep(0.0, 0.35, lapY)) * lapped;
+      float rustF = flake * 0.6 + run * 0.15 + runJ * 0.2 + lowEdge * 0.2 + (macro - 0.5) * 0.5 + (crestM - 0.5) * -0.06 + (sheet - 0.5) * 0.2 * lapped + 0.14;
+      float spots = smoothstep(0.93 - aa, 0.93 + aa, rustF) * (1.0 - wPaint * 0.8);
+      float bleed = clamp(max(runJ * 0.8, run * 0.6) * smoothstep(0.35, 0.7, meso + (sheet - 0.5) * 0.4), 0.0, 1.0) * bSide * (1.0 - wPaint * 0.6);
+      vec3 rustC = mix(vec3(0.17, 0.09, 0.05), vec3(0.11, 0.06, 0.035), clamp(0.5 + gr * 2.0, 0.0, 1.0));
+      col = mix(col, rustC * 1.2, bleed * 0.35);
+      col = mix(col, rustC * (1.0 + gr), spots * 0.65);
+      bRust = max(spots, bleed * 0.5);` : `
+      float rustF = flake * 0.7 + 0.25 + run * 0.2 + (macro - 0.5) * 0.4 + (1.0 - smoothstep(0.0, 1.0, h)) * 0.12;
+      bRust = smoothstep(0.97 - aa * 2.0, 1.03 + aa * 2.0, rustF) * 0.7 * (1.0 - darkK);
+      col = mix(col, vec3(0.13, 0.06, 0.03) * (1.0 + gr * 1.5), bRust);`}
+
+      // Worn arrises.
+      float solid = (boxed ? 1.0 : 0.0) * smoothstep(0.12, 0.3, thin) * smoothstep(0.9, 0.98, max(abs(bN.x), max(abs(bN.y), abs(bN.z))));
+      float ew = min(${kind === 0 ? '0.08 + 0.16 * meso' : '0.03 + 0.05 * meso'}, 0.25 * thin);
+      float bite = 1.0 - edgeD / max(ew, 0.01) + (flake - 0.7) * 1.3;
+      float soft = 0.06 + px / max(ew, 0.02);
+      bWear = smoothstep(0.35 - soft, 0.35 + soft, bite) * solid * (1.0 - smoothstep(ew, ew * 2.5, edgeD));
+      ${kind === 0 ? `
+      vec3 agg = textureGrad(tGrain, gm * 1.1, gdx * 1.1, gdy * 1.1).rgb - 0.5;
+      vec3 raw = mix(col, mix(base, vec3(bl), 0.3) * (1.15 + agg.b * 1.0), 0.7);
+      float lipW = smoothstep(0.2, 0.35, bite) * (1.0 - bWear) * solid * (1.0 - smoothstep(ew, ew * 2.5, edgeD)) * mid;
+      col *= 1.0 - lipW * 0.15;
+      col = mix(col, raw, bWear * 0.8);
+      nb = mix(nb, agg.rg * 1.6 * mid, bWear);
+      bsR = mix(bsR, 1.0, bWear);` : `
+      float old = smoothstep(0.55, 0.75, meso + mot);
+      vec3 bare = mix(vec3(0.42, 0.4, 0.38), vec3(0.14, 0.065, 0.03), old) * (1.0 + gr);
+      col = mix(col, bare, bWear * 0.85);
+      bsM = mix(bsM, mix(0.9, 0.0, old), bWear); bsR = mix(bsR, mix(0.32, 0.9, old), bWear);`}
+      // Edges are never knife sharp: bend the shading over them so they catch light.
+      vec3 bend = vec3(0.0);
+      if (boxed) {
+        float bw2 = min(0.06, thin * 0.3) + px;
+        vec3 e3 = vec3(ex.x, ey, ex.y);
+        vec3 s3 = vec3(sign(vBox.x), fromTop < fromBot ? 1.0 : -1.0, sign(vBox.y));
+        vec3 k3 = (1.0 - smoothstep(0.0, bw2 + 0.04, e3)) * (1.0 - abs(bN));
+        bend = k3 * s3 * ${kind === 0 ? '0.35' : '0.6'} * mid;
+      }
+
+      // Grime splashed up from the ground.
+      float grime = (1.0 - smoothstep(0.0, 1.8 + meso * 1.6, max(h, 0.0) + (flake - 0.5) * 0.5)) * bSide * (h < -0.02 ? 0.35 : 1.0);
+      col *= mix(vec3(1.0), vec3(0.64, 0.58, 0.52), grime * 0.75);
+      float foot = (1.0 - smoothstep(0.0, 0.4 + meso * 0.7, fromBot + mot * 0.5)) * bSide * big;
+      col *= 1.0 - foot * 0.18;
+
+      // Sand.
+      vec2 plan = texture2D(tPlan, vPlan.xy).rg * vPlan.z;
+      float onSlab = 1.0 - smoothstep(1.0, 1.6, y);
+      float driftH = 0.25 + 1.15 * smoothstep(0.3, 0.75, bn(vec2(sq.x * 0.28, 5.0)) * 0.7 + bn(vec2(sq.x * 0.7, 9.0)) * 0.3);
+      vec3 grain = texture2D(tGritS, gm * 0.45).rgb;
+      float gl = dot(grain, vec3(0.333));
+      float hs = h < -0.02 && vPart.x < 0.5 ? (y - 0.1) * 1.5 + 0.4 : h;
+      float heap = (1.0 - smoothstep(driftH * 0.25, driftH * 1.1, hs + (meso - 0.5) * 0.5 + mot * 0.5 + gr * 0.4)) * bSide * 0.75;
+      float rim = boxed ? 1.0 - smoothstep(0.0, 1.6, min(ex.x, ex.y)) : 0.0;
+      float lie = smoothstep(0.36, 0.74, macro * 0.6 + meso * 0.35 + plan.g * 0.8 * onSlab + rim * 0.2 + (flake - 0.5) * 0.1 + mot * 0.1 - 0.1) * bTop;
+      float film = (bTop * 0.2 + (1.0 - smoothstep(0.0, 3.0, h)) * ${kind === 0 ? '0.22' : '0.14'}) * (0.5 + meso);
+      bSand = clamp(max(max(heap, lie * mix(0.6, 0.85, onSlab)), film) * ${f(o.dust)}, 0.0, 0.9);
+      vec3 sandC = vec3(0.46, 0.335, 0.21) * (0.92 + (meso - 0.5) * 0.35 + gr * 0.5) * clamp(1.0 + (gl - 0.23) * 2.0, 0.75, 1.25);
+      col = mix(col, sandC, bSand);
+      ${W ? W.DAMAGE(kind) : ''}
+
+      bAO = 1.0 - smoothstep(0.0, 0.45, plan.r) * 0.65 * onSlab * bTop - plan.g * 0.3 * onSlab * bTop;
+      bAO *= mix(0.7, 1.0, smoothstep(-0.1, 1.8, h) + (1.0 - bSide) * (1.0 - smoothstep(-0.1, 1.8, h)));
+      bAO *= 1.0 - 0.35 * smoothstep(0.3, 0.9, -bN.y);
+      ${slab ? 'bAO = mix(bAO, mix(0.72, 1.0, smoothstep(-0.2, 0.8, y)), bSide);' : ''}
+      float nook = el.b * seen;
+      bAO *= 1.0 - nook * 0.25;
+      float keep = 1.0 - max(wFlat, bSand * 0.75);
+      bsTilt = (gT * nb.x + gB * nb.y) * keep * (1.0 - wPaint * 0.3) + bend;
+      bsSun = mix(1.0, bsSun, keep); bsOcc = mix(1.0, bsOcc, 0.4 + 0.6 * keep);
+      bsR = mix(bsR, 0.95, max(bSand, bRust)); bsR = mix(bsR, 0.95, max(wFlat, wPaint));
+      bsR = max(bsR, mix(0.65, ${kind === 2 ? '0.3' : '0.25'}, mid));
+      bsM *= (1.0 - max(bSand, bRust)) * (1.0 - max(wFlat, wPaint));
+      ${kind === 2 ? '// Where damage dulls the steel its bright reflectance no longer applies.\n      col *= mix(1.0, 0.45, clamp(max(wFlat, bSand * 0.6), 0.0, 1.0));' : ''}
+      diffuseColor.rgb = max(col, 0.0) * mix(1.0, bAO, 0.6) * mix(1.0, bsOcc, 0.5);`;
+    return {
+      uniforms: U, vpars: G_VPARS, vbody: G_VBODY,
+      frag: {
+        common: pars,
+        map_fragment: '',
+        color_fragment: color,
+        roughnessmap_fragment: 'float roughnessFactor = clamp(bsR, 0.05, 1.0);',
+        metalnessmap_fragment: 'float metalnessFactor = bsM;',
+        normal_fragment_maps: `normal = normalize(nonPerturbedNormal + bsToView() * bsTilt${W ? ' + mat3(viewMatrix) * wTilt' : ''});`,
+        lights_physical_fragment: '#include <lights_physical_fragment>\nmaterial.specularColor *= mix(bsSpec, 1.0, metalnessFactor);',
+        lights_fragment_maps: '#include <lights_fragment_maps>' + (kind ? gEnv('1.0') : ''),
+        aomap_fragment: `#include <aomap_fragment>
+          reflectedLight.indirectDiffuse *= bAO * bsOcc;
+          reflectedLight.indirectSpecular *= bAO * bsOcc * ${kind === 0 ? '0.7' : kind === 1 ? '0.95' : '1.25'};
+          reflectedLight.directDiffuse *= bsSun;
+          reflectedLight.directSpecular *= bsSun * ${kind === 0 ? '0.6' : kind === 1 ? '0.7' : '0.8'} * (1.0 - bSand * 0.6);
+          reflectedLight.directSpecular = min(reflectedLight.directSpecular, vec3(2.5));
+          ${W ? 'reflectedLight.indirectDiffuse *= wShade; reflectedLight.indirectSpecular *= wShade * (1.0 - wFlat * 0.7); reflectedLight.directSpecular *= 1.0 - wFlat * 0.7;' : ''}`,
+      },
+    };
+  }
+
+  /** Windows: a pane set back in a reveal, a dim room behind it and the sky on its face. */
+  function groundGlass() {
+    const U = groundTextures();
+    if (!U) return null;
+    return {
+      uniforms: { tWear: U.tWear },
+      vpars: G_VPARS + ' varying vec3 vGN; flat varying vec2 vGC;',
+      vbody: G_VBODY + ` vGN = objectNormal;
+        vec3 gT0 = abs(objectNormal.y) > 0.8 ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), objectNormal));
+        vGC = floor((vec2(dot(position, gT0), position.y) - bAux.xy) * 10.0 + 0.37);`,
+      frag: {
+        common: (was) => was + G_PARS + `
+          varying vec3 vGN; flat varying vec2 vGC;
+          vec3 bsIn = vec3(0.0); vec3 bsN = vec3(0.0); float bsGlass = 1.0; float bsSun = 1.0; float bsR = 0.08; float bsOpen = 1.0; float bsDirt = 0.0; float bsVar = 0.5;`,
+        color_fragment: (was) => was + `
+          {
+            vec3 N = normalize(vGN);
+            mat3 toV = bsToView();
+            vec3 V = normalize(vEye - vObj);
+            vec3 L = directionalLights[0].direction * toV;
+            vec3 T = abs(N.y) > 0.8 ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), N)), B = cross(N, T);
+            bsN = N;
+            diffuseColor.rgb = vec3(0.01);
+            if (vBAux.z > 0.0) {
+              vec2 p = vBAux.xy, hs = vBAux.zw;
+              vec2 c = vGC * 0.1;
+              float px = max(length(fwidth(p)), 0.002);
+              float vn = max(dot(V, N), 0.15);
+              vec2 ray = -vec2(dot(V, T), dot(V, B)) / vn;   // travel per metre of depth
+              float ln = dot(L, N);
+              vec2 lray = vec2(dot(L, T), dot(L, B)) / max(ln, 0.15);
+              float dep = 0.16;
+              vec2 sr = mix(vec2(-1.0), vec2(1.0), step(0.0, ray));
+              vec2 lim = (hs * sr - p) / (sr * max(abs(ray), vec2(1e-4)));
+              float tHit = min(lim.x, lim.y);
+              if (tHit < dep) {
+                // The reveal.
+                bool sx = lim.x < lim.y;
+                vec2 q = p + ray * tHit;
+                bsN = sx ? -T * sr.x : -B * sr.y;
+                float k = tHit / dep;
+                float n = textureLod(tWear, vec2(q.x + q.y, tHit) * 0.8 + c, 1.0).b;
+                diffuseColor.rgb = vec3(0.07, 0.065, 0.06) * (0.7 + n * 0.6);
+                bsGlass = 0.0; bsR = 0.85; bsOpen = 1.0 - k * 0.6;
+                vec2 out2 = abs(q + lray * tHit) - hs;
+                bsSun = 1.0 - smoothstep(-0.01, 0.03, max(out2.x, out2.y));
+              } else {
+                vec2 q = clamp(p + ray * dep, -hs, hs);
+                float panes = hs.x > 3.0 ? 8.0 : max(1.0, floor((hs.x * 2.0 + 0.3) / 1.1 + 0.5));
+                float pw = hs.x * 2.0 / panes;
+                float pi = min(floor((q.x + hs.x) / pw), panes - 1.0);
+                vec2 pf = vec2(mod(q.x + hs.x, pw) - pw * 0.5, q.y);
+                float id = wh(vGC + pi * 3.7 + 0.5);
+                float id2 = wh(vGC + 11.3); bsVar = id;
+                vec2 out2 = abs(q + lray * dep) - hs;
+                bsSun = (1.0 - smoothstep(-0.02, 0.03, max(out2.x, out2.y))) * step(0.0, ln);
+                vec2 e = hs - abs(q);
+                bsOpen = 0.45 + 0.55 * smoothstep(0.0, 0.25, min(e.x, hs.y - q.y + 0.05));
+                // Sash.
+                float fr = min(e.x, e.y);
+                float sash = 1.0 - smoothstep(0.03, 0.035 + px, fr);
+                // The room behind.
+                vec3 ro = vec3(q, 0.0), rd = vec3(ray, 1.0);
+                vec3 lo = vec3(-hs.x - 0.8, -hs.y - 1.3, 0.0), hi = vec3(hs.x + 0.8, hs.y + 0.9, 3.5);
+                vec3 tt = (mix(lo, hi, step(0.0, rd)) - ro) / vec3(sr * max(abs(ray), vec2(1e-4)), 1.0);
+                float tr = clamp(min(min(tt.x, tt.y), tt.z), 0.0, 3.5);
+                vec3 hp = ro + rd * tr;
+                float wallK = tt.z <= min(tt.x, tt.y) ? 1.0 : tt.y < tt.x ? (rd.y > 0.0 ? 0.7 : 0.55) : 0.8;
+                float fall = 1.0 - hp.z / 5.0;
+                float stuff = smoothstep(0.5, 0.6, wn(vec2(hp.x * 1.3 + hp.z, hp.y * 0.8) + id2 * 40.0)) * step(hp.y, 0.1 + id2 * 0.4);
+                float rn = wn(vec2(hp.x + hp.z, hp.y) * 2.5 + id2 * 9.0);
+                vec3 room = vec3(0.05, 0.045, 0.04) * wallK * fall * (1.0 - stuff * 0.6) * (0.7 + rn * 0.6);
+                float lit = step(0.82, id2);
+                float lamp = exp(-dot(hp.xy - vec2((id2 - 0.9) * 8.0, hs.y + 0.5), hp.xy - vec2((id2 - 0.9) * 8.0, hs.y + 0.5)) * 0.5);
+                room += vec3(0.2, 0.11, 0.045) * lit * (0.08 + lamp * 0.9) * wallK * (1.0 - stuff * 0.6) * (0.6 + rn * 0.6);
+                // Some windows have their blinds part drawn.
+                float drop = id2 < 0.3 ? mix(0.1, 0.9, fract(id2 * 7.0)) : 0.0;
+                vec2 bq = p + ray * (dep + 0.08);
+                float blind = step(hs.y - drop * hs.y * 2.0, bq.y) * step(0.01, drop);
+                float slat = 0.75 + 0.25 * sin(bq.y * 120.0) * (1.0 - smoothstep(0.005, 0.02, px));
+                room = mix(room, vec3(0.06, 0.055, 0.047) * slat * (0.6 + 0.6 * bsSun) + lit * vec3(0.12, 0.07, 0.03), blind);
+                vec3 wr = textureLod(tWear, (q + c) * 0.45, clamp(log2(px * 460.0), 0.0, 8.0)).rgb;
+                bsDirt = clamp((1.0 - smoothstep(0.0, 0.3, q.y + hs.y)) * 0.5 + (wr.b - 0.5) * 0.8 + wr.r * 0.25, 0.0, 0.8);
+                bsIn = room * (1.0 - sash);
+                bsN = normalize(N + (T * (id - 0.5) + B * (fract(id * 9.1) - 0.5)) * 0.07 + (T + B) * (wr.b - 0.5) * 0.03);
+                bsR = 0.1 + bsDirt * 0.3;
+                diffuseColor.rgb = mix(vec3(0.3, 0.24, 0.17) * bsDirt * 0.25, vec3(0.05, 0.05, 0.05), sash);
+                bsGlass = 1.0 - sash; bsR = mix(bsR, 0.5, sash);
+              }
+            }
+            bsGlass *= 1.0 - gone;
+            bsIn *= 1.0 - gone * 0.5;
+            diffuseColor.rgb *= 1.0 - gone;
+            bsR = mix(bsR, 1.0, gone);
+          }`,
+        roughnessmap_fragment: 'float roughnessFactor = bsR;',
+        metalnessmap_fragment: 'float metalnessFactor = 0.0;',
+        normal_fragment_maps: 'normal = normalize(bsToView() * bsN);',
+        emissivemap_fragment: (was) => was + '\ntotalEmissiveRadiance += bsIn;',
+        lights_physical_fragment: '#include <lights_physical_fragment>\nmaterial.specularColor = mix(material.specularColor, vec3(0.09, 0.1, 0.11) * (0.7 + bsVar * 0.6), bsGlass);',
+        lights_fragment_maps: '#include <lights_fragment_maps>' + gEnv('bsGlass'),
+        aomap_fragment: `#include <aomap_fragment>
+          reflectedLight.directDiffuse *= bsSun; reflectedLight.directSpecular = mix(min(reflectedLight.directSpecular, vec3(1.0)), vec3(0.0), step(0.01, bsGlass)) * bsSun;
+          reflectedLight.indirectDiffuse *= bsOpen;
+          reflectedLight.indirectSpecular *= bsOpen * (1.0 - gone) * mix(1.0, 1.5, bsGlass);`,
+      },
+    };
+  }
+
+  /** Painted trim: enamel with a sheen, worn through to steel on its edges. */
+  function groundTrim() {
+    const U = groundTextures();
+    if (!U) return null;
+    return {
+      uniforms: { tWear: U.tWear }, vpars: '', vbody: '',
+      frag: {
+        common: (was) => was + '\nuniform sampler2D tWear;',
+        roughnessmap_fragment: (was) => was + `
+          vec3 tw = texture2D(tWear, vMapUv * 0.8 + vAux.z).rgb;
+          roughnessFactor = clamp(0.4 + (tw.b - 0.5) * 0.6 + tw.r * 0.15, 0.28, 0.7);
+          roughnessFactor = mix(roughnessFactor, 0.35, aWear);
+          roughnessFactor = mix(roughnessFactor, 1.0, aDust);`,
+        lights_physical_fragment: '#include <lights_physical_fragment>\nmaterial.specularColor *= mix(1.8, 1.0, metalnessFactor);',
+        lights_fragment_maps: '#include <lights_fragment_maps>' + gEnv('1.0'),
+        aomap_fragment: '#include <aomap_fragment>\nreflectedLight.directSpecular = min(reflectedLight.directSpecular * 0.7, vec3(2.0));',
+      },
+    };
+  }
+
   /** Weathered building surface: stained, streaked, worn at its edges and silted with sand. */
   function buildingSurface(name, set, o) {
     const T = D.FPAssets.tex[set];
@@ -426,6 +1060,7 @@
       if (W) sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += wGlow;');
     };
     m.customProgramCacheKey = () => 'surf-' + name;
+    groundOnly(m, () => groundSurface(name, o));
     mats[name] = m;
     return m;
   }
@@ -450,6 +1085,8 @@
       mats.barmor = D.FPScars.worn(mats.armor);
       mats.bglass = D.FPScars.worn(mats.glass, true);
       mats.barmor.userData.worn = mats.bglass.userData.worn = true;
+      groundOnly(mats.bglass, groundGlass);
+      groundOnly(mats.barmor, groundTrim);
     }
   }
 
@@ -642,6 +1279,8 @@
       const bl = material.userData.bldg;
       const bPart = bl ? new Float32Array(n * 4) : null, bBox = bl ? new Float32Array(n * 4) : null, bPlan = bl ? new Float32Array(n * 4) : null;
       const plan = this.plan2;
+      const pane = material === mats.glass && this.plan2;
+      const bAux = (bl && this.elev) || pane ? new Float32Array(n * 4) : null;
       let o = 0;
       let pi = 0;
       for (const { g, c, camo, wear, round, dome, arch, boxed, drip } of list) {
@@ -652,7 +1291,7 @@
         p.set(pa, o * 3);
         nr.set(na, o * 3);
         let cx = 0, cz = 0, hx = 0, hz = 0, y0 = 0, y1 = 0, turns = 0;
-        if (bl) {
+        if (bl || pane) {
           if (!g.boundingBox) g.computeBoundingBox();
           const bb = g.boundingBox;
           cx = (bb.min.x + bb.max.x) / 2; cz = (bb.min.z + bb.max.z) / 2;
@@ -715,6 +1354,26 @@
             }
             bPlan[j + 3] = drip;
           }
+          if (bAux) {
+            const j = (o + i) * 4, q0 = (i - (i % 3)) * 3;
+            const f = sideOf(na[q0] + na[q0 + 3] + na[q0 + 6], (na[q0 + 1] + na[q0 + 4] + na[q0 + 7]) / 3, na[q0 + 2] + na[q0 + 5] + na[q0 + 8]);
+            if (f >= 0) {
+              const sg = f & 1 ? -1 : 1, al = f < 2 ? pa[k] : pa[k + 2], out = (f < 2 ? pa[k + 2] : pa[k]) * sg;
+              if (pane) {
+                // Only the broad faces of a pane are windows.
+                const hu = f < 2 ? hx : hz;
+                if (boxed && hu > (f < 2 ? hz : hx)) {
+                  bAux[j] = (al - (f < 2 ? cx : cz)) * (f < 2 ? sg : -sg);
+                  bAux[j + 1] = pa[k + 1] - (y0 + y1) / 2; bAux[j + 2] = hu; bAux[j + 3] = (y1 - y0) / 2;
+                }
+              } else {
+                const E = this.elev, [ox, oy] = E.at[f];
+                bAux[j] = (ox + ((al / E.ext) + 0.5) * EW) / (EW * EC);
+                bAux[j + 1] = (oy + (pa[k + 1] / ETOP) * EH) / (EH * ER);
+                bAux[j + 2] = (out + E.ext / 2) / E.ext; bAux[j + 3] = 1;
+              }
+            }
+          }
           col[(o + i) * 3] = c.r;
           col[(o + i) * 3 + 1] = c.g;
           col[(o + i) * 3 + 2] = c.b;
@@ -740,6 +1399,7 @@
         geo.setAttribute('bBox', new THREE.BufferAttribute(bBox, 4));
         geo.setAttribute('bPlan', new THREE.BufferAttribute(bPlan, 4));
       }
+      if (bAux) geo.setAttribute('bAux', new THREE.BufferAttribute(bAux, 4));
       geo.computeBoundingSphere();
       const mesh = new THREE.Mesh(geo, material);
       mesh.castShadow = material !== mats.glow;
@@ -1214,6 +1874,7 @@
         block(w * 0.8, 5, d * 0.8, 0, 0, { doors: { 0: 0, 1: -1 } });
     }
     b.plan2 = bakePlan(b, w, d);
+    b.elev = bakeElev(b, w, d);
     const body = b.build('body');
     if (mats.barmor) for (const o of body.children) {
       if (o.material === mats.armor) o.material = mats.barmor;
