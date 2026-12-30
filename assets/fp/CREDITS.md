@@ -4,6 +4,8 @@ Terrain and sky imagery comes from desert photographs taken by the project autho
 - sky_sunset, sky_overcast: skies from a sunset and an overcast desert photo
 - dsand, gravel, dcliff, drock: textures generated from those photos
 
+The title screen images in assets/menu (backdrop.jpg, atreides.jpg, harkonnen.jpg, ordos.jpg) are frames rendered in the game's own tank view.
+
 Other textures from [Poly Haven](https://polyhaven.com), released under CC0.
 
 - sand: dense_sand

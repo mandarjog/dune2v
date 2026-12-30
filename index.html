@@ -6,6 +6,7 @@
     <title>Dune II — Browser Skirmish</title>
     <link rel="stylesheet" href="css/styles.css" />
     <link rel="stylesheet" href="css/fp.css" />
+    <link rel="stylesheet" href="css/menu.css" />
   </head>
   <body>
     <div id="app">
@@ -139,61 +140,95 @@
       </aside>
     </div>
 
-    <!-- Main menu — wide splash (hero + two columns) -->
+    <!-- Main menu: full-screen title over a frame rendered in the tank view (css/menu.css) -->
     <div id="menu-modal" class="modal-backdrop">
-      <div class="modal menu-splash" role="dialog" aria-labelledby="menu-title">
-        <div class="menu-hero">
+      <div class="tm-screen" role="dialog" aria-labelledby="menu-title">
+        <div class="tm-backdrop">
           <img
-            class="menu-hero-img"
-            src="assets/menu-hero.jpg"
-            width="1280"
-            height="720"
-            alt="Arrakis dunes — Atreides and Harkonnen bases under a golden sky"
+            class="tm-backdrop-img"
+            src="assets/menu/backdrop.jpg"
+            width="2560"
+            height="1440"
+            alt="Tanks advancing across the desert at sunset while shells burst behind them"
+            draggable="false"
           />
-          <div class="menu-hero-overlay">
-            <h1 id="menu-title">Dune II</h1>
-            <p class="menu-tagline">
-              Browser skirmish · harvest the spice · last Construction Yard standing
-            </p>
-          </div>
         </div>
 
-        <div class="menu-body">
-          <div class="menu-col menu-col-sp">
-            <div class="section-title">Single player</div>
-            <div class="actions menu-actions">
-              <button id="btn-continue" type="button" style="display: none">Continue</button>
-              <button id="btn-start" type="button" class="primary">New Skirmish (vs AI)</button>
+        <div class="tm-layout">
+          <section class="tm-main">
+            <header class="tm-head">
+              <div class="tm-kicker"><span class="tm-kicker-bar"></span>The battle for Arrakis</div>
+              <h1 id="menu-title">Dune <span>II</span></h1>
+              <p class="tm-tagline">
+                Harvest the spice · Last Construction Yard standing
+              </p>
+            </header>
+
+            <div class="tm-label">Single player</div>
+            <div class="tm-actions">
+              <button id="btn-continue" type="button" class="tm-act" style="display: none">
+                <span class="tm-act-name">Continue</span>
+                <span class="tm-act-sub">Resume saved battle</span>
+              </button>
+              <button id="btn-start" type="button" class="tm-act primary">
+                <span class="tm-act-name">New Skirmish</span>
+                <span class="tm-act-sub">vs AI</span>
+              </button>
               <button
                 id="btn-start-mass"
                 type="button"
-                class="btn-secondary"
+                class="tm-act"
                 title="SP vs AI with large pre-built armies, playing the house chosen below"
               >
-                Mass armies (test)
+                <span class="tm-act-name">Mass armies</span>
+                <span class="tm-act-sub">Large battle · test</span>
               </button>
             </div>
-            <label class="start-mode-row" for="opt-mcv-start">
-              <input type="checkbox" id="opt-mcv-start" />
-              <span>MCV-only start <span class="meta">(no free base)</span></span>
-            </label>
-            <label class="start-mode-row" for="opt-recharge" title="Tanks & turrets: 5-shot magazine, full regen in ~20s">
-              <input type="checkbox" id="opt-recharge" checked />
-              <span
-                >Recharge <span class="meta">(tank/tower magazines)</span></span
+
+            <div class="tm-label">Battle options</div>
+            <div class="tm-opts">
+              <label class="tm-opt" for="opt-mcv-start">
+                <input type="checkbox" id="opt-mcv-start" />
+                <span class="tm-opt-text">MCV-only start <span class="tm-meta">No free base</span></span>
+              </label>
+              <label class="tm-opt" for="opt-recharge" title="Tanks & turrets: 5-shot magazine, full regen in ~20s">
+                <input type="checkbox" id="opt-recharge" checked />
+                <span class="tm-opt-text">Recharge <span class="tm-meta">Ammo magazines</span></span>
+              </label>
+              <label
+                class="tm-opt"
+                for="opt-worms"
+                title="Wormsign: sandworms hunt traffic on open sand. They chew, then swallow if you stay. Applies to skirmish and Mass armies."
               >
-            </label>
-            <label
-              class="start-mode-row"
-              for="opt-worms"
-              title="Wormsign: sandworms hunt traffic on open sand. They chew, then swallow if you stay. Applies to skirmish and Mass armies."
-            >
-              <input type="checkbox" id="opt-worms" checked />
-              <span>Wormsign <span class="meta">(sandworms)</span></span>
-            </label>
-            <div class="house-pick-label">Your house</div>
+                <input type="checkbox" id="opt-worms" checked />
+                <span class="tm-opt-text">Wormsign <span class="tm-meta">Sandworms</span></span>
+              </label>
+            </div>
+          </section>
+
+          <nav class="tm-nav" aria-label="Reference">
+            <button id="btn-help-menu-footer" type="button" class="tm-btn">Help</button>
+            <button id="btn-unit-info" type="button" class="tm-btn">Unit info</button>
+            <button id="btn-feedback" type="button" class="tm-btn">Feedback</button>
             <div
-              class="house-pick"
+              id="menu-build-rev"
+              class="build-rev tm-rev"
+              title="Client build revision"
+            >
+              rev …
+            </div>
+          </nav>
+
+          <section class="tm-houses">
+            <div class="tm-houses-head">
+              <div class="tm-label">Your house</div>
+              <p class="tm-hint" id="sp-house-hint">
+                You: <b class="house-atreides">Atreides</b> (LRT) · AI:
+                <b class="house-harkonnen">Harkonnen</b> (Siege Tank)
+              </p>
+            </div>
+            <div
+              class="house-pick tm-cards"
               id="sp-house-pick"
               role="radiogroup"
               aria-label="Skirmish house"
@@ -204,7 +239,8 @@
                 data-house="atreides"
                 aria-pressed="true"
               >
-                Atreides
+                <img src="assets/menu/atreides.jpg" width="640" height="320" alt="" draggable="false" />
+                <span class="tm-card-text"><span class="tm-card-name">Atreides</span><span class="tm-card-sub">USA armor</span></span>
               </button>
               <button
                 type="button"
@@ -212,7 +248,8 @@
                 data-house="harkonnen"
                 aria-pressed="false"
               >
-                Harkonnen
+                <img src="assets/menu/harkonnen.jpg" width="640" height="320" alt="" draggable="false" />
+                <span class="tm-card-text"><span class="tm-card-name">Harkonnen</span><span class="tm-card-sub">German armor</span></span>
               </button>
               <button
                 type="button"
@@ -220,103 +257,100 @@
                 data-house="ordos"
                 aria-pressed="false"
               >
-                Ordos
+                <img src="assets/menu/ordos.jpg" width="640" height="320" alt="" draggable="false" />
+                <span class="tm-card-text"><span class="tm-card-name">Ordos</span><span class="tm-card-sub">British armor</span></span>
               </button>
             </div>
-            <p class="hint menu-house-hint" id="sp-house-hint">
-              You: <b class="house-atreides">Atreides</b> (LRT) · AI:
-              <b class="house-harkonnen">Harkonnen</b> (Siege Tank)
-            </p>
-          </div>
+          </section>
 
-          <div class="menu-col menu-col-mp">
-            <div class="section-title">Multiplayer · 2–5 FFA</div>
-            <label class="lobby-link-label" for="mp-name-input">Your name</label>
-            <input
-              id="mp-name-input"
-              type="text"
-              maxlength="20"
-              placeholder="Commander"
-              autocomplete="nickname"
-              spellcheck="false"
-            />
-            <div class="house-pick-label">Preferred house</div>
-            <div
-              class="house-pick"
-              id="mp-house-pick"
-              role="radiogroup"
-              aria-label="Multiplayer preferred house"
-            >
-              <button
-                type="button"
-                class="house-chip house-atreides selected"
-                data-house="atreides"
-                aria-pressed="true"
-              >
-                Atreides
-              </button>
-              <button
-                type="button"
-                class="house-chip house-harkonnen"
-                data-house="harkonnen"
-                aria-pressed="false"
-              >
-                Harkonnen
-              </button>
-              <button
-                type="button"
-                class="house-chip house-ordos"
-                data-house="ordos"
-                aria-pressed="false"
-              >
-                Ordos
-              </button>
+          <section class="tm-mp">
+            <div class="tm-mp-head">
+              <div class="tm-label">Multiplayer <span class="tm-meta">2–5 FFA</span></div>
+              <div class="tm-mp-links">
+                <button id="btn-live" type="button" class="tm-btn tm-btn-sm">Live matches</button>
+                <button id="btn-replays" type="button" class="tm-btn tm-btn-sm">Replays</button>
+              </div>
             </div>
-            <label class="lobby-link-label" for="mp-title-input"
-              >Match name <span class="meta">(optional)</span></label
-            >
-            <input
-              id="mp-title-input"
-              type="text"
-              maxlength="40"
-              placeholder="e.g. Friday FFA"
-              autocomplete="off"
-              spellcheck="false"
-            />
-            <div class="actions menu-actions" style="margin-top: 10px">
-              <button id="btn-mp-host" type="button" class="primary">Host room</button>
-              <button id="btn-live" type="button">Live matches</button>
-              <button id="btn-replays" type="button">Replays</button>
+            <div class="tm-mp-grid">
+              <div class="tm-field">
+                <label for="mp-name-input">Your name</label>
+                <input
+                  id="mp-name-input"
+                  type="text"
+                  maxlength="20"
+                  placeholder="Commander"
+                  autocomplete="nickname"
+                  spellcheck="false"
+                />
+              </div>
+              <div class="tm-field">
+                <div class="tm-field-label">Preferred house</div>
+                <div
+                  class="house-pick tm-seg"
+                  id="mp-house-pick"
+                  role="radiogroup"
+                  aria-label="Multiplayer preferred house"
+                >
+                  <button
+                    type="button"
+                    class="house-chip house-atreides selected"
+                    data-house="atreides"
+                    aria-pressed="true"
+                  >
+                    Atreides
+                  </button>
+                  <button
+                    type="button"
+                    class="house-chip house-harkonnen"
+                    data-house="harkonnen"
+                    aria-pressed="false"
+                  >
+                    Harkonnen
+                  </button>
+                  <button
+                    type="button"
+                    class="house-chip house-ordos"
+                    data-house="ordos"
+                    aria-pressed="false"
+                  >
+                    Ordos
+                  </button>
+                </div>
+              </div>
+              <div class="tm-field">
+                <label for="mp-title-input">Match name <span class="tm-meta">optional</span></label>
+                <div class="tm-row">
+                  <input
+                    id="mp-title-input"
+                    type="text"
+                    maxlength="40"
+                    placeholder="e.g. Friday FFA"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <button id="btn-mp-host" type="button" class="tm-btn tm-btn-go">Host room</button>
+                </div>
+              </div>
+              <div class="tm-field">
+                <label for="mp-code-input">Join a room</label>
+                <div class="tm-row">
+                  <input
+                    id="mp-code-input"
+                    type="text"
+                    maxlength="12"
+                    placeholder="Room code"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <button id="btn-mp-join" type="button" class="tm-btn">Join</button>
+                </div>
+              </div>
             </div>
-            <div class="mp-join-row">
-              <input
-                id="mp-code-input"
-                type="text"
-                maxlength="12"
-                placeholder="Room code"
-                autocomplete="off"
-                spellcheck="false"
-              />
-              <button id="btn-mp-join" type="button">Join</button>
-            </div>
-            <p class="hint" style="margin-top: 8px">
+            <p class="tm-hint tm-mp-hint">
               Prefer a free house seat when hosting or joining. Extras: pink
               Harkonnen · black Ordos.
             </p>
-          </div>
-        </div>
-
-        <div class="menu-footer">
-          <button id="btn-help-menu-footer" type="button" class="btn-secondary">Help</button>
-          <button id="btn-unit-info" type="button" class="btn-secondary">Unit info</button>
-          <button id="btn-feedback" type="button" class="btn-secondary">Feedback</button>
-          <div
-            id="menu-build-rev"
-            class="build-rev menu-build-rev"
-            title="Client build revision"
-          >
-            rev …
-          </div>
+          </section>
         </div>
       </div>
     </div>
