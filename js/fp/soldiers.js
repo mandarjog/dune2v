@@ -18,7 +18,452 @@
 
   const LOOP = ['rifle-idle', 'rifle-fire', 'rifle-reload', 'rifle-walk', 'rifle-run'];
   const DEATHS = ['death-a', 'death-d'];
-  let fallen = 0;
+
+  // ---------- falling ----------
+
+  const BONES = ['Hips', 'Spine', 'Chest', 'Neck', 'Head', 'LeftUpperArm', 'LeftLowerArm', 'LeftHand', 'RightUpperArm', 'RightLowerArm', 'RightHand', 'LeftUpperLeg', 'LeftLowerLeg', 'LeftFoot', 'RightUpperLeg', 'RightLowerLeg', 'RightFoot'];
+  const UP = [-1, 0, 1, 2, 3, 2, 5, 6, 2, 8, 9, 0, 11, 12, 0, 14, 15];
+  const MIRROR = [0, 1, 2, 3, 4, 8, 9, 10, 5, 6, 7, 14, 15, 16, 11, 12, 13];
+  const NB = BONES.length, HZ = 30;
+  // Where each fall is joined, a stretch to hurry through, and how far the body is raised at rest.
+  const FALLS = {
+    'death-a': { from: 1.5, rush: [2.45, 3.25, 2.4], to: 4.3, lift: 0.03, fwd: true },
+    'death-d': { from: 0.3, rush: [0.45, 0.8, 1.5], to: 2.0, lift: 0.06, fwd: false },
+  };
+  const tables = new Map();
+  let ground = null, lastFall = -1, fallSet = null;
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const sm = (x) => { x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); };
+
+  /** Resample a fall, or its mirror image, into flat tables. */
+  function fallTable(clip, name, mirror) {
+    const key = clip.uuid + (mirror ? 'm' : '');
+    if (tables.has(key)) return tables.get(key);
+    const n = Math.max(2, Math.ceil(clip.duration * HZ) + 1);
+    const q = new Float32Array(n * NB * 4), p = new Float32Array(n * 3);
+    for (let i = 3; i < q.length; i += 4) q[i] = 1;
+    for (let i = 0; i < n; i++) p[i * 3 + 1] = 0.9;
+    for (const t of clip.tracks) {
+      const [bone, prop] = t.name.split('.');
+      let b = BONES.indexOf(bone);
+      if (b < 0) continue;
+      if (mirror) b = MIRROR[b];
+      const it = t.createInterpolant();
+      for (let i = 0; i < n; i++) {
+        const v = it.evaluate(Math.min(clip.duration, i / HZ));
+        if (prop === 'quaternion') {
+          const o = (i * NB + b) * 4;
+          q[o] = v[0]; q[o + 1] = mirror ? -v[1] : v[1]; q[o + 2] = mirror ? -v[2] : v[2]; q[o + 3] = v[3];
+        } else if (prop === 'position' && b === 0) {
+          p[i * 3] = mirror ? -v[0] : v[0]; p[i * 3 + 1] = v[1]; p[i * 3 + 2] = v[2];
+        }
+      }
+    }
+    const F = FALLS[name] || { from: 0, rush: [0, 0, 1], to: clip.duration, lift: 0, fwd: p[(n - 1) * 3 + 2] > p[2] };
+    const tab = { q, p, n, F: Object.assign({}, F, { to: Math.min(F.to, clip.duration) }) };
+    tables.set(key, tab);
+    return tab;
+  }
+
+  function sample(tab, t, Q, P, tmp) {
+    const f = Math.max(0, Math.min(tab.n - 1.001, t * HZ)), i = Math.floor(f), k = f - i;
+    P.set(tab.p[i * 3], tab.p[i * 3 + 1], tab.p[i * 3 + 2]).lerp(tmp.v.fromArray(tab.p, i * 3 + 3), k);
+    if (Q) for (let b = 0; b < NB; b++) Q[b].fromArray(tab.q, (i * NB + b) * 4).slerp(tmp.q.fromArray(tab.q, ((i + 1) * NB + b) * 4), k);
+  }
+
+  /** Joint positions and turns in asset space. */
+  function fk(off, Q, P, W, WQ) {
+    W[0].copy(P); WQ[0].copy(Q[0]);
+    for (let b = 1; b < NB; b++) {
+      const u = UP[b];
+      W[b].copy(off[b]).applyQuaternion(WQ[u]).add(W[u]);
+      WQ[b].multiplyQuaternions(WQ[u], Q[b]);
+    }
+  }
+
+  /**
+   * Stand a man upright again where he was, after the squad root has been
+   * tilted and raised to lie on the ground.
+   */
+  function upright(s) {
+    const h = s.holder, root = h.parent;
+    if (s.upright || !root || !s.stood) return;
+    const st = s.stood;
+    s.upright = true;
+    if (Math.abs(st.x - root.position.x) > 0.5 || Math.abs(st.z - root.position.z) > 0.5) return;
+    const yaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), root.rotation.y);
+    const was = new THREE.Matrix4().compose(new THREE.Vector3(root.position.x, st.y, root.position.z), yaw, root.scale);
+    h.updateMatrix();
+    root.updateMatrix();
+    const m = root.matrix.clone().invert().multiply(was).multiply(h.matrix);
+    const sc = new THREE.Vector3();
+    m.decompose(h.position, h.quaternion, sc);
+  }
+
+  /** Least-squares plane through ground heights under some points: y = a + x*gx + z*gz. */
+  function plane(pts, g) {
+    let mx = 0, mz = 0, my = 0;
+    const ys = pts.map((p) => { const y = g(p.x, p.z); mx += p.x; mz += p.z; my += y; return y; });
+    mx /= pts.length; mz /= pts.length; my /= pts.length;
+    let xx = 0.02, xz = 0, zz = 0.02, xy = 0, zy = 0;
+    pts.forEach((p, i) => { const x = p.x - mx, z = p.z - mz, y = ys[i] - my; xx += x * x; xz += x * z; zz += z * z; xy += x * y; zy += z * y; });
+    const det = xx * zz - xz * xz;
+    let gx = (xy * zz - zy * xz) / det, gz = (zy * xx - xy * xz) / det;
+    const k = Math.hypot(gx, gz);
+    if (k > 0.7) { gx *= 0.7 / k; gz *= 0.7 / k; }
+    return { x: mx, y: my, z: mz, gx, gz };
+  }
+
+  function segDist(px, pz, ax, az, bx, bz) {
+    const dx = bx - ax, dz = bz - az, l = dx * dx + dz * dz;
+    const t = l > 1e-9 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l)) : 0;
+    return Math.hypot(px - ax - dx * t, pz - az - dz * t);
+  }
+
+  const GUN_DT = 1 / 60, GUN_R = 0.04;
+  /** Drop a rod held at points a and b. Returns its path as [ax, ay, az, bx, by, bz] per step. */
+  function dropRod(a, b, va, vb, g, secs) {
+    const L = a.distanceTo(b), steps = Math.ceil(secs / GUN_DT), out = new Float32Array((steps + 1) * 6);
+    const P = [a.x, a.y, a.z, b.x, b.y, b.z], V = [va.x, va.y, va.z, vb.x, vb.y, vb.z];
+    out.set(P, 0);
+    const sub = 2, h = GUN_DT / sub;
+    let hit = -1, still = 0, end = steps;
+    const floor = [g(P[0], P[2]), g(P[3], P[5])];
+    for (let i = 1; i <= steps; i++) {
+      let touch = 0;
+      for (let e = 0; e < 2; e++) floor[e] = g(P[e * 3], P[e * 3 + 2]) + GUN_R;
+      for (let k = 0; k < sub; k++) {
+        for (let e = 0; e < 6; e += 3) {
+          V[e + 1] -= 9.8 * h;
+          P[e] += V[e] * h; P[e + 1] += V[e + 1] * h; P[e + 2] += V[e + 2] * h;
+        }
+        for (let it = 0; it < 3; it++) {
+          for (let e = 0; e < 2; e++) {
+            const o = e * 3;
+            if (P[o + 1] > floor[e]) continue;
+            P[o + 1] = floor[e];
+            if (it === 0) {
+              touch |= 1 << e;
+              if (hit < 0) hit = i;
+              if (V[o + 1] < 0) V[o + 1] = V[o + 1] < -1.2 ? -V[o + 1] * 0.22 : 0;
+              const f = Math.exp(-9 * h);
+              V[o] *= f; V[o + 2] *= f;
+            } else if (V[o + 1] < 0) V[o + 1] = 0;
+          }
+          const dx = P[3] - P[0], dy = P[4] - P[1], dz = P[5] - P[2], d = Math.hypot(dx, dy, dz) || 1;
+          const nx = dx / d, ny = dy / d, nz = dz / d, c = (d - L) / 2;
+          P[0] += nx * c; P[1] += ny * c; P[2] += nz * c; P[3] -= nx * c; P[4] -= ny * c; P[5] -= nz * c;
+          const r = ((V[3] - V[0]) * nx + (V[4] - V[1]) * ny + (V[5] - V[2]) * nz) / 2;
+          V[0] += nx * r; V[1] += ny * r; V[2] += nz * r; V[3] -= nx * r; V[4] -= ny * r; V[5] -= nz * r;
+        }
+      }
+      out.set(P, i * 6);
+      const sp = Math.hypot(V[0], V[1], V[2]) + Math.hypot(V[3], V[4], V[5]);
+      still = touch === 3 && sp < 0.15 ? still + 1 : 0;
+      if (still > 6) { end = i; break; }
+    }
+    // Whatever is left unsettled is laid down over the last moments.
+    const o = end * 6, ga = g(out[o], out[o + 2]) + GUN_R, gb = g(out[o + 3], out[o + 5]) + GUN_R;
+    const da = ga - out[o + 1], db = gb - out[o + 4], span = Math.min(end, 15);
+    for (let i = 0; i < span; i++) { const w = sm(1 - i / span), j = (end - i) * 6; out[j + 1] += da * w; out[j + 4] += db * w; }
+    return { path: out, end, hit: hit < 0 ? end : hit };
+  }
+
+  /**
+   * Take over a man's bones and rifle for his fall. `set` maps clip names to
+   * clips; `terrain` gives ground heights. Returns how long it lasts.
+   */
+  function beginFall(s, set, terrain) {
+    const V = () => new THREE.Vector3(), Qn = () => new THREE.Quaternion();
+    const tmp = { v: V(), q: Qn() }, Y = new THREE.Vector3(0, 1, 0);
+    const h = s.holder, model = s.model, gun = s.rifle;
+    const bones = BONES.map((n) => model.getObjectByName(n));
+    const off = bones.map((b) => b.position.clone());
+    const from = bones.map((b) => b.quaternion.clone()), fromP = bones[0].position.clone();
+    const helm = model.getObjectByName('helmet'), helmQ = helm ? helm.quaternion.clone() : null;
+
+    // Rifle as it is held, in asset space.
+    model.updateMatrixWorld(true);
+    const gunP = V(), gunQ = Qn();
+    new THREE.Matrix4().copy(model.matrixWorld).invert().multiply(gun.matrixWorld).decompose(gunP, gunQ, V());
+
+    const speed = s.cur === 'rifle-run' || s.cur === 'rifle-walk' ? s.mps || 0 : 0;
+    if (s.idle && D.FPIdle) D.FPIdle.release(s);
+    if (s.mixer) { delete s.mixer.update; s.mixer.stopAllAction(); }
+    if (helm) helm.quaternion.copy(helmQ);
+    for (const m of s.mates || [s]) upright(m);
+    (h.parent || h).updateMatrixWorld(true);
+
+    // Asset-oriented upright frame <-> holder and world.
+    const flip = Qn().setFromAxisAngle(Y, Math.PI);
+    const toWorld = model.matrixWorld.clone();
+    const g = (x, z) => {
+      if (!terrain) return 0;
+      const e = toWorld.elements;
+      const wx = e[0] * x + e[8] * z + e[12], wz = e[2] * x + e[10] * z + e[14];
+      return (terrain.heightAt(wx, wz) - e[13]) / e[5];
+    };
+
+    // Choose a fall unlike the last one. Runners go down forwards.
+    const names = Object.keys(set);
+    const low = fromP.y < 0.72;
+    const n = names.length * 2;
+    let pick = (lastFall + 1 + Math.floor(Math.random() * 3)) % n;
+    if (lastFall >= 0 && n > 2 && pick >> 1 === lastFall >> 1 && Math.random() < 0.7) pick = (pick + 2) % n;
+    // Runners pitch forwards; seated men slump back.
+    const seated = fromP.y < 0.4;
+    if (speed > 2.5 || seated) for (let i = 0; i < n; i++, pick = (pick + 1) % n) {
+      if (pick !== lastFall && fallTable(set[names[pick >> 1]], names[pick >> 1], pick & 1).F.fwd === !seated) break;
+    }
+    lastFall = pick;
+    const name = names[pick >> 1], tab = fallTable(set[name], name, pick & 1), F = tab.F;
+    s.cur = name;
+
+    // Join the fall no higher than the hips already are.
+    const P = V(), Q = BONES.map(Qn), W = BONES.map(V), WQ = BONES.map(Qn);
+    const runs = speed > 2.5;
+    let t0 = F.from + (runs && F.fwd ? Math.min(0.35, F.to / 4) : 0);
+    if (low) {
+      while (t0 < F.to - 0.5) { sample(tab, t0, null, P, tmp); if (P.y <= fromP.y + 0.02) break; t0 += 1 / HZ; }
+      // Past the kick of the legs.
+      if (seated) t0 = Math.min(F.to - 0.3, t0 + 0.25);
+    }
+    sample(tab, t0, Q, P, tmp);
+    const P0 = P.clone();
+    const delta = from.map((q, b) => q.clone().multiply(Q[b].clone().invert()));
+    const shiftX = fromP.x - P0.x, shiftZ = fromP.z - P0.z, dy = fromP.y - P0.y;
+
+    // Timing.
+    const rate = runs ? rnd(1.6, 1.85) : low ? rnd(1.05, 1.25) : rnd(1.25, 1.55);
+    const clock = [t0];
+    for (let t = t0; t < F.to;) {
+      const r = F.rush, mid = 1 + (r[2] - 1) * sm((t - r[0] + 0.15) / 0.3) * sm((r[1] + 0.15 - t) / 0.3);
+      const ease = 0.35 + 0.65 * sm(clock.length / 15);
+      t = Math.min(F.to, t + (rate * mid * ease) / 60);
+      clock.push(t);
+    }
+    const blend = seated ? 0.75 : low ? 0.55 : rnd(0.32, 0.42);
+    const dur = Math.max(clock.length / 60, blend + 0.4);
+    let twist = runs ? rnd(-0.35, 0.35) : rnd(-0.8, 0.8);
+    let carry = speed > 0.5 ? Math.min(1.5, speed * rnd(0.16, 0.22)) : 0;
+    const carryT = Math.min(dur, 0.8);
+    // Keep off a mate who is already down, or still standing.
+    const others = [];
+    const inv = toWorld.clone().invert();
+    for (const m of s.mates || []) {
+      if (m === s || !m.holder.visible) continue;
+      if (m.lain) others.push(m.lain.map((w) => w.clone().applyMatrix4(inv)));
+      else { const w = m.holder.getWorldPosition(V()).applyMatrix4(inv); others.push([w, w]); }
+    }
+    // Nor into a hull standing by.
+    const crowd = D.FPIdle && D.FPIdle.hulls, near = [];
+    if (crowd && crowd.gather) for (const q of crowd.gather({ x: toWorld.elements[12], z: toWorld.elements[14], near: [] })) {
+      if (q.hl && Math.hypot(q.x - toWorld.elements[12], q.z - toWorld.elements[14]) < q.hl + 4) near.push(q);
+    }
+    const skin = (x, z) => {
+      let m = 9;
+      const w = tmp.v.set(x, 0, z).applyMatrix4(toWorld);
+      for (const q of near) {
+        const c = Math.cos(q.heading), n = Math.sin(q.heading), dx = w.x - q.x, dz = w.z - q.z;
+        m = Math.min(m, Math.max(Math.abs(dx * c + dz * n) - q.hl, Math.abs(dz * c - dx * n) - q.hw));
+      }
+      return m;
+    };
+    if (near.length) while (carry > 0 && skin(fromP.x, fromP.z + carry + 1.2) < 0.4) carry = Math.max(0, carry - 0.3);
+    if (others.length || near.length) {
+      sample(tab, F.to, Q, P, tmp);
+      fk(off, Q, P, W, WQ);
+      let room = -1;
+      for (let i = 0; i < 9; i++) {
+        const a = i ? (i % 2 ? 1 : -1) * (0.3 * Math.ceil(i / 2)) : twist, ca = Math.cos(a), sa = Math.sin(a);
+        let c = 9;
+        for (const b of [0, 4, 13]) {
+          const x = W[b].x - P0.x, z = W[b].z - P0.z, X = fromP.x + x * ca + z * sa, Z = fromP.z - x * sa + z * ca + carry;
+          for (const o of others) c = Math.min(c, segDist(X, Z, o[0].x, o[0].z, o[1].x, o[1].z));
+          if (near.length) c = Math.min(c, skin(X, Z) + 0.4);
+        }
+        if (c > room) { room = c; twist = a; }
+        if (c > 0.9) break;
+      }
+    }
+
+    // How this man comes to lie: limbs swung about the vertical, head turned.
+    sample(tab, F.to, Q, P, tmp);
+    fk(off, Q, P, W, WQ);
+    const vary = BONES.map(() => null);
+    const swing = (b, axis, ang) => {
+      const w = Qn().setFromAxisAngle(axis, ang);
+      const par = WQ[UP[b]];
+      vary[b] = par.clone().invert().multiply(w).multiply(par);
+    };
+    const axis = W[4].clone().sub(W[0]).setY(0).normalize();
+    // Which way is outward for the left side.
+    const side = Math.sign(axis.z * (W[5].x - W[2].x) - axis.x * (W[5].z - W[2].z)) || 1;
+    const out = (b, tip, ang) => {
+      // Positive ang swings the limb away from the body's midline.
+      const d = W[tip].clone().sub(W[b]).setY(0);
+      const sgn = b === 5 || b === 6 || b === 11 || b === 12 ? side : -side;
+      const lat = new THREE.Vector3(axis.z * sgn, 0, -axis.x * sgn);
+      // Rotating d about +Y by a positive angle moves it toward (d.z, -d.x).
+      const dir = d.z * lat.x - d.x * lat.z >= 0 ? 1 : -1;
+      swing(b, Y, dir * ang);
+    };
+    out(5, 7, rnd(-0.2, 0.5)); out(8, 10, rnd(-0.2, 0.5));
+    out(6, 7, rnd(-0.5, 0.5)); out(9, 10, rnd(-0.5, 0.5));
+    const leg = Math.random() < 0.5 ? 11 : 14, other = leg === 11 ? 14 : 11;
+    const bend = rnd(0.1, 0.55);
+    out(leg, 13, bend); out(leg + 1, leg + 2, -bend * rnd(0.8, 1.8));
+    out(other, other + 2, rnd(-0.05, 0.2));
+    swing(4, axis, rnd(-0.7, 0.7));
+    swing(2, Y, rnd(-0.15, 0.15));
+
+    const tq = Qn(), one = Qn(), X1 = new THREE.Vector3(1, 0, 0), lean = runs ? 0.4 : 0, lq = Qn();
+    const poseAt = (t) => {
+      const f = Math.min(clock.length - 1, t * 60), i = Math.floor(f), c = clock[i] + (clock[Math.min(clock.length - 1, i + 1)] - clock[i]) * (f - i);
+      sample(tab, c, Q, P, tmp);
+      const k = 1 - sm(t / blend), v = sm((t - 0.1) / (dur - 0.1));
+      for (let b = 0; b < NB; b++) {
+        if (vary[b] && v > 0) Q[b].premultiply(tq.identity().slerp(vary[b], v));
+        if (k > 0) Q[b].premultiply(tq.identity().slerp(delta[b], k));
+      }
+      const u = Math.min(1, t / carryT), go = carry * (1 - (1 - u) * (1 - u));
+      const a = twist * sm(t / (dur * 0.85)), ca = Math.cos(a), sa = Math.sin(a);
+      const x = P.x - P0.x, z = P.z - P0.z;
+      P.set(P0.x + shiftX + x * ca + z * sa, P.y + dy * k, P0.z + shiftZ - x * sa + z * ca + go);
+      if (low && P.y > fromP.y) P.y = fromP.y;
+      Q[0].premultiply(tq.setFromAxisAngle(Y, a));
+      // A runner is pitched forwards over his feet.
+      if (lean) {
+        tq.setFromAxisAngle(X1, lean * Math.sin(Math.PI * Math.min(1, t / (dur * 0.8))));
+        lq.copy(Q[0]).invert();
+        Q[1].premultiply(lq.multiply(tq).multiply(Q[0]));
+      }
+    };
+
+    // Fit the resting body to the ground beneath it.
+    poseAt(dur + 1);
+    fk(off, Q, P, W, WQ);
+    const rest0 = W.map((w) => w.clone());
+    const pts = [0, 2, 4, 7, 10, 12, 13, 15, 16].map((b) => rest0[b]);
+    const pl = plane(pts, g);
+    const tilt = Qn().setFromUnitVectors(Y, new THREE.Vector3(-pl.gx, 1, -pl.gz).normalize());
+    const piv = new THREE.Vector3(pl.x, 0, pl.z);
+    const place = V();
+    // model origin o such that tilt*(piv) + o = (piv.x, pl.y, piv.z)
+    place.copy(piv).applyQuaternion(tilt).negate().add(new THREE.Vector3(pl.x, pl.y + F.lift, pl.z));
+    let worst = 0;
+    for (const b of [0, 2, 4, 12, 15]) {
+      const w = rest0[b].clone().applyQuaternion(tilt).add(place);
+      worst = Math.min(worst, w.y - g(w.x, w.z) - rest0[b].y - F.lift);
+    }
+    place.y -= Math.max(-0.08, worst * 0.7);
+    const lain = rest0.map((w) => w.clone().applyQuaternion(tilt).add(place));
+    s.lain = [lain[4].clone().applyMatrix4(toWorld), lain[13].clone().applyMatrix4(toWorld)];
+
+    // The rifle leaves the hands.
+    let gunPath = null;
+    if (gun) {
+      let far = 0.8;
+      if (gun.geometry) { if (!gun.geometry.boundingBox) gun.geometry.computeBoundingBox(); far = Math.min(1.2, gun.geometry.boundingBox.max.z - (s.heavy ? 0.05 : 0.25)); }
+      const la = new THREE.Vector3(0, 0.02, -0.28), lb = new THREE.Vector3(0, 0.06, far);
+      const A = la.clone().applyQuaternion(gunQ).add(gunP), Bp = lb.clone().applyQuaternion(gunQ).add(gunP);
+      const mid = A.clone().add(Bp).multiplyScalar(0.5);
+      const body = [[0, 4], [0, 13], [0, 16], [5, 7], [8, 10]];
+      const clear = (x, z) => { let m = 9; for (const [i, j] of body) m = Math.min(m, segDist(x, z, lain[i].x, lain[i].z, lain[j].x, lain[j].z)); return m; };
+      const grid = new Map();
+      const at = (i, j) => {
+        const key = (i + 2000) * 4000 + j + 2000;
+        let v = grid.get(key);
+        if (v === undefined) grid.set(key, (v = g(i / 4, j / 4)));
+        return v;
+      };
+      const gc = (x, z) => {
+        const i = Math.floor(x * 4), j = Math.floor(z * 4), u = x * 4 - i, w = z * 4 - j;
+        const a = at(i, j), b = at(i, j + 1);
+        return (a + (at(i + 1, j) - a) * u) * (1 - w) + (b + (at(i + 1, j + 1) - b) * u) * w;
+      };
+      const away = Math.atan2(mid.x - fromP.x, mid.z - fromP.z);
+      const drift = carry / carryT * 1.1;
+      let best = null, score = -1e9;
+      for (let i = 0; i < 7; i++) {
+        const ang = away + (i - 3) * 0.45 + rnd(-0.15, 0.15), push = rnd(0.35, 1.0) * (s.heavy ? 0.7 : 1);
+        const vx = Math.sin(ang) * push, vz = Math.cos(ang) * push + drift, spin = rnd(-0.5, 0.5);
+        const va = new THREE.Vector3(vx - Math.cos(ang) * spin, rnd(-0.4, 0.1), vz + Math.sin(ang) * spin);
+        const vb = new THREE.Vector3(vx + Math.cos(ang) * spin, rnd(-0.7, 0.1), vz - Math.sin(ang) * spin);
+        // A rifle stood on its butt topples over.
+        if (Math.abs(Bp.y - A.y) > 0.6) {
+          // Pushed over at once, so that it does not balance on one end.
+          const top = Bp.y > A.y ? vb : va, bot = top === vb ? va : vb, k = 1.3 / push;
+          top.set(vx * k, -0.2, Math.cos(ang) * 1.3 + drift); bot.set(0, 0, drift * 0.5);
+        }
+        const r = dropRod(A, Bp, va, vb, gc, 1.5), o = r.end * 6, p = r.path;
+        let c = 9;
+        for (let k = 0; k <= 4; k++) c = Math.min(c, clear(p[o] + ((p[o + 3] - p[o]) * k) / 4, p[o + 2] + ((p[o + 5] - p[o + 2]) * k) / 4));
+        const went = Math.hypot((p[o] + p[o + 3]) / 2 - mid.x, (p[o + 2] + p[o + 5]) / 2 - mid.z - drift * 0.4);
+        const flat = Math.hypot(p[o + 3] - p[o], p[o + 5] - p[o + 2]) / A.distanceTo(Bp);
+        const sc = Math.min(c, 0.4) * 4 - went * 0.8 - (flat < 0.8 ? 5 : 0) - r.end * 0.01;
+        if (sc > score) { score = sc; best = r; }
+      }
+      // Roll onto whichever side is nearer.
+      const p = best.path, o = best.end * 6;
+      const ax0 = Bp.clone().sub(A).normalize(), ax1 = new THREE.Vector3(p[o + 3] - p[o], p[o + 4] - p[o + 1], p[o + 5] - p[o + 2]).normalize();
+      const up0 = new THREE.Vector3(0, 1, 0).applyQuaternion(gunQ);
+      const carried = up0.clone().applyQuaternion(Qn().setFromUnitVectors(ax0, ax1));
+      const flatUp = new THREE.Vector3().crossVectors(Y, ax1);
+      if (flatUp.lengthSq() < 1e-4) flatUp.set(1, 0, 0);
+      flatUp.normalize();
+      if (flatUp.dot(carried) < 0) flatUp.negate();
+      gunPath = Object.assign(best, { ax0, flatUp, mid: la.clone().add(lb).multiplyScalar(0.5) });
+      h.add(gun);
+      gun.scale.set(1, 1, 1);
+    }
+
+    const total = Math.max(dur, gunPath ? gunPath.end * GUN_DT + 0.1 : 0);
+    const m4 = new THREE.Matrix4(), ax = V(), upv = V(), rt = V(), gq = Qn(), fq = Qn(), ctr = V();
+    if (s.shade) s.shade.visible = false;
+    const mq = Qn();
+    const show = (t) => {
+      poseAt(t);
+      for (let b = 0; b < NB; b++) bones[b].quaternion.copy(Q[b]);
+      bones[0].position.copy(P);
+      const e = sm(t / (dur * 0.9));
+      mq.slerpQuaternions(one, tilt, e);
+      model.quaternion.multiplyQuaternions(flip, mq);
+      // Swing about the pivot so the body does not slide while it tilts.
+      tmp.v.copy(piv).applyQuaternion(mq).negate().add(piv);
+      const fx = place.x + (ctr.copy(piv).applyQuaternion(tilt).x - piv.x), fy = place.y + ctr.y, fz = place.z + ctr.z - piv.z;
+      tmp.v.x += fx * e; tmp.v.y += fy * e; tmp.v.z += fz * e;
+      model.position.set(-tmp.v.x, tmp.v.y, -tmp.v.z);
+      if (helm) helm.quaternion.slerpQuaternions(helmQ, one, e);
+      if (gunPath) {
+        const G = gunPath, f = Math.min(G.end, t / GUN_DT), i = Math.min(G.end - 1, Math.floor(f)), k = f - i, p = G.path, a = i * 6, b = a + 6;
+        const L = (j) => p[a + j] + (p[b + j] - p[a + j]) * k;
+        ax.set(L(3) - L(0), L(4) - L(1), L(5) - L(2)).normalize();
+        ctr.set((L(0) + L(3)) / 2, (L(1) + L(4)) / 2, (L(2) + L(5)) / 2);
+        gq.setFromUnitVectors(G.ax0, ax).multiply(gunQ);
+        rt.crossVectors(G.flatUp, ax);
+        if (rt.lengthSq() > 1e-3) {
+          rt.normalize(); upv.crossVectors(ax, rt);
+          fq.setFromRotationMatrix(m4.makeBasis(rt, upv, ax));
+          gq.slerp(fq, sm(f / Math.max(12, Math.min(G.end, G.hit + 14))));
+        }
+        ctr.sub(tmp.v.copy(G.mid).applyQuaternion(gq));
+        gun.position.set(-ctr.x, ctr.y, -ctr.z);
+        gun.quaternion.multiplyQuaternions(flip, gq);
+      }
+    };
+    let t = 0, done = false;
+    show(0);
+    if (s.mixer) s.mixer.update = function (dt) {
+      if (!done) {
+        t += dt;
+        if (t >= total) { t = total + 1; done = true; }
+        show(t);
+      }
+      return this;
+    };
+    return total + 0.3;
+  }
 
   const UNIFORM = {
     // Doughboy olive drab, M1917 helmet, Springfield.
@@ -806,6 +1251,8 @@
 
   D.FPSoldiers = {
     gait: { GAIT, pace, footAt },
+    /** The fall on its own, for rigs built elsewhere. */
+    fall: { begin: (s, three, set, terrain) => ((THREE = THREE || three), beginFall(s, set, terrain)), dropRod, plane },
 
     init(three) {
       THREE = three;
@@ -854,6 +1301,7 @@
     update(s, dt, speed, aiming) {
       let name;
       s.still += dt;
+      s.mps = speed;
       if (speed > 2.6) name = 'rifle-run';
       else if (speed > 0.2) name = 'rifle-walk';
       else if (aiming) name = s.still % 9 > 6.3 ? (s.heavy ? 'rifle-idle' : 'rifle-reload') : 'rifle-fire';
@@ -877,6 +1325,11 @@
       const yaw = root.rotation.y, c = Math.cos(yaw), sn = Math.sin(yaw);
       const near = dist < 70;
       const at = ss[0].at || (ss[0].at = {});
+      ground = terrain;
+      for (const s of ss) {
+        const st = s.stood || (s.stood = {});
+        st.x = root.position.x; st.y = root.position.y; st.z = root.position.z; s.mates = ss;
+      }
       if (dist > 110) { for (const s of ss) s.shade.visible = false; at.x = null; return; }
       if (at.x === root.position.x && at.z === root.position.z && at.yaw === yaw && at.near === near) return;
       at.x = root.position.x; at.z = root.position.z; at.yaw = yaw; at.near = near;
@@ -895,20 +1348,8 @@
 
     /** Begin falling, letting the rifle drop to the ground. Returns how long the fall takes. */
     die(s) {
-      if (s.idle) D.FPIdle.release(s);
-      D.FPSoldiers.play(s, DEATHS[(fallen += 1 + (Math.random() < 0.2 ? 1 : 0)) % DEATHS.length]);
-      const a = s.actions[s.cur];
-      a.setLoop(THREE.LoopOnce, 1);
-      a.clampWhenFinished = true;
-      s.mixer.timeScale = 1.2 + Math.random() * 0.3;
-      a.time = s.cur === 'death-a' ? 1.3 : 0.2; // skip the pause before the knees give way
-      s.holder.rotation.y += (Math.random() - 0.5) * 0.5;
-      s.shade.visible = false;
-      s.holder.position.y = 0;
-      s.holder.add(s.rifle);
-      s.rifle.position.set(0.45, 0.03, -0.2);
-      s.rifle.rotation.set(0, 2.6 + Math.random(), Math.PI / 2, 'YXZ');
-      return (a.getClip().duration - a.time) / s.mixer.timeScale + 0.4;
+      if (!fallSet) { fallSet = {}; for (const k of DEATHS) fallSet[k] = clips[k]; }
+      return beginFall(s, fallSet, ground);
     },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

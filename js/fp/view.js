@@ -1753,7 +1753,7 @@
       if (r.man) {
         v.obj.visible = dist < 150 && (!!st.flight || dist > 1.5);
         if (r.waiting.length && r.age >= (r.next || 0)) {
-          r.fall = r.age + D.FPSoldiers.die(r.waiting.shift());
+          r.fall = Math.max(r.fall, r.age + D.FPSoldiers.die(r.waiting.shift()));
           r.next = r.age + 0.2 + Math.random() * 0.4;
         }
         if (r.age < r.fall) for (const s of v.parts.soldiers) if (!r.waiting.includes(s)) s.mixer.update(dt);
