@@ -156,6 +156,7 @@
       target.hp = 0;
       D.Combat.kill(game, target, attackerOwner);
     }
+    if (D.AI && D.AI.noteHit && target.tileW != null && attackerOwner && attackerOwner !== target.owner) D.AI.noteHit(game, target);
     // AI memory: building damaged
     if (target.tileW != null && target.owner === 'enemy' && attackerOwner === 'player') {
       game.ai.memory.lastAttackedBuilding = {

@@ -215,6 +215,16 @@
       wavePeriodSec: 90,
       waveMinCombatUnits: 5,
       defendRadiusTiles: 12,
+      // While any part of the AI's base is under attack, some idle units rally to guard its Construction Yard.
+      hqGuard: {
+        alertSec: 12, // how long after the last hit the base counts as attacked
+        share: 0.4, // share of the idle units sent
+        min: 2,
+        max: 12,
+        everySec: 6, // pause between calls for more guards
+        holdSec: 30, // guards stay on after the last hit
+        postTiles: 3.5, // how far from the yard, toward the attack, they gather
+      },
       scoutPeriodSec: 45,
       creditsStableThreshold: 400,
       productionWeights: {

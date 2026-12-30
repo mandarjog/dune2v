@@ -193,7 +193,7 @@
     if (game.tick - (game.ai.lastScoutTick || 0) < period) return;
     game.ai.lastScoutTick = game.tick;
     const trike = game.units.find(
-      (u) => u.owner === OWNER && u.type === 'trike' && u.hp > 0 && (!u.order || u.order.type === 'move')
+      (u) => u.owner === OWNER && u.type === 'trike' && u.hp > 0 && (!u.order || u.order.type === 'move') && !guarding(game, u)
     );
     const unit =
       trike ||
@@ -201,6 +201,7 @@
         (u) =>
           u.owner === OWNER &&
           u.hp > 0 &&
+          !guarding(game, u) &&
           u.type !== 'harvester' &&
           u.type !== 'mcv' &&
           D.config.units[u.type]?.weapon
@@ -246,8 +247,8 @@
       ty = game.ai.memory.lastEnemyUnit.y;
     }
 
-    const ids = army.map((u) => u.id);
-    D.Orders.issue(game, ids, { type: 'attack-move', x: tx, y: ty });
+    const ids = army.filter((u) => !guarding(game, u)).map((u) => u.id);
+    if (ids.length) D.Orders.issue(game, ids, { type: 'attack-move', x: tx, y: ty });
   }
 
   function defend(game) {
@@ -256,6 +257,7 @@
     if (game.tick - mem.t > 8 / D.config.DT_SEC) return;
     game.ai.state = 'Defend';
     const army = combatUnits(game).filter((u) => {
+      if (guarding(game, u)) return false;
       const cy = findCY(game, OWNER);
       if (!cy) return true;
       const c = D.Entities.buildingCenter(cy);
@@ -268,6 +270,68 @@
       { type: 'attack-move', x: mem.x, y: mem.y }
     );
   }
+
+  // map -> owner -> { x, y, t, sent, guards: Set of unit ids }. Kept out of saves.
+  const alarms = new WeakMap();
+
+  function isIdle(u) {
+    if (u.pilot || (D.Combat.isImmobile && D.Combat.isImmobile(u))) return false;
+    if (u.weapon && u.weapon.cooldownLeft > 0) return false;
+    const o = u.order;
+    if (!o) return true;
+    // An attack-move that has arrived leaves the unit standing about.
+    return o.type === 'attack-move' && !(u.path && u.path.length) && o.x != null && Math.hypot(u.x - o.x, u.y - o.y) < 1.5;
+  }
+
+  /** Open ground beside the yard on the side the attack comes from. */
+  function guardPost(game, c, at, out) {
+    const a0 = Math.hypot(at.x - c.x, at.y - c.y) > 0.5 ? Math.atan2(at.y - c.y, at.x - c.x) : 0;
+    const open = D.Orders.openGround ? D.Orders.openGround(game, []) : null;
+    for (let r = out; r <= out + 4; r++) {
+      for (let k = 0; k < 16; k++) {
+        const a = a0 + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * (Math.PI / 8);
+        const x = Math.floor(c.x + Math.cos(a) * r), y = Math.floor(c.y + Math.sin(a) * r);
+        if (D.Map.isWalkable(game.map, x, y) && (!open || open(x, y))) return { x: x + 0.5, y: y + 0.5 };
+      }
+    }
+    return null;
+  }
+
+  function alarmOf(game) {
+    const all = game.map && alarms.get(game.map);
+    return all ? all[OWNER] || null : null;
+  }
+
+  /** The Construction Yard is the headquarters: when any part of the base is hit, call some idle units to guard it. */
+  function guardHQ(game) {
+    const cfg = D.config.ai.hqGuard, al = alarmOf(game);
+    if (!cfg || !al) return;
+    const hz = 1 / D.config.DT_SEC;
+    if (game.tick - al.t > cfg.holdSec * hz) { delete alarms.get(game.map)[OWNER]; return; }
+    if (game.tick - al.t > cfg.alertSec * hz) return;
+    if (al.sent != null && game.tick - al.sent < cfg.everySec * hz) return;
+    const cy = findCY(game, OWNER);
+    if (!cy) return;
+    const army = combatUnits(game);
+    const live = new Set(army.map((u) => u.id));
+    for (const id of al.guards) if (!live.has(id)) al.guards.delete(id);
+    const idle = army.filter((u) => !al.guards.has(u.id) && isIdle(u));
+    if (!idle.length) return;
+    // Units already standing guard count toward the share.
+    const want = Math.min(cfg.max, Math.max(cfg.min, Math.ceil((idle.length + al.guards.size) * cfg.share)));
+    const n = Math.min(idle.length, want - al.guards.size);
+    if (n <= 0) return;
+    const c = D.Entities.buildingCenter(cy);
+    const post = guardPost(game, c, al, cfg.postTiles);
+    if (!post) return;
+    al.sent = game.tick;
+    const far = (u) => Math.hypot(u.x - post.x, u.y - post.y);
+    const ids = idle.sort((a, b) => far(a) - far(b) || a.id - b.id).slice(0, n).map((u) => u.id);
+    for (const id of ids) al.guards.add(id);
+    D.Orders.issue(game, ids, { type: 'attack-move', x: post.x, y: post.y });
+  }
+
+  const guarding = (game, u) => { const al = alarmOf(game); return !!al && al.guards.has(u.id); };
 
   function bootstrapMCV(game) {
     const mcv = game.units.find((u) => u.owner === OWNER && u.type === 'mcv');
@@ -306,6 +370,7 @@
 
     ensurePower(game);
     manageHarvesters(game);
+    guardHQ(game);
 
     const hasRef = countBuildings(game, 'refinery') > 0;
     const hasWT = countBuildings(game, 'windtrap') > 0;
@@ -330,6 +395,22 @@
   }
 
   D.AI = {
+    /** A building of `b.owner` was hit by an enemy. */
+    noteHit(game, b) {
+      if (!game.map || game.multiplayer || game.replay || game._serverSim || b.type === 'concrete') return;
+      let all = alarms.get(game.map);
+      if (!all) alarms.set(game.map, (all = {}));
+      const al = all[b.owner] || (all[b.owner] = { sent: null, guards: new Set() });
+      const c = D.Entities.buildingCenter(b);
+      al.x = c.x; al.y = c.y; al.t = game.tick;
+    },
+
+    /** Ids of the units now guarding `owner`'s Construction Yard. */
+    guards(game, owner) {
+      const all = game.map && alarms.get(game.map);
+      return all && all[owner] ? [...all[owner].guards] : [];
+    },
+
     /**
      * Drive AI for every active seat that is not the local human.
      * Supports SP house pick (AI may own `player`, `enemy`, or `p2`).
