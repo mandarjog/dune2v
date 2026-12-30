@@ -1732,6 +1732,7 @@
       r.spots = [[0, v.info.height * 0.72, v.info.len * 0.15], [v.info.half * 0.4, v.info.height * 0.6, -v.info.len * 0.15]].map((s) => new THREE.Vector3(...s).divideScalar(sc).applyMatrix4(v.obj.matrixWorld));
       r.bang = 1.5 + Math.random() * 4;
       if (!cmd && D.FPHulk) try { D.FPHulk.make(THREE, v.obj, (x, z) => terrain.heightAt(x, z), u.id); } catch (e) { console.warn('wreck damage skipped', e); }
+      if (!cmd && !st.flight && D.FPBurnGround) D.FPBurnGround.wreck(r);
     }
     remains.push(r);
     return true;

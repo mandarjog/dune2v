@@ -1784,7 +1784,8 @@ const DUST = [0.75, 0.52, 0.32];
       const smoke = cloudPool(THREE, group, 2600);
       const glow = sparkPool(THREE, group, 1400);
       const marks = trackMarks(THREE, group);
-      const craters = (D.FPCraters && D.FPCraters.create(THREE, group, marks.U)) || craterMarks(THREE, group, marks.U);
+      const dug = (D.FPCraters && D.FPCraters.create(THREE, group, marks.U)) || craterMarks(THREE, group, marks.U);
+      const craters = D.FPBurnGround ? D.FPBurnGround.host(THREE, group, marks.U, dug) : dug;
       let under = null; // what the ground is made of, known only in the ground view
       const rounds = D.FPRounds ? D.FPRounds.create(THREE, group, Object.assign({ scale: glow.U.scale }, smoke.U), windV) : null;
       const closeUp = () => !!rounds && !!under && !K.on && !K.air;
@@ -2339,7 +2340,8 @@ const DUST = [0.75, 0.52, 0.32];
         }
         strands(x, y + 1.5 * s, z, g - 0.8, 7 * s, 1.3 * sp, s, CHAR, FRAY, 0.5);
         blaze(x, y + 2.5, z, 220 * s, 0.7, 190 * (0.5 + 0.6 * Math.min(s, 2)), 1.8, 4 + 1.5 * s, 40 + 12 * Math.min(s, 2));
-        scorch(x, z, 5 * s, 60);
+        if (craters.burnt && under && !K.on && !K.air && craters.burnt(x, z, s, ground, under)) Math.random(); // keeps the old mark's draw
+        else scorch(x, z, 5 * s, 60);
         smog = Math.min(1, smog + 0.12 * s);
       }
 

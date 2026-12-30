@@ -816,6 +816,7 @@
              reflectedLight.directSpecular *= 1.0 - wetPool * 0.5;
            }`
         );
+      if (D.FPBurnGround) D.FPBurnGround.patch(sh);
     };
     return mat;
   }
