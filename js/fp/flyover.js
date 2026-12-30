@@ -580,6 +580,52 @@
   }
 
   // ---------- sky and mountains that share the same air ----------
+  // The tank view's 360 degree skies and their gathering overcast (gClouds in mood.js), seen from aloft.
+  // Spliced into the flight's copy of the sky shader. Until the panoramas arrive, and in a full
+  // sandstorm or thunderstorm, the shared sky shows as before.
+  const SKY_GLSL = `
+    uniform vec4 uSky; // x: dip of the ranges' foot (sine), y: share of the panoramas shown
+    vec3 flySky(vec3 d){
+      vec3 air = uAir + airGlow(d);
+      float h = d.y - uSky.x; // height above the foot of the ranges
+      float s = max(dot(d, sunDir), 0.0);
+      vec2 hz = normalize(d.xz + 1e-5);
+      float w = max(dot(hz, normalize(sunDir.xz + 1e-5)), 0.0);
+      float kSun = glowK * (1.0 - storm);
+      float f = w * glowK;
+      // The air lies along the foot of the ranges and sinks with it as the craft climbs.
+      // Seen from high up, more of that air stands behind the peaks.
+      float v = 1.0 - smoothstep(0.0, 0.13 + 0.03 * f * f - 0.5 * uSky.x, h);
+      v *= v;
+      vec3 c = air;
+      if (v < 1.0) {
+        // The low sky comes down with the ranges; higher up the clouds stay where the tank view has them.
+        float y = clamp(d.y - uSky.x * (1.0 - smoothstep(uSky.x, 0.32, d.y)), 0.0, 1.0);
+        vec3 q = vec3(hz.x, 0.0, hz.y) * sqrt(1.0 - y * y) + vec3(0.0, y, 0.0);
+        vec2 uv = vec2(atan(d.z, d.x) / 6.2831853 + 0.5, asin(y) / 3.1415927 + 0.5);
+        vec3 k = gClouds(q, uv);
+        // From aloft the eye rests on the lowest sky, which the panoramas hold darker than the shared one.
+        float low = 1.0 - smoothstep(0.04, 0.2, y);
+        k *= mix(vec3(1.0), mix(vec3(1.26, 1.28, 1.24), vec3(1.24, 1.18, 1.12), blend), low) * mix(vec3(1.03), vec3(1.14, 1.08, 1.02), blend);
+        if (kSun > 0.0) {
+          // The tank view's small warm sun and its glare, a little stronger against the brighter flight exposure.
+          float a2 = max(1.0 - s, 0.0);
+          float gap = smoothstep(0.05, 0.55, dot(k, vec3(0.2126, 0.7152, 0.0722)));
+          k *= mix(vec3(1.0), vec3(1.12, 1.04, 0.92), exp(-a2 * 6.0) * kSun);
+          k += mix(glow, vec3(1.0, 0.95, 0.82), 0.6) * exp(-a2 * 9000.0) * (1.6 + 1.2 * gap) * kSun;
+          k += mix(gHazeGlow.rgb, glow, 0.55) * exp(-a2 * 480.0) * 1.0 * kSun;
+          k += glow * (exp(-a2 * 42.0) * 0.2 + exp(-a2 * 6.0) * 0.08) * kSun;
+          k += gHazeGlow.rgb * (exp(-a2 * 9.0) * 0.08 + w * w * w * exp(-max(h, 0.0) * 5.0) * 0.16) * kSun;
+        }
+        c = mix(k, air, v);
+      }
+      if (storm > 0.0) {
+        c = mix(c, air * (1.0 + max(d.y, 0.0) * 0.25), storm * 0.92);
+        c += glow * glowK * smoothstep(0.3, 1.0, storm) * (pow(s, 4.0) * 0.15 + pow(s, 20.0) * 0.2) * smoothstep(0.0, 0.15, d.y);
+      }
+      if (rain > 0.005) c = mix(c, thunderhead(d, air), rain);
+      return c;
+    }`;
   let sky = null;
   function backdropFor(THREE, B, air) {
     if (sky) return sky;
@@ -601,6 +647,23 @@
         ['col = mix(col, fogCol,', 'col = mix(col, uAir + airGlow(d),'],
       ]), 'fly-horizon'),
     };
+    if (sky.sky.uniforms.gPanoK && sky.sky.fragmentShader.includes('vec3 gClouds(')) {
+      sky.sky.uniforms.uSky = { value: new THREE.Vector4() };
+      sky.sky.fragmentShader = sub(sky.sky.fragmentShader, [
+        ['void main(){', SKY_GLSL + '\n    void plainSky(){'],
+      ]) + `
+    void main(){
+      float k = uSky.y * (1.0 - smoothstep(0.5, 0.95, max(storm, rain)));
+      if (k < 1.0) plainSky();
+      if (k > 0.0) {
+        vec4 was = gl_FragColor;
+        gl_FragColor = vec4(flySky(normalize(vDir)), 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        if (k < 1.0) gl_FragColor = mix(was, gl_FragColor, k);
+      }
+    }`;
+    }
     sky.hor.uniforms.haze = { value: 0.4 };
     if (D.AirLand) {
       sky.hor.uniforms.uRange = { value: new THREE.Vector4(0, 0, 0, 1) };
@@ -751,6 +814,13 @@
       air.uFar.value.x = 1 - Math.min(1, st * 1.5 + wet * 0.6);
       if (world.outer.land) world.outer.land.U.uLandLow.value = (1 - sstep(0, 0.5, k)) * (1 - st * 0.8) * (1 - wet * 0.8);
       if (sky.hor.uniforms.uRange) { const R = sky.hor.uniforms.uRange.value; R.y = veil; R.z = k; }
+      if (sky.sky.uniforms.uSky) {
+        // Panoramas that arrive in mid-flight fade in.
+        const U = sky.sky.uniforms, now = performance.now();
+        const on = U.gPano.value && U.gPano2.value ? 1 : 0;
+        U.uSky.value.y = sky.seen ? Math.min(on, U.uSky.value.y + Math.min(0.1, (now - sky.seen) / 1000) / 1.5) : on;
+        sky.seen = now || 1;
+      }
     },
     placeSun() {
       const c = S.camera.position;
@@ -774,6 +844,7 @@
         // The ranges stand where the desert ends, so they sink below the eye as the craft climbs.
         const dip = D.AirLand.dip(c.y), R = sky.hor.uniforms.uRange.value;
         R.x = dip;
+        if (sky.sky.uniforms.uSky) sky.sky.uniforms.uSky.value.x = dip;
         R.w = 1 + 4.5 * -dip;
         hor.position.y = c.y + dip * 3750 - 60;
       }
@@ -901,6 +972,7 @@
       S.scene.add(W.ground.group, W.outer.group, layer);
       const B = backdropFor(THREE, S.backdrop, airUniforms());
       S.backdrop.sky.material = B.sky;
+      B.seen = 0;
       S.backdrop.horizon.material = B.hor;
       S.backdrop.horizon.scale.setScalar(1.25);
       if (B.hor.uniforms.uRange) S.backdrop.horizon.scale.y = 1.8;
