@@ -1004,6 +1004,7 @@
       owner.light(D.Weather.forGame(game));
       cullIn = 0;
       if (D.AirWreck) D.AirWreck.enter(THREE, { game, scene: S.scene, camera: S.camera, ground: W.ground.heightAt, fx: S.fx, sun: S.sun, hemi: S.hemi, dir });
+      if (D.AirField) D.AirField.enter(THREE, { game, scene: S.scene, camera: S.camera, terrain: W.ground, fx: S.fx, sun: S.sun, dir, units: S.units, remains: D.FP.command.handles().remains });
       return owner;
     },
 
@@ -1024,6 +1025,7 @@
       D.CmdUnits.end(dt);
       if (D.AirRoofs) D.AirRoofs.tend(THREE, game, S.buildings);
       if (D.AirWreck) D.AirWreck.update(dt);
+      if (D.AirField) D.AirField.update(dt);
       if ((cullIn -= dt) <= 0) (cullIn = 0.25), cull();
     },
 
@@ -1064,6 +1066,7 @@
       D.CmdUnits.end(0);
       if (D.AirMen) D.AirMen.leave();
       if (D.AirWreck) D.AirWreck.leave();
+      if (D.AirField) D.AirField.leave();
       if (D.AirRoofs) D.AirRoofs.leave();
       D.CmdUnits.setAir(null);
       D.CmdUnits.group().visible = false;
