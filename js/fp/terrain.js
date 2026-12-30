@@ -1353,6 +1353,24 @@
       };
       layStones();
 
+      // Broken country beyond the rim, where the rim is cliff.
+      if (D.FPEscarp) {
+        const rimAt = (x, z) => {
+          const ci = Math.max(0, Math.min(nx - 1, Math.round((x / F.TILE) * SUB)));
+          const cj = Math.max(0, Math.min(ny - 1, Math.round((z / F.TILE) * SUB)));
+          return smooth(4, 9, rise[cj * nx + ci]);
+        };
+        const outerAt = (x, z) => {
+          const out = Math.hypot(Math.max(-x, 0, x - W), Math.max(-z, 0, z - H));
+          const edge = heightAt(x, z);
+          if (out <= 0) return edge;
+          const far = fbm(x * 0.004, z * 0.004) * 10;
+          const reach = Math.min(900, span) + (200 - Math.min(900, span)) * smooth(2, 8, edge - far);
+          return edge + (far - edge) * smooth(0, reach, out);
+        };
+        for (const o of D.FPEscarp.build(THREE, W, H, outerAt, rimAt).meshes) group.add(o);
+      }
+
       // Loose stones give way to whatever is built on top of them.
       const cleared = [];
       function clearStones(x, z, hx, hz) {
