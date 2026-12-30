@@ -682,28 +682,31 @@
     const thunder = D.FPThunder ? D.FPThunder.create(THREE, group, tex, bolts.angle) : null;
     const aloft = thunder && D.FPAirThunder ? D.FPAirThunder.create(THREE, group, tex, bolts.angle) : null;
     const pour = D.FPDownpour ? D.FPDownpour.create(THREE, group, tex, bolts.angle) : null;
+    const airRain = D.FPAirRain ? D.FPAirRain.create(THREE, group, tex, bolts.angle, aloft) : null;
     const api = {
       tex, GLOOM, flash: 0, wet: false, drift: { x: 0, y: 0 },
       glass: glass.G,
-      aim: bolts.angle, thunder, aloft, pour,
+      aim: bolts.angle, thunder, aloft, pour, airRain,
       /** facing: the map bearing the camera looks along. */
       update(s, cam, terrain, mode, R, dt, facing) {
         api.flash = s.flash || 0;
-        if (!(s.rain > 0.01) && !api.wet) return void (thunder && thunder.hide(), aloft && aloft.hide(), pour && pour.hide());
+        if (!(s.rain > 0.01) && !api.wet) return void (thunder && thunder.hide(), aloft && aloft.hide(), pour && pour.hide(), airRain && airRain.hide());
         api.wet = s.rain > 0.01;
         api.drift.x += s.dir.x * 0.006 * (dt || 0);
         api.drift.y += s.dir.y * 0.006 * (dt || 0);
-        drops.update(mode === 0 ? DRY : s, cam, terrain.heightAt(cam.x, cam.z), mode, R, dt);
+        const flew = airRain && airRain.update(s, cam, terrain, mode === 1, dt);
+        drops.update(mode === 0 || flew ? DRY : s, cam, terrain.heightAt(cam.x, cam.z), mode, R, dt);
         shower.update(s, cam, terrain, mode === 0, dt, pour && pour.update(s, cam, mode === 0, dt));
         const own = thunder && thunder.update(s, mode === 0, dt, facing), up = aloft && aloft.update(s, mode === 1, dt, facing, cam, terrain);
         bolts.update(own || up ? DRY : s, cam, terrain, mode, R, facing);
         WET_U.uWetBolt.value[0] = mode === 2 ? 0 : bolts.angle.x; WET_U.uWetBolt.value[1] = mode === 2 ? -1 : bolts.angle.z;
+        if (flew) airRain.aim(s, cam);
       },
       shield(s, o, dust, dt) {
         if (s) glass.update(s, o, dust, dt);
         else glass.hide();
       },
-      reset: () => { glass.reset(); if (thunder) thunder.hide(); if (aloft) aloft.hide(); if (pour) pour.hide(); },
+      reset: () => { glass.reset(); if (thunder) thunder.hide(); if (aloft) aloft.hide(); if (pour) pour.hide(); if (airRain) airRain.hide(); },
     };
     return api;
   }

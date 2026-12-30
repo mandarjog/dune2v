@@ -347,7 +347,7 @@
     diffuseColor.rgb = oc; gE = vec3(0.0); gSh = gLand;`, D.AirLand ? D.AirLand.SINK : '');
     const loose = make('fly-loose', 'attribute vec4 st; varying vec4 vSt;', 'vSt = st;', HEAD + S.stoneHead + (D.AirLand ? D.AirLand.RIM_GLSL : ''), sb, '');
     const land = (key, vh, vb, fh, fb) => make(key, vh, vb, AIR_GLSL + 'uniform sampler2D tVeil; uniform float uVeil; uniform float uClock;' + fh, fb);
-    return { ground, stone, loose, sunk, sunkStone, outer, land };
+    return D.FPAirRain ? D.FPAirRain.dress({ ground, stone, loose, sunk, sunkStone, outer, land }, () => new THREE.MeshStandardMaterial({ roughness: 1 })) : { ground, stone, loose, sunk, sunkStone, outer, land };
   }
 
   // ---------- the desert beyond the map ----------
@@ -807,6 +807,7 @@
       if (st > 0) S.hemi.color.lerp(S.scene.fog.color, 0.6 * st);
       const wet = s.rain || 0;
       D.FPRain.shade(s, S.lit || (S.lit = D.FPRain.lights(S.THREE, S.sun, S.hemi, S.scene)), 1);
+      if (D.FPAirRain) D.FPAirRain.tend(world, S);
       const more = 1 + s.wind * 0.45 + smog * 0.7;
       const exp2 = mix(L(0.00048, 0.0007) * more + wet * 0.0009, 0.004, st);
       // Units and smoke use the plain curve, matched to the terrain's across their range.
@@ -932,6 +933,7 @@
           const probe = new THREE.Group();
           const add = (geo, m) => { const o = new THREE.Mesh(geo, m); o.receiveShadow = true; probe.add(o); };
           add(W.parts.find((P) => !P.stone).o.geometry, W.mats.ground);
+          if (D.FPAirRain) D.FPAirRain.probe(W).forEach(([g, m]) => add(g, m));
           const st = W.parts.find((P) => P.stone);
           if (st) add(st.o.geometry, W.mats.stone);
           for (const o of [W.outer.group.children[0], W.outer.group.children[W.outer.group.children.length - 1]]) add(o.geometry, o.material);
