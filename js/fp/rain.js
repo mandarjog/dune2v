@@ -361,9 +361,10 @@
     const last = new THREE.Vector3(), v = new THREE.Vector3();
     let had = false;
     return {
-      update(s, cam, terrain, on, dt) {
+      update(s, cam, terrain, on, dt, own) {
         const r = s.rain || 0, show = on && r > 0.01;
         for (const m of parts) m.visible = show;
+        if (own) parts[1].visible = false;
         if (!show) return void (had = false);
         dt = dt || 0;
         ground.follow(terrain, cam.x, cam.z);
@@ -680,19 +681,20 @@
     const drops = rainfall(THREE, group), shower = downpour(THREE, group), bolts = lightning(THREE, group), glass = windshield(THREE, group, tex);
     const thunder = D.FPThunder ? D.FPThunder.create(THREE, group, tex, bolts.angle) : null;
     const aloft = thunder && D.FPAirThunder ? D.FPAirThunder.create(THREE, group, tex, bolts.angle) : null;
+    const pour = D.FPDownpour ? D.FPDownpour.create(THREE, group, tex, bolts.angle) : null;
     const api = {
       tex, GLOOM, flash: 0, wet: false, drift: { x: 0, y: 0 },
       glass: glass.G,
-      aim: bolts.angle, thunder, aloft,
+      aim: bolts.angle, thunder, aloft, pour,
       /** facing: the map bearing the camera looks along. */
       update(s, cam, terrain, mode, R, dt, facing) {
         api.flash = s.flash || 0;
-        if (!(s.rain > 0.01) && !api.wet) return void (thunder && thunder.hide(), aloft && aloft.hide());
+        if (!(s.rain > 0.01) && !api.wet) return void (thunder && thunder.hide(), aloft && aloft.hide(), pour && pour.hide());
         api.wet = s.rain > 0.01;
         api.drift.x += s.dir.x * 0.006 * (dt || 0);
         api.drift.y += s.dir.y * 0.006 * (dt || 0);
         drops.update(mode === 0 ? DRY : s, cam, terrain.heightAt(cam.x, cam.z), mode, R, dt);
-        shower.update(s, cam, terrain, mode === 0, dt);
+        shower.update(s, cam, terrain, mode === 0, dt, pour && pour.update(s, cam, mode === 0, dt));
         const own = thunder && thunder.update(s, mode === 0, dt, facing), up = aloft && aloft.update(s, mode === 1, dt, facing, cam, terrain);
         bolts.update(own || up ? DRY : s, cam, terrain, mode, R, facing);
         WET_U.uWetBolt.value[0] = mode === 2 ? 0 : bolts.angle.x; WET_U.uWetBolt.value[1] = mode === 2 ? -1 : bolts.angle.z;
@@ -701,7 +703,7 @@
         if (s) glass.update(s, o, dust, dt);
         else glass.hide();
       },
-      reset: () => { glass.reset(); if (thunder) thunder.hide(); if (aloft) aloft.hide(); },
+      reset: () => { glass.reset(); if (thunder) thunder.hide(); if (aloft) aloft.hide(); if (pour) pour.hide(); },
     };
     return api;
   }

@@ -123,7 +123,7 @@
     const W = D.FPRain;
     loadBedRelief(THREE, T.rock.nor);
     mat.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, W.wetU, pits, D.FPShadows && D.FPShadows.hullU, {
+      Object.assign(sh.uniforms, W.wetU, pits, D.FPDownpour && D.FPDownpour.soakU, D.FPShadows && D.FPShadows.hullU, {
         tSand: { value: T.dsand.diff },
         nSand: { value: T.dsand.nor },
         tGrain: { value: T.sand.diff },
@@ -196,7 +196,7 @@
             return (dot(c, vec3(0.333)) - 0.196) / 0.079;
           }
           ${W.wetGLSL}
-          float wetCloud = 1.0;
+          float wetCloud = 1.0;${D.FPDownpour ? D.FPDownpour.soakHead : ''}
           uniform vec4 uPits[${PITS}]; uniform vec4 uPitBox;
           float pitAt(vec2 p) {
             float k = 0.0;
@@ -725,7 +725,7 @@
              }
              gNrm = normalize(mix(gNrm, vec3(0.0, 0.0, 1.0), wetPool * 0.85));
              gRough = mix(gRough, mix(0.88, 0.62, hard), wet * 0.8);
-             gRough = mix(gRough, 0.4, wetPool);
+             gRough = mix(gRough, 0.4, wetPool);${D.FPDownpour ? D.FPDownpour.soakBody : ''}
            }
            diffuseColor.rgb *= col;`
         )
@@ -803,7 +803,7 @@
              vec3 film = wetSky(V, wetN, 0.7) * wetSheen * 1.3;
              vec3 pool = (wetSky(V, wetN, 0.15) * 1.1 + uWetSky.rgb * 0.1) * wetCloud;
              vec3 add = mix(film, pool, wetPool);
-             add += uWetSky.rgb * wetRing * wetPool * 0.5 * (1.0 + uWet.w * 2.0);
+             add += uWetSky.rgb * wetRing * wetPool * 0.5 * (1.0 + uWet.w * 2.0);${D.FPDownpour ? 'vec3 soakN = pn;' + D.FPDownpour.soakLight : ''}
              reflectedLight.indirectSpecular = reflectedLight.indirectSpecular * (1.0 - wetPool * 0.6) + add;
              reflectedLight.directSpecular *= 1.0 - wetPool * 0.5;
            }`
