@@ -2852,6 +2852,7 @@
         f.crashed = true;
         f.lostFor = Math.max(f.lostFor, 1.6);
         fx.explode(new THREE.Vector3(f.x, f.y, f.z), 1.4);
+        if (D.FPFlakFx) D.FPFlakFx.crash(f);
         D.FPAudio.explode({ x: f.x, y: f.y, z: f.z }, 1.8);
         st.shake = 1;
       }
@@ -2893,6 +2894,7 @@
     // The sight looks out from the nose, clear of the craft.
     const nose = st.cockpit || zooming();
     craft.visible = !nose && !f.crashed;
+    if (f.lost && D.FPFlakFx) D.FPFlakFx.pose(f, craft, dt);
     craft.updateMatrixWorld(true);
 
     if (nose) {
@@ -3027,14 +3029,15 @@
       s.from = { x: m.x, y: m.y, z: m.z };
       const dir = new THREE.Vector3(s.to.x - m.x, s.to.y - m.y, s.to.z - m.z).normalize();
       fx.muzzle(m, dir, s.kind, !!(v && v.info && v.info.infantry));
+      if (D.FPFlakFx) D.FPFlakFx.fire(s, v);
       if (v && !s.tower) v.kick = 1;
       D.FPAudio.shot(s.kind, nearEar(m, 0.4), false);
     }
     for (const s of r.landed) {
-      const p = s.to;
-      if (s.kind === 'bullet') { if (s.hit && fx.ping) fx.ping(p); }
+      const p = s.to, shown = D.FPFlakFx && D.FPFlakFx.land(s);
+      if (s.kind === 'bullet') { if (!shown && s.hit && fx.ping) fx.ping(p); }
       else if (fx.flak) {
-        fx.flak(p, (s.kind === 'rocket' ? 0.6 : s.heavy ? 1.3 : 1) * (s.hit ? 0.6 : 1), s.hit);
+        if (!shown) fx.flak(p, (s.kind === 'rocket' ? 0.6 : s.heavy ? 1.3 : 1) * (s.hit ? 0.6 : 1), s.hit);
         D.FPAudio.explode(nearEar(p, 0.5), s.kind === 'rocket' ? 0.3 : 0.6);
         if (!s.hit) st.shake = Math.max(st.shake, 0.3);
       }
@@ -3053,7 +3056,7 @@
       S.rounds.length = 0;
       if (st.cockpit) st.camPos = null;
       st.cockpit = false; st.zoomOn = st.zoomHeld = false;
-      if (fx.flak) fx.flak(f, 1.2, true);
+      if (!(D.FPFlakFx && D.FPFlakFx.down(f)) && fx.flak) fx.flak(f, 1.2, true);
       D.FPAudio.explode(nearEar(f, 0.3), 1.8);
       st.shake = 1;
       showThreat(3);
@@ -3069,6 +3072,7 @@
   }
 
   function trailSmoke(f, k, dt) {
+    if (D.FPFlakFx && D.FPFlakFx.trail(k)) return;
     if (!fx.skyTrail || st.cockpit) return;
     const d = F().dir(f.heading);
     st.trail = (st.trail || 0) + dt * (14 + Math.min(30, f.speed));
@@ -3081,6 +3085,7 @@
 
   const flakAt = { x: 0, y: 0, z: 0 };
   function drawFlak() {
+    if (D.FPFlakFx && D.FPFlakFx.draws()) return;
     for (const s of st.flak.rounds) {
       D.FPFlak.at(s, flakAt);
       fx.shell(s.id, flakAt, s.heavy || s.kind === 'rocket');
@@ -3299,6 +3304,7 @@
       craft.wings = craft.children.filter((c) => c.name === 'wing');
       scene.add(craft);
       openView('ornithopter');
+      if (D.FPFlakFx) D.FPFlakFx.begin(st.flak && { THREE, fx, camera, craft, st, ground: terrain.heightAt });
       if (sky && prelink.later) prelink.later(scene, { fx, game, air: true, buildings });
       els.hud.classList.add('flying');
       els.exit.textContent = 'Land';
@@ -3335,6 +3341,7 @@
         if (st.map === game.map && !st.flight.lost) D.FPFlight.park(game, st.flight);
         if (st.map === game.map && st.flight.lost && !reason) reason = lostText(st.flight);
         st.flak = null;
+        if (D.FPFlakFx) D.FPFlakFx.end();
         showThreat(0);
         els.hurt.style.opacity = 0;
         if (markers) markers.visible = false;
@@ -3580,6 +3587,7 @@
         st.hurt = Math.max(0, st.hurt - dt * 2);
         els.hurt.style.opacity = st.hurt.toFixed(2);
         syncShells(alpha);
+        if (D.FPFlakFx) D.FPFlakFx.update(dt, Math.max(0.25, Math.min(3, Number(game.speedMult) || 1)));
         updateWeather(dt);
         fx.update(dt);
         const f = st.flight;
