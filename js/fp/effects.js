@@ -650,7 +650,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
         const aloft = !!AIR && !!K.air && !K.on && !!U.blast.value && !!U.wisps.value && U.airOn.value > 0;
         for (let i = 0; i < n; i++) if (list[i].age >= 0) {
           const p = list[i];
-          if (p.lane && p.lane !== (this.gun && (this.near || K.air) && !K.on ? 2 : 1) && !(p.tank && this.oldTank) && !(p.woke && this.oldWake)) continue;
+          if (p.lane && p.lane !== (this.gun && (this.near || K.air) && !K.on ? 2 : 1) && !(p.tank && this.oldTank) && !(p.woke && this.oldWake) && !(p.vented && this.oldVent)) continue;
           order[shown] = p; keys[shown] = aloft ? AIR.key(p) : p.key;
           // The hottest lobes show through the ones around them.
           if (front && p.lobe > 0 && p.hub[4] && p.age < p.burn * p.hub[3]) {
@@ -1852,6 +1852,7 @@ const DUST = [0.75, 0.52, 0.32];
       const plume = PLUME && gunfire && fires ? PLUME.create({ wind: windV, budget, out: smoke.flames }) : null;
       let airPlume = null; // js/fp/airhurt.js
       let airDust = null; // js/fp/airdust.js
+      let airBase = null; // js/fp/airbase.js
       const plumeOn = () => !!plume && !PLUME.off && !!PLUME.tex && breachOn();
       const stacks = plume && D.FPStacks ? D.FPStacks.create({ wind: windV, budget, out: smoke.flames, sun: smoke.U.sunCol.value }) : null; // js/fp/stacks.js
       const columns = COLUMN && fires ? COLUMN.create({ wind: windV, budget, out: smoke.flames, clock: () => clock }) : null; // js/fp/column.js
@@ -2766,6 +2767,16 @@ const DUST = [0.75, 0.52, 0.32];
           if (host) { host.wind = windV; host.budget = budget; }
           return true;
         },
+        /** js/fp/airbase.js: chimney smoke and harvester dust seen from the ornithopter. */
+        airBase(host) {
+          if (host === undefined) return !!airBase && airGunOn() && airBase.on();
+          if (!STACK || !WAKE || !plume || !airGuns) return false;
+          airBase = host;
+          smoke.oldVent = false;
+          if (host) { host.wind = windV; host.budget = budget; host.sun = smoke.U.sunCol.value; }
+          else { let n = 0; for (const f of smoke.flames) if (!f.stack && !f.dust) smoke.flames[n++] = f; smoke.flames.length = n; }
+          return true;
+        },
         /** js/fp/airhurt.js: plumes seen from the ornithopter, drawn among the smoke. */
         airPlume(host) {
           if (host === undefined) return !!plume && airGunOn() && !!PLUME.tex;
@@ -2801,6 +2812,7 @@ const DUST = [0.75, 0.52, 0.32];
 
         /** Thin works smoke from a chimney. */
         vent(x, y, z, k) {
+          if (airBase && !lane && api.airBase()) { const n0 = smoke.list.length; forInset(() => api.vent(x, y, z, k)); for (let i = n0; i < smoke.list.length; i++) smoke.list[i].vented = true; return; }
           if (Math.random() > budget()) return;
           cloud(x + rnd(0.4), y, z + rnd(0.4), { vx: rnd(0.5), vy: rr(2, 3), vz: rnd(0.5), drag: 0.4, rise: 0.6, life: rr(4, 6), s0: 1.5, s1: 7 * k, a: 0.2, c0: GREY, c1: GREY2, fin: 0.5, g: y - 8 });
         },
@@ -3495,6 +3507,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (columns && columns.busy) { if (columnOn()) columns.update(dt, cam); else columns.clear(); }
           if (stacks && stacks.busy) { if (plumeOn() && !D.FPStacks.off) stacks.update(dt, cam); else stacks.clear(); }
           if (airPlume && K.air && !K.on && api.airPlume()) { smoke.U.plumeTex.value = PLUME.tex; smoke.U.plumeFire.value = PLUME.fireTex; smoke.oldTank = !!airPlume.old; airPlume.update(dt, cam, smoke.flames); }
+          if (airBase && K.air && !K.on && api.airBase()) { smoke.U.dustTex.value = WAKE.tex; airBase.update(dt, cam, smoke.flames); smoke.oldVent = !!airBase.old; }
           if (airDust && K.air && !K.on && api.airDust()) { smoke.U.dustTex.value = WAKE.tex; airDust.update(dt, cam, smoke.flames); smoke.oldWake = !!airDust.old; }
           if (trail) { if (trailOn()) { smoke.U.trailTex.value = TRAIL.tex; smoke.oldWake = !!TRAIL.plain; if (trail.busy) trail.update(dt, cam); if (TRAIL.plain) { let n = 0; for (const f of smoke.flames) if (!f.trail) smoke.flames[n++] = f; smoke.flames.length = n; } } else if (trail.busy) trail.clear(); }
           if (spiceDust && spiceDust.busy) { if (trailOn() && !SPICE.off) spiceDust.update(dt, cam); else spiceDust.clear(); }
@@ -3582,6 +3595,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (spiceDust) spiceDust.clear();
           if (airPlume) airPlume.clear();
           if (airDust) airDust.clear();
+          if (airBase) airBase.clear();
           if (arms) arms.clear();
           if (airGuns) airGuns.clear();
           if (airRounds) airRounds.clear();
