@@ -708,6 +708,7 @@
     world.outer.tex.dispose();
     if (world.outer.land) world.outer.land.mat.dispose();
     if (world.outer.escarp) world.outer.escarp.mat.dispose();
+    if (world.rock) D.AirRock.dispose(world.rock);
     for (const m of Object.values(world.mats)) if (m.dispose) m.dispose();
     for (const t of world.tex) t.dispose();
     world = null;
@@ -747,6 +748,7 @@
       return { o, box: o.geometry.boundingBox.clone(), mat: o.material, depth: o.customDepthMaterial, cast: o.castShadow, stone: o.material === ground.kit.stone };
     });
     world = { ground, map, U, mats, outer, parts, veil, tamed, veilNow: new Float32Array(map.width * map.height), tex: [tVeil, tF, tG].concat(tRel !== G.tRel.value ? [tRel] : [], outer.land ? [outer.land.tex] : [], outer.escarp ? [outer.escarp.tex] : [], tamed ? [tamed.drop] : []), ms: performance.now() - t0 };
+    if (D.AirRock) world.rock = D.AirRock.build(THREE, world);
     return world;
   }
 
@@ -832,6 +834,7 @@
       air.uFar.value.x = 1 - Math.min(1, st * 1.5 + wet * 0.6);
       if (world.outer.land) world.outer.land.U.uLandLow.value = (1 - sstep(0, 0.5, k)) * (1 - st * 0.8) * (1 - wet * 0.8);
       if (sky.hor.uniforms.uRange) { const R = sky.hor.uniforms.uRange.value; R.y = veil; R.z = k; }
+      if (world.rock) D.AirRock.light(k, st + wet);
       if (sky.sky.uniforms.uSky) {
         // Panoramas that arrive in mid-flight fade in.
         const U = sky.sky.uniforms, now = performance.now();
@@ -943,6 +946,7 @@
           if (D.AirYard) D.AirYard.probe(W).forEach(([g, m]) => add(g, m));
           const st = W.parts.find((P) => P.stone);
           if (st) add(st.o.geometry, W.mats.stone);
+          if (W.rock) D.AirRock.probe(W.rock).forEach(([g, m]) => add(g, m));
           for (const o of [W.outer.group.children[0], W.outer.group.children[W.outer.group.children.length - 1]]) add(o.geometry, o.material);
           if (W.outer.land && W.outer.land.group.children[0]) probe.add(new THREE.Mesh(W.outer.land.group.children[0].geometry, W.outer.land.mat));
           if (W.outer.escarp && W.outer.escarp.group.children[0]) probe.add(new THREE.Mesh(W.outer.escarp.group.children[0].geometry, W.outer.escarp.mat));
@@ -993,6 +997,7 @@
       }
       K.far.visible = false;
       S.scene.add(W.ground.group, W.outer.group, layer);
+      if (W.rock) D.AirRock.enter(W.rock, S.scene, S.camera);
       const B = backdropFor(THREE, S.backdrop, airUniforms());
       S.backdrop.sky.material = B.sky;
       B.seen = 0;
@@ -1051,6 +1056,7 @@
       if (D.AirRuts) D.AirRuts.update(dt);
       if (D.AirYard) D.AirYard.update(dt);
       if ((cullIn -= dt) <= 0) (cullIn = 0.25), cull();
+      if (world.rock) D.AirRock.update(dt, sunX, sunZ);
     },
 
     /** Undress the ground for a moment so the command camera can look at it. Call the result to dress it again. */
@@ -1089,6 +1095,7 @@
       W.ground.U.uFogOn.value = saved.fog;
       D.CmdUnits.end(0);
       if (D.AirGust) D.AirGust.leave();
+      if (W.rock) D.AirRock.leave();
       if (D.AirSink) D.AirSink.leave();
       if (D.AirMen) D.AirMen.leave();
       if (D.AirWreck) D.AirWreck.leave();

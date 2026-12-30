@@ -1335,6 +1335,7 @@
         P.arr.fill(0, P.start * 3, (P.start + P.n) * 3);
         P.attr.addUpdateRange(P.start * 3, P.n * 3);
         P.attr.needsUpdate = true;
+        if (D.AirRock) D.AirRock.clear(kit, P);
       }
     }
     let sig = -1;
