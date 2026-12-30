@@ -675,8 +675,8 @@
         // A vehicle destroyed that leaves no hull behind leaves no mark either.
         return s === 1.4;
       },
-      crater(x, z, r, cell) {
-        const p = { x, z, r: r * (cell === 3 ? 0.45 : 0.42), t: clock };
+      crater(x, z, r, cell, age) {
+        const p = { x, z, r: r * (cell === 3 ? 0.45 : 0.42), t: clock - (age || 0) };
         craters.push(p);
         if (craters.length > 48) craters.shift();
         for (const c of marks) if (c) link(c, p);
@@ -764,7 +764,7 @@
     api.sys = sys;
     const { prepare, add, update, erase, clear } = craters;
     craters.prepare = function () { sys.prepare(); return prepare.apply(craters, arguments); };
-    craters.add = function (x, z, r, cell) { sys.crater(x, z, r, cell); return add.apply(craters, arguments); };
+    craters.add = function (x, z, r, cell, ground, age) { sys.crater(x, z, r, cell, age); return add.apply(craters, arguments); };
     craters.update = function (dt, cam) { const o = update.apply(craters, arguments); sys.update(dt, cam); return o; };
     craters.erase = function (x, z, r) { sys.erase(x, z, r); return erase.apply(craters, arguments); };
     craters.clear = function () { sys.clear(); return clear.apply(craters, arguments); };

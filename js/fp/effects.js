@@ -3599,6 +3599,7 @@ const DUST = [0.75, 0.52, 0.32];
       const shells = new Map();
       const plain = { muzzle: api.muzzle, impact: api.impact };
       plain.wallHit = api.wallHit; plain.burn = api.burn; plain.fume = api.fume; plain.wake = api.wake; plain.tread = api.tread; plain.sandKick = api.sandKick; plain.dirt = api.dirt;
+      if (D.FPAftermath) api.kept = D.FPAftermath.lend(api, { THREE, craters, BEDS, smoke, fires, fuel, columns, columnOn, wind: windV, marks, ruts, layRuts, view: () => ({ cam, ground, under: !K.on && !K.air ? under : null }) });
       return api;
     },
   };

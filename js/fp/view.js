@@ -1687,6 +1687,7 @@
   }
 
   function clearRemains() {
+    if (D.FPAftermath) D.FPAftermath.leave(game, remains);
     for (const r of remains) scene.remove(r.v.obj);
     remains.length = 0;
     if (D.FPWrecks) D.FPWrecks.clear();
@@ -2090,6 +2091,7 @@
         units.delete(id);
       }
     }
+    if (D.FPAftermath && me && !cmd && !st.flight) D.FPAftermath.frame(game, me, dt);
     updateRemains(dt);
     if (D.FPWrecks) D.FPWrecks.sync(game, !cmd && st.active && !st.flight ? me : null, remains);
   }
@@ -3248,6 +3250,7 @@
       camera.position.copy(v.obj.position);
       if (v.info.nation) cabin.load(v.info.nation).catch(() => {});
       if (prelink.later) prelink.later(scene, { fx, game, ground: true, terrain, unit: v.obj, extra: els.targetRing, buildings, units, cabin });
+      if (D.FPAftermath) D.FPAftermath.enter(game, u, D.FP.command.handles());
       toast('Driving ' + entityName(u));
       D.FPVoice.say('enter', true);
       return Promise.resolve(true);
@@ -3513,6 +3516,7 @@
 
     /** Called right before each simulation tick. */
     beforeTick() {
+      if (D.FPAftermath) D.FPAftermath.watch(game);
       if (!st.active && !cmd) return;
       const u = st.flight || cmd ? null : pilot();
       if (u) {
@@ -3535,6 +3539,7 @@
     frame(dt, alpha) {
       if (game.ornithopter && !st.flight && game.phase === 'playing' && D.FPFlak && D.FPFlak.rest(game, Math.min(dt, 0.25))) D.Game.pushMessage(game, 'A new ornithopter is ready.');
       syncAvailability();
+      if (D.FPAftermath) D.FPAftermath.watch(game, dt);
       if (!st.active) {
         if (D.Command) D.Command.tick(dt, alpha);
         return false;

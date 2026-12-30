@@ -213,7 +213,7 @@
         vy: (3.25 + rnd(0.75) * j * mix(1, 0.8, join) + wander(t, ph + 80) * 0.4 * co) * (0.7 + k * 0.6),
         rise: 0.6 + 0.9 * k, age: 0, ref, life: ref * (T.life / 8.5) * (1 + wander(t, ph + 9) * 0.04),
         s0: 0.9 + k * 0.9, s1: (4 + k * 13) * (1.025 + rnd(0.225) * j + wander(t * 1.6, ph + 20) * 0.3 * co),
-        a0: 0.36 + 0.3 * k, every, sparse: 1 - smooth(0.55, 0.95, C.share), mass: share * every * (1 / (0.16 + (1 - k) * 0.2 + 0.01)),
+        a0: 0.36 + 0.3 * k, every, ease: C.r.ease >= 0.5 ? 1 : 0, sparse: 1 - smooth(0.55, 0.95, C.share), mass: share * every * (1 / (0.16 + (1 - k) * 0.2 + 0.01)),
         c0, c1, fin: mix(0.35, 0.45, big), heat: fire ? 0 : 0.75 * big, F: fire && big > 0.5 ? C.fire : null,
         g: C.g, rot: rand() * TAU, spin: rnd(0.3), tex: Math.floor(rand() * 4), seed: rand(), born: C.t,
         r: 0, gr: 0, b: 0, a: 0, size: 1, wear: 0, hot: 0, len: 1, ax: 0, ay: 1, az: 0, join: 0, fray: 0, ox: 0.5, oy: 0.5, key: 0,
@@ -240,7 +240,7 @@
         const q = N[i];
         const t = Math.min(1, q.age / q.ref), u = q.age / q.life;
         // Higher up every other parcel melts into its neighbours.
-        const odd = q.id & 1, thin = smooth(T.thin, T.thin + 0.2, t) * q.sparse;
+        const odd = q.id & 1, thin = Math.max(smooth(T.thin, T.thin + 0.2, t) * q.sparse, q.ease ? smooth(0.12, 0.32, t) : 0);
         const keep = odd ? 1 - thin : 1;
         if (keep <= 0) continue;
         const join = Math.max(far, q.sparse);
@@ -271,6 +271,7 @@
         const mass = q.mass * (odd ? keep : 1 + thin * 1.3) * mix(T.gain, T.gainFar * mix(1.35, 0.85, smooth(0.05, 0.6, t)), join) / Math.pow(len, 0.8);
         // Share out optical depth, so many thin parcels cover what few thick ones did.
         q.a = mass >= 1 ? Math.min(1, base * mass) : 1 - Math.pow(1 - Math.min(0.98, base), mass);
+        if (q.ease && !odd && thin > 0 && mass >= 1) q.a = mix(Math.min(1, base * mass / (1 + thin * 1.3)), Math.max(base, 1 - Math.pow(1 - Math.min(0.98, base), mass)), thin);
         if (q.F) {
           const F = q.F, kk = clamp01(1 - (q.y - F.vents[0].at.y - 0.5) / 5.5);
           q.hot = -0.07 * kk * kk * Math.min(1.6, F.light) * F.on;

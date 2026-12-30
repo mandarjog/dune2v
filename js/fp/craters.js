@@ -547,8 +547,11 @@
         }
       },
       prepare() { if (!begun) { begun = true; setTimeout(run, 100); } },
-      add(x, z, r, cell, ground) {
+      get ready() { return !!U.relief.value; },
+      /** `age`: seconds since it was dug, for one laid down again (js/fp/aftermath.js). */
+      add(x, z, r, cell, ground, age) {
         run(true);
+        const born = age > 0 ? U.time.value - age : U.time.value;
         const n = laid % MAX, a = Math.random() * TAU, c = Math.cos(a), s = Math.sin(a);
         const set = PICK[cell] || PICK[0];
         let kind = set[Math.floor(rnd() * set.length)];
@@ -564,12 +567,12 @@
           const lu = u * st * k, lw = w * mir * k;
           const px = x + (lu * c - lw * s) * r, pz = z + (lu * s + lw * c) * r;
           pos[v * 3] = px; pos[v * 3 + 1] = ground(px, pz) + 0.01; pos[v * 3 + 2] = pz;
-          mark[v * 4] = u; mark[v * 4 + 1] = w; mark[v * 4 + 2] = U.time.value; mark[v * 4 + 3] = kind;
+          mark[v * 4] = u; mark[v * 4 + 1] = w; mark[v * 4 + 2] = born; mark[v * 4 + 3] = kind;
           turn[v * 4] = c; turn[v * 4 + 1] = s; turn[v * 4 + 2] = laid; turn[v * 4 + 3] = 1;
           form[v * 4] = st; form[v * 4 + 1] = mir; form[v * 4 + 2] = n; form[v * 4 + 3] = r;
         }
         for (const at of attrs) { at.addUpdateRange(n * V * at.itemSize, V * at.itemSize); at.needsUpdate = true; }
-        const me = { x, z, r, st, mir, c, s, kind, t: U.time.value, n: laid, k: 0, d: 0, over: [] };
+        const me = { x, z, r, st, mir, c, s, kind, t: born, n: laid, k: 0, d: 0, over: [] };
         const rim = r * KINDS[kind].R * (KINDS[kind].rock ? 1.6 : 1);
         for (let o = 0; o < MAX; o++) {
           const old = spots[o];
@@ -587,7 +590,7 @@
         writeCuts(n);
         cut();
         laid++;
-        last = U.time.value;
+        last = age > 0 ? Math.max(laid > 1 ? last : -1e9, born) : U.time.value;
         U.laid.value = laid;
         geo.setDrawRange(0, Math.min(MAX, laid) * I);
         mesh.visible = true;
@@ -608,7 +611,7 @@
         if (was || mesh.visible) wipe(cam);
       },
       clear() {
-        laid = 0; U.laid.value = 0; spots.length = 0; going.length = 0;
+        laid = 0; last = -1e9; U.laid.value = 0; spots.length = 0; going.length = 0;
         cutData.fill(0); cuts.needsUpdate = true;
         geo.setDrawRange(0, 0);
         mesh.visible = false;
