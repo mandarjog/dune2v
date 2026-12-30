@@ -62,11 +62,13 @@
     return rows;
   }
 
-  function buildHide() {
+  function* buildHide() {
     const rows = profile(), n = rows.length * W;
     const P = new Float32Array(n * 3), N = new Float32Array(n * 3), col = new Float32Array(n * 3), uv = new Float32Array(n * 2), info = new Float32Array(n * 3);
     const H = new Float32Array(n);
-    rows.forEach((row, j) => {
+    for (let j = 0; j < rows.length; j++) {
+      const row = rows[j];
+      if (j % 8 === 7) yield;
       const s = Math.max(0, row.s);
       for (let i = 0; i <= SIDES; i++) {
         const a = ((i % SIDES) / SIDES) * TAU, k = j * W + i;
@@ -90,10 +92,12 @@
         H[k] = h;
         P[k * 3] = Math.cos(a) * rad; P[k * 3 + 1] = Math.sin(a) * rad; P[k * 3 + 2] = d;
       }
-    });
+    }
     const idx = [];
     let len = 0;
-    rows.forEach((row, j) => {
+    for (let j = 0; j < rows.length; j++) {
+      const row = rows[j];
+      if (j % 8 === 7) yield;
       if (j) len += Math.hypot(row.s - rows[j - 1].s, (row.r - rows[j - 1].r) * R0);
       for (let i = 0; i <= SIDES; i++) {
         const m = i % SIDES, k = j * W + i, o = k * 3, a = (m / SIDES) * TAU;
@@ -113,7 +117,7 @@
         info[o] = row.s; info[o + 1] = inner; info[o + 2] = sat(H[k] * 0.5 + 0.5);
         if (j < rows.length - 1 && i < SIDES) idx.push(k, k + 1, k + W, k + 1, k + W + 1, k + W);
       }
-    });
+    }
     return { rows, n, P, N, col, uv, info, idx };
   }
 
@@ -161,13 +165,22 @@
     return { list, n: uv.length / 3, uv: new Float32Array(uv), idx };
   }
 
-  function resources() {
+  let building = null;
+  function resources(budget) {
     if (kit) return kit;
-    const T = D.FPAssets.tex.worm;
-    kit = { hide: buildHide(), teeth: buildTeeth(), falls: buildFalls(), T };
-    kit.hide.X = flex(kit.hide.P);
-    kit.teeth.X = flex(kit.teeth.P);
+    if (!building) building = build();
+    const t0 = budget ? performance.now() : 0;
+    while (!building.next().done) if (budget && performance.now() - t0 > budget) return null;
+    building = null;
     return kit;
+  }
+  function* build() {
+    const T = D.FPAssets.tex.worm;
+    const k = { hide: yield* buildHide(), teeth: buildTeeth(), falls: buildFalls(), T };
+    yield;
+    k.hide.X = flex(k.hide.P);
+    k.teeth.X = flex(k.teeth.P);
+    kit = k;
   }
 
   /** Hide material: darker and rougher than the sand, caked where it meets the ground. */
@@ -823,11 +836,21 @@
       for (const v of worms.values()) if (v.b) freeBody(v);
       worms.clear();
       falls.length = 0;
-      for (const b of spare) dropBody(b);
-      spare.length = 0;
+      // Spares outlive a change of view, so their shaders are compiled once.
       ground = null;
       if (g) g.setPits([]);
       D.FP.debug().fx.churn?.([]);
+    },
+
+    /** Get a body ready ahead of the first worm. Returns it, hidden and pooled, once built. */
+    prepare(g, budget) {
+      if (!g || !g.U || !resources(budget)) return null;
+      for (const v of worms.values()) if (v.b) return v.b.o;
+      ground = g;
+      const b = takeBody(g);
+      b.o.visible = false;
+      freeBody({ b });
+      return b.o;
     },
 
     debug: () => [...worms.values()],

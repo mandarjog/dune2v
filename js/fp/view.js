@@ -2977,6 +2977,7 @@
       v.obj.rotation.set(0, F().yaw(u.facing), 0);
       camera.position.copy(v.obj.position);
       if (v.info.nation) cabin.load(v.info.nation).catch(() => {});
+      if (prelink.later) prelink.later(scene, { fx, game, ground: true, terrain, unit: v.obj, extra: els.targetRing });
       toast('Driving ' + entityName(u));
       D.FPVoice.say('enter', true);
       return Promise.resolve(true);
@@ -3384,6 +3385,9 @@
         return { THREE, scene, camera, renderer, composer, ao, sun, hemi, grade, backdrop, weather, fx, units, buildings, breeze, state: st, canvas: els.canvas, pass: composer.passes[0] };
       },
       mood: () => ({ mood, sunDir, k: moodK }),
+      later(S) {
+        if (cmd && prelink.later) prelink.later(scene, Object.assign({ fx, game, weather: weather.group }, S));
+      },
       drop() {
         if (!cmd) return;
         clearEntities();

@@ -79,13 +79,15 @@
    * Precompute the unrolled hide. Each vertex is (a, b, c): across, up, and tailward.
    * a × b = c, so triangles wound (i, i + 1, next row) face outward.
    */
-  function buildHide() {
+  function* buildHide() {
     const rows = profile();
     const n = rows.length * W;
     const P = new Float32Array(n * 3);
     const H = new Float32Array(n);
     const info = new Float32Array(n * 4); // distance from the lip, segment phase, inside, relief
-    rows.forEach((row, j) => {
+    for (let j = 0; j < rows.length; j++) {
+      const row = rows[j];
+      if (j % 8 === 7) yield;
       const d = Math.max(0, row.d);
       for (let s = 0; s <= SIDES; s++) {
         const i = j * W + s;
@@ -122,14 +124,16 @@
         H[i] = h;
         info.set([row.d, ph, row.inner, clamp01(h * 0.9 + 0.5)], i * 4);
       }
-    });
+    }
 
     const N = new Float32Array(n * 3);
     const uv = new Float32Array(n * 2);
     const col = new Float32Array(n * 3);
     const idx = [];
     let vlen = 0;
-    rows.forEach((row, j) => {
+    for (let j = 0; j < rows.length; j++) {
+      const row = rows[j];
+      if (j % 8 === 7) yield;
       if (j) vlen += Math.hypot(row.d - rows[j - 1].d, (row.r - rows[j - 1].r) * RADIUS);
       const j0 = Math.max(0, j - 1) * W;
       const j1 = Math.min(rows.length - 1, j + 1) * W;
@@ -156,12 +160,12 @@
         col.set([k * (1 + row.inner * 0.05), k * (1 - row.inner * 0.15), k * (1 - row.inner * 0.25)], i * 3);
         if (j < rows.length - 1 && s < SIDES) idx.push(i, i + 1, i + W, i + 1, i + W + 1, i + W);
       }
-    });
+    }
     return { rows, n, P, N, uv, col, info, idx };
   }
 
   /** Tileable fractal noise in four independent channels. */
-  function noiseTexture(THREE) {
+  function* noiseTexture(THREE) {
     const S = 256;
     const data = new Uint8Array(S * S * 4);
     const rnd = seeded(91);
@@ -180,9 +184,10 @@
             acc[y * S + x] += (top + (bot - top) * ty) * amp;
           }
         }
+        yield;
       }
       let lo = Infinity, hi = -Infinity;
-      for (const q of acc) (lo = Math.min(lo, q)), (hi = Math.max(hi, q));
+      for (let i = 0; i < acc.length; i++) { const q = acc[i]; lo = Math.min(lo, q); hi = Math.max(hi, q); }
       for (let i = 0; i < acc.length; i++) data[i * 4 + ch] = clamp01(((acc[i] - lo) / (hi - lo) - 0.5) * 1.5 + 0.5) * 255;
     }
     const tex = new THREE.DataTexture(data, S, S);
@@ -273,13 +278,14 @@
   }
 
   /** Concentric rings of hooked teeth in the head frame: lip at z = 0, throat toward +z. */
-  function buildTeeth(THREE) {
+  function* buildTeeth(THREE) {
     const rnd = seeded(5);
     const pos = [];
     const col = [];
     // Slightly stouter teeth in front, finer bristles behind them.
     const rings = [[1.7, 84, 2.6, 1.35], [2.6, 96, 2.9, 1.2], [3.6, 100, 2.9, 1.05], [4.7, 90, 2.8, 1], [6.1, 82, 2.5, 1], [7.6, 70, 2.1, 1], [9.1, 56, 1.6, 1], [10.6, 44, 1.2, 1]];
     for (const [depth, count, size, heft] of rings) {
+      yield;
       const shade = Math.pow(1 - smooth(1, 11, depth), 1.5);
       for (let i = 0; i < count; i++) {
         const a = ((i + rnd()) / count) * TAU;
@@ -655,10 +661,20 @@
     });
   }
 
-  function resources(THREE) {
+  let building = null;
+  /** Build the shared resources; with a budget in ms, stop partway and return null. */
+  function resources(THREE, budget) {
     if (shared) return shared;
+    if (!building) building = build(THREE);
+    const t0 = budget ? performance.now() : 0;
+    while (!building.next().done) if (budget && performance.now() - t0 > budget) return null;
+    building = null;
+    return shared;
+  }
+
+  function* build(THREE) {
     const T = D.FPAssets.tex.worm;
-    const grain = noiseTexture(THREE);
+    const grain = yield* noiseTexture(THREE);
     const tooth = new THREE.MeshStandardMaterial({ color: 0xb8a890, roughness: 0.6, vertexColors: true, side: THREE.DoubleSide });
 
     // Sheets of sand pour off both flanks and the lower rim of the maw; loose falls hang under the belly.
@@ -675,7 +691,11 @@
     for (let i = 0; i < 4; i++) {
       streams.push({ d: 6 + i * 8 + rnd() * 3, a: -Math.PI / 2 + (rnd() - 0.5) * 0.7, w: 3.5 + rnd() * 1.5, k: 0.6 + rnd() * 0.2, seed: rnd(), out: 0, cols: 1, kind: 'free' });
     }
-    shared = { T, grain, spare: [], kits: [], tooth, hide: buildHide(), teeth: buildTeeth(THREE), relief: reliefTexture(THREE, grain), heap: buildHeap(), streams };
+    const hide = yield* buildHide(), teeth = yield* buildTeeth(THREE);
+    yield;
+    const relief = reliefTexture(THREE, grain);
+    yield;
+    shared = { T, grain, spare: [], kits: [], tooth, hide, teeth, relief, heap: buildHeap(), streams };
     shared.plain = heapMaterial(THREE, shared, null);
     return shared;
   }
@@ -857,6 +877,27 @@
   }
 
   D.FPWorm = {
+    /** Build ahead for about `budget` ms. True once everything is built. */
+    prepare(THREE, budget) {
+      return !!resources(THREE, budget);
+    },
+
+    /** A stand-in worm whose shaders can be compiled early. Its materials wait in the pools for the next worm. */
+    sample(THREE, terrain) {
+      const R = resources(THREE);
+      const g = new THREE.Group();
+      const tube = makeBody(THREE, R), head = new THREE.Mesh(R.teeth, R.tooth);
+      head.receiveShadow = true;
+      const kit = R.kits.pop() || { falls: makeStreams(THREE, R), mound: makeHeap(THREE, R) };
+      if (groundReader(terrain) && !kit.mound.material.userData.U) kit.mound.material = heapMaterial(THREE, R, terrain.mesh.material);
+      kit.mound.visible = kit.falls.visible = true;
+      g.add(tube, head, kit.falls, kit.mound);
+      R.spare.push(tube.material);
+      R.kits.push(kit);
+      g.userData.done = () => tube.geometry.dispose();
+      return g;
+    },
+
     create(THREE, scene) {
       const R = resources(THREE);
       const group = new THREE.Group();
