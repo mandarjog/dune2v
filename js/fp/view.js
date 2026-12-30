@@ -585,6 +585,7 @@
       D.FPSoldiers.shade(true);
     };
     if (D.FPDetail) D.FPDetail.occlusion(ao);
+    if (D.FPFarFolk) D.FPFarFolk.occlusion(ao);
     composer.addPass(ao);
     const bloom = new A.UnrealBloomPass(new THREE.Vector2(256, 256), 0.4, 0.45, 2.2), output = new A.OutputPass();
     foldBloomIntoOutput(bloom, output);
@@ -1915,6 +1916,7 @@
     const cz = camera.position.z;
     const squadIds = new Set(st.squad);
     if (!cmd && !st.flight && D.FPWounds) D.FPWounds.watch(game, dt);
+    if (!cmd && !st.flight && D.FPFarFolk) D.FPFarFolk.frame(THREE, camera, units, st.zoom, dt);
     for (const u of game.units) {
       live.add(u.id);
       if (cmd && !cmd.inView(F().toWorldX(u.x), F().toWorldZ(u.y), 40)) {
@@ -2005,14 +2007,15 @@
       const dirSign = (isMe && u.pilot.speed < 0) || (drive && drive.speed < 0) ? -1 : 1;
       if (v.parts.soldiers.length) {
         const ss = v.parts.soldiers;
-        for (let i = 1; i < ss.length; i++) ss[i].holder.visible = dist < 60;
+        const whole = !cmd && !st.flight && !!D.FPFarFolk && D.FPFarFolk.whole(ss, dist);
+        for (let i = 1; i < ss.length; i++) ss[i].holder.visible = whole || dist < 60;
         if (D.FPIdle && D.FPIdle.steady) D.FPIdle.steady(ss, v.obj, dt);
         D.FPSoldiers.plant(ss, v.obj, terrain, dist);
       }
-      if (v.parts.soldiers.length && dist < 110) {
+      if (v.parts.soldiers.length && (dist < 110 || v.parts.soldiers[0].farLife)) {
         v.animAcc = (v.animAcc || 0) + dt;
         // Distant soldiers animate at a lower rate.
-        if (dist < 40 || v.animAcc > 0.08 || (v.parts.soldiers[0].squadIdle && v.parts.soldiers[0].squadIdle.aside)) {
+        if (v.parts.soldiers[0].farLife ? D.FPFarFolk.due(v, dist) : dist < 40 || v.animAcc > 0.08 || (v.parts.soldiers[0].squadIdle && v.parts.soldiers[0].squadIdle.aside)) {
           const mps = (moved / D.config.DT_SEC) * F().TILE * (game.speedMult || 1);
           const aiming = !!(u.order && (u.order.type === 'attack' || u.order.type === 'attack-ground')) || v.kick > 0;
           if (D.FPIdle) D.FPIdle.update(v.parts.soldiers, v.animAcc, mps, aiming, u, game, v.obj, terrain, dist);
@@ -3008,8 +3011,10 @@
     else {
       if (D.FPScatter) D.FPScatter.show(THREE, scene, camera, sun, terrain, game);
       if (D.FPDrench) D.FPDrench.pass(weather.rain);
+      if (D.FPFarFolk) D.FPFarFolk.begin(camera);
       if (D.FPDetail) D.FPDetail.begin(THREE, renderer, camera, units, st.zoom, dt);
       nearShadows.render(composer, dt, terrain);
+      if (D.FPFarFolk) D.FPFarFolk.end();
       if (D.FPDetail) D.FPDetail.end();
       if (D.FPDrench) D.FPDrench.pass(null);
       if (D.FPScatter) D.FPScatter.hide();

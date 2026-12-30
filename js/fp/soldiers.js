@@ -1398,7 +1398,8 @@
         const st = s.stood || (s.stood = {});
         st.x = root.position.x; st.y = root.position.y; st.z = root.position.z; s.mates = ss;
       }
-      if (dist > 110) { for (const s of ss) s.shade.visible = false; at.x = null; return; }
+      const kept = !!ss[0].farLife;
+      if (dist > 110 && !kept) { for (const s of ss) s.shade.visible = false; at.x = null; return; }
       if (at.x === root.position.x && at.z === root.position.z && at.yaw === yaw && at.near === near) return;
       at.x = root.position.x; at.z = root.position.z; at.yaw = yaw; at.near = near;
       for (const s of ss) {
@@ -1407,7 +1408,7 @@
         const x = root.position.x + h.x * c + h.z * sn, z = root.position.z - h.x * sn + h.z * c;
         const g = terrain.heightAt(x, z);
         h.y = g - root.position.y - 0.02;
-        if (!s.shade.visible) continue;
+        if (!s.shade.visible && !kept) continue;
         const a = yaw + s.holder.rotation.y, ca = Math.cos(a), sa = Math.sin(a);
         s.shade.rotation.z = Math.atan2(terrain.heightAt(x + ca * 0.5, z - sa * 0.5) - g, 0.5);
         s.shade.rotation.x = -Math.atan2(terrain.heightAt(x + sa * 0.5, z + ca * 0.5) - g, 0.5);
@@ -1416,6 +1417,7 @@
 
     /** Begin falling, letting the rifle drop to the ground. Returns how long the fall takes. */
     die(s) {
+      if (D.FPFarFolk) D.FPFarFolk.fallen(s);
       if (!fallSet) { fallSet = {}; for (const k of DEATHS) fallSet[k] = clips[k]; }
       // A mate already thrown down with the first man has only the rest of his fall to go.
       if (s.thrown) { const r = s.thrown; s.thrown = null; return Math.max(0.05, r.left()); }

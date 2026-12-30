@@ -15,6 +15,7 @@
 
   const NEAR = 34; // full behavior inside this many metres
   const FAR = 62; // beyond this men just stand
+  const KEPT = 38; // a squad kept alive at any range (D.FPFarFolk) fights and runs as it would from here
   const ENEMY_R = 9; // tiles
   const FIGHT_R = 12;
   const ANKLE = 0.1;
@@ -812,6 +813,42 @@
     unmount(m);
   }
 
+  /** Each man comes round on his own spot, easing in and out at his own pace. */
+  function comeRound(m, goal, g, moving, dt) {
+    if (dt <= 0) return;
+    const dy = wrap(goal - m.yaw);
+    const top = (g && moving ? 13 : moving ? 10 : 6.5) * m.quick * (0.9 + 0.1 * m.rate);
+    const want = clamp(dy * (g && moving ? 16 : moving ? 11 : 7) * m.quick, -top, top);
+    m.spin += (want - m.spin) * (1 - Math.exp(-dt * (g && moving ? 30 : 16)));
+    let st = m.spin * dt;
+    if (Math.abs(dy) < 0.004 || (st * dy > 0 && Math.abs(st) > Math.abs(dy))) { st = dy; m.spin = 0; }
+    m.yaw = wrap(m.yaw + st);
+  }
+
+  /** Between the sparser updates of a distant squad, men go on turning and keep to their own way round hulls. */
+  function carryOn(ss, q, root, dt) {
+    if (!(dt > 0)) return;
+    q.pre = Math.min(0.25, (q.pre || 0) + dt);
+    const c = q.c, sn = q.sn;
+    let moved = false;
+    for (let i = 0; i < ss.length; i++) {
+      const m = ss[i].idle, h = ss[i].holder;
+      if (!m || !h.visible) continue;
+      const g = m.dodge && m.dodge.on ? m.dodge : null;
+      if (g && !g.rock) {
+        const X = g.x + g.vx * q.pre - root.position.x, Z = g.z + g.vz * q.pre - root.position.z;
+        m.x = m.tx = X * c - Z * sn; m.z = m.tz = X * sn + Z * c;
+        h.position.x = m.x; h.position.z = m.z; moved = true;
+      }
+      if ((q.busy || (g && g.go)) && m.low <= 0.3 && !(m.fight && m.fight.gnd && m.fight.gnd.u > 0.12 && !(g && g.go))) {
+        const was = m.yaw;
+        comeRound(m, m.tyaw, g, g ? g.go : q.moving, dt);
+        if (m.yaw !== was) { h.rotation.y = m.yaw; moved = true; }
+      }
+    }
+    if (moved && q.muzzle) flashAt(q, ss[0]);
+  }
+
   function stepMan(m, dt, q, near) {
     m.clock += dt;
     const g = m.dodge && m.dodge.on ? m.dodge : null;
@@ -893,14 +930,7 @@
     }
     if (m.fight && m.fight.gnd && m.fight.gnd.u > 0.12 && !(g && g.go)) m.spin = 0; // no pivoting on his belly
     else if (busy && m.low <= 0.3 && dt > 0) {
-      // Each man comes round on his own spot, easing in and out at his own pace.
-      const dy = wrap(goal - m.yaw);
-      const top = (g && moving ? 13 : moving ? 10 : 6.5) * m.quick * (0.9 + 0.1 * m.rate);
-      const want = clamp(dy * (g && moving ? 16 : moving ? 11 : 7) * m.quick, -top, top);
-      m.spin += (want - m.spin) * (1 - Math.exp(-dt * (g && moving ? 30 : 16)));
-      let st = m.spin * dt;
-      if (Math.abs(dy) < 0.004 || (st * dy > 0 && Math.abs(st) > Math.abs(dy))) { st = dy; m.spin = 0; }
-      m.yaw = wrap(m.yaw + st);
+      comeRound(m, goal, g, moving, q.pre ? Math.max(0, dt - q.pre) : dt);
     } else if (m.low <= 0 || urgent) {
       m.spin = 0;
       const dy = wrap(goal - m.yaw), r = (urgent ? 7 : 2.2) * dt;
@@ -2676,11 +2706,12 @@
 
   const goal = { x: 0, z: 0 };
   const folk = new Set(); // men near enough to be kept apart
+  let pruned = 0;
 
   function note(m, q) {
     const f = m.folk || (m.folk = { m, x: 0, z: 0, at: 0 });
     f.x = q.px + m.x * q.c + m.z * q.sn; f.z = q.pz - m.x * q.sn + m.z * q.c; f.at = q.seen;
-    if (folk.size > 96) for (const o of folk) if (q.seen - o.at > 400) folk.delete(o);
+    if (folk.size > 96 && !(q.kept && q.seen - pruned < 200)) { pruned = q.seen; for (const o of folk) if (q.seen - o.at > 400) folk.delete(o); }
     folk.add(f);
   }
 
@@ -3135,7 +3166,8 @@
     update(ss, dt, speed, aiming, u, game, root, terrain, dist) {
       const lead = ss[0];
       if (D.FPFall) D.FPFall.watch(ss, u, game);
-      if (dist > FAR + (lead.squadIdle && lead.squadIdle.on ? 6 : 0)) {
+      const kept = !!lead.farLife;
+      if (!kept && dist > FAR + (lead.squadIdle && lead.squadIdle.on ? 6 : 0)) {
         if (lead.squadIdle && lead.squadIdle.on) {
           lead.squadIdle.on = lead.squadIdle.aside = false;
           const q0 = lead.squadIdle;
@@ -3165,7 +3197,7 @@
       q.alert = Math.max(0, q.alert - dt);
       q.seen = performance.now();
       survey(game, q, dt);
-      if ((q.scan -= dt) <= 0) { q.scan = rr(0.4, 0.6); danger(q, u, game, root); }
+      if ((q.scan -= dt) <= 0) { q.scan = rr(0.4, 0.6) * (kept && dist > FAR ? 2 : 1); danger(q, u, game, root); }
       if (u.hp < q.hp - 0.01 || aiming) q.alert = 8;
       q.fight = engaged(q, u, game, aiming, dt);
       q.hurtNow = u.hp < q.hp - 0.01 ? q.hp - u.hp : 0;
@@ -3203,7 +3235,10 @@
       }
       gatherHulls(root, game);
       gatherRocks(q, terrain, game);
-      q.ter = terrain; q.dist = dist;
+      // What men do in a fight does not hang on how far off they are seen from.
+      const life = kept ? Math.min(dist, KEPT) : dist;
+      q.kept = kept;
+      q.ter = terrain; q.dist = life;
       if (proneOn()) { if (fresh) { q.pseq = undefined; q.heat = 0; } underFire(ss, q, u, q.hurtNow, dt); }
       q.aside = false;
       let away = false;
@@ -3226,7 +3261,7 @@
         // The man whose muzzle flashes keeps his rifle up while he is firing.
         if (s === lead && aiming && q.clock - q.shotAt < 5 && s.cur !== 'rifle-reload' && (s.still + dt * m.rate) % 9 > 6.2) s.still = 0;
         const runs = aside ? m.dodge.go : moving;
-        fightStep(m, dt, q, runs, dist, fresh);
+        fightStep(m, dt, q, runs, life, fresh);
         const fights = !!m.fight && m.fight.w > 0;
         // Under the fighting pose the clip stays on the aim.
         if (fights && !runs && (s.still + dt * m.rate) % 9 > 6.2) s.still = 0;
@@ -3236,12 +3271,13 @@
         standOn(m, q, terrain, dist);
         footing(m, dt, runs);
         if (m.w > 0) apply(m);
-        strideLife(m, dt, runs, q, aiming, dist);
-        rush(m, rushStep(m, dt, q, runs, dist));
+        strideLife(m, dt, runs, q, aiming, life);
+        rush(m, rushStep(m, dt, q, runs, life));
         leadTurn(m, dt, q);
         if (fights) fightApply(m);
         react(m, dt, q);
       }
+      q.pre = 0;
       if (lead.afar) lead.afar.walked = true;
       if (away && !q.marked) {
         for (let i = marked.length - 1; i >= 0; i--) { const o = marked[i]; if (o.game !== game || !o.on || (o.u.hp <= 0 && q.seen - o.seen > 2000) || (o.u.hp > 0 && !o.ss.some((e) => offBy(e.idle) > 0))) { o.marked = false; marked.splice(i, 1); } }
@@ -3274,6 +3310,20 @@
       }
       holdAfar(ss, root, Math.max(0, Math.min(dt, 0.25)));
       lead.afar.paced = true;
+    },
+
+    /** A squad long out of range starts over in whatever stance it would be in. */
+    renew(ss, root) {
+      const q = ss[0].squadIdle;
+      if (!q || !q.on) return;
+      q.on = q.aside = false; q.pre = 0;
+      leaveNear(ss, q, root);
+    },
+
+    /** On a frame a distant squad skips its update. */
+    carryOn(ss, root, dt) {
+      const q = ss[0].squadIdle;
+      if (q && q.on) carryOn(ss, q, root, dt);
     },
 
     /** Shift (x, z) for a shell in flight at unit u, or null. */
