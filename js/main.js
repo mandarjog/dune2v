@@ -164,6 +164,8 @@
       game.multiplayer = false;
       game.localOwner = 'player';
       const opts = D.Scenario.parseOpts(params);
+      if (opts.house && D.UI && D.UI.setSelectedHouse) D.UI.setSelectedHouse(opts.house);
+      else if (!opts.house && D.UI && D.UI.selectedHouse) opts.house = D.UI.selectedHouse();
       D.Scenario.startMassArmies(game, opts);
       // Re-assert URL/mass fog and refresh vision (defends against save/order bugs)
       applyUrlFeatures(params);

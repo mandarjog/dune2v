@@ -21,74 +21,129 @@
     return Math.max(lo, Math.min(hi, n | 0));
   }
 
-  /** Walkable spawn near (ax, ay), scanning outward. Avoids already-used tiles. */
-  function findWalkableNear(map, ax, ay, maxR, occupied) {
-    maxR = maxR != null ? maxR : 24;
-    ax = Math.floor(ax);
-    ay = Math.floor(ay);
-    const free = (tx, ty) => {
-      if (!D.Map.isWalkable(map, tx, ty)) return false;
-      if (occupied && occupied.has(tx + ',' + ty)) return false;
-      return true;
-    };
-    if (free(ax, ay)) return { x: ax + 0.5, y: ay + 0.5, tx: ax, ty: ay };
-    for (let r = 1; r <= maxR; r++) {
-      for (let dy = -r; dy <= r; dy++) {
+  // Each house fields its own special unit in place of some of the common ones.
+  const HOUSE_UNIT = {
+    harkonnen: { type: 'siegeTank', replaces: 'combatTank', every: 7 },
+    ordos: { type: 'saboteur', replaces: 'infantry', every: 7 },
+  };
+
+  /** The unit types of one army, with the house's special unit spread through it. */
+  function armyFor(owner, count) {
+    const list = [];
+    for (let i = 0; i < count; i++) list.push(ARMY_MIX[i % ARMY_MIX.length]);
+    const sp = D.Seats && HOUSE_UNIT[D.Seats.houseId(owner)];
+    const def = sp && D.config.units[sp.type];
+    if (!def || !D.Seats.allows(owner, def)) return list;
+    const slots = [];
+    list.forEach((t, i) => t === sp.replaces && slots.push(i));
+    let n = Math.max(1, Math.round(count / sp.every));
+    if (def.maxCount) n = Math.min(n, def.maxCount);
+    n = Math.min(n, slots.length);
+    for (let k = 0; k < n; k++) list[slots[Math.floor(((k + 0.5) * slots.length) / n)]] = sp.type;
+    return list;
+  }
+
+  /** Tiles joined to the middle of the map, leaving out pockets walled in by buildings. */
+  function openGround(map) {
+    const W = map.width, H = map.height;
+    const open = new Uint8Array(W * H);
+    let start = -1;
+    for (let r = 0; r < Math.max(W, H) && start < 0; r++) {
+      for (let dy = -r; dy <= r && start < 0; dy++) {
         for (let dx = -r; dx <= r; dx++) {
-          if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
-          const tx = ax + dx;
-          const ty = ay + dy;
-          if (free(tx, ty)) return { x: tx + 0.5, y: ty + 0.5, tx, ty };
+          const x = (W >> 1) + dx, y = (H >> 1) + dy;
+          if (x >= 0 && y >= 0 && x < W && y < H && D.Map.isWalkable(map, x, y)) { start = y * W + x; break; }
         }
       }
     }
-    return null;
+    if (start < 0) return open.fill(1);
+    const todo = [start];
+    open[start] = 1;
+    while (todo.length) {
+      const i = todo.pop(), x = i % W, y = (i / W) | 0;
+      for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+        const j = ny * W + nx;
+        if (!open[j] && D.Map.isWalkable(map, nx, ny)) { open[j] = 1; todo.push(j); }
+      }
+    }
+    return open;
+  }
+
+  /** Nearest free tile to (ax, ay). */
+  function findNear(map, ax, ay, maxR, free) {
+    ax = Math.floor(ax);
+    ay = Math.floor(ay);
+    let best = null, bd = Infinity;
+    for (let r = 0; r <= maxR && r <= bd; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const d = Math.hypot(dx, dy);
+          if (d < bd && free(ax + dx, ay + dy)) { bd = d; best = { tx: ax + dx, ty: ay + dy }; }
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Move units that buildings were put over, or walled in, out onto open ground. */
+  function freeTrapped(game, open) {
+    const W = game.map.width;
+    const taken = new Set(game.units.map((u) => Math.floor(u.y) * W + Math.floor(u.x)));
+    const free = (x, y) => x >= 0 && y >= 0 && x < W && y < game.map.height && open[y * W + x] && !taken.has(y * W + x);
+    for (const u of game.units) {
+      if (open[Math.floor(u.y) * W + Math.floor(u.x)]) continue;
+      const at = findNear(game.map, u.x, u.y, 30, free);
+      if (!at) continue;
+      taken.add(at.ty * W + at.tx);
+      u.x = at.tx + 0.5;
+      u.y = at.ty + 0.5;
+      u.path = [];
+    }
   }
 
   /**
-   * Grid of units near base spawn, slightly toward map center so they can move.
+   * Ranks of units drawn up in front of the base, facing the middle of the map.
    * @returns {number} count actually placed
    */
-  function spawnArmy(game, owner, count, opts) {
-    opts = opts || {};
-    const map = game.map;
-    const sp = (map.spawns && map.spawns[owner]) || map.spawns.player;
-    const towardCenterX = map.width / 2 - sp.x;
-    const towardCenterY = map.height / 2 - sp.y;
-    const len = Math.hypot(towardCenterX, towardCenterY) || 1;
-    // Anchor: a few tiles toward mid so not stacked on the CY
-    const ax = sp.x + (towardCenterX / len) * 10;
-    const ay = sp.y + (towardCenterY / len) * 10;
+  function spawnArmy(game, owner, count, open) {
+    const map = game.map, W = map.width, H = map.height;
+    const sp = D.Seats.spawnFor(map, owner) || map.spawns.player;
+    const cx = map.width / 2 - sp.x, cy = map.height / 2 - sp.y;
+    const len = Math.hypot(cx, cy) || 1;
+    const fx = cx / len, fy = cy / len;
+    const facing = (Math.atan2(fy, fx) + Math.PI * 2) % (Math.PI * 2);
 
-    let placed = 0;
-    const occupied = new Set();
-    // Mark building footprints as occupied so army spawns off the base pad
+    // Keep a tile clear around every building, and off units already there.
+    const taken = new Uint8Array(W * H);
+    const mark = (x, y) => { if (x >= 0 && y >= 0 && x < W && y < H) taken[y * W + x] = 1; };
+    let front = 8;
     for (const b of game.buildings || []) {
-      if (b.owner !== owner || b.type === 'concrete') continue;
-      for (let dy = 0; dy < b.tileH; dy++) {
-        for (let dx = 0; dx < b.tileW; dx++) {
-          occupied.add(b.tileX + dx + ',' + (b.tileY + dy));
-        }
-      }
+      if (b.type === 'concrete') continue;
+      for (let y = b.tileY - 1; y <= b.tileY + b.tileH; y++) for (let x = b.tileX - 1; x <= b.tileX + b.tileW; x++) mark(x, y);
+      if (b.owner !== owner) continue;
+      const bx = b.tileX + b.tileW / 2 - sp.x, by = b.tileY + b.tileH / 2 - sp.y;
+      if (Math.abs(by * fx - bx * fy) < 8) front = Math.max(front, bx * fx + by * fy + 3);
     }
+    front = Math.min(front, 16);
+    for (const u of game.units) mark(Math.floor(u.x), Math.floor(u.y));
+    const free = (x, y) => x >= 1 && y >= 1 && x < W - 1 && y < H - 1 && open[y * W + x] && !taken[y * W + x];
+
     // Wider spacing for large armies so pathfinding isn't a traffic jam on one tile
-    const spacing = count > 40 ? 1.45 : 1.2;
+    const spacing = count > 40 ? 1.5 : 1.3;
     const cols = Math.ceil(Math.sqrt(count * 1.35));
+    const list = armyFor(owner, count);
+    let placed = 0;
     for (let i = 0; i < count * 4 && placed < count; i++) {
-      const col = placed % cols;
-      const row = Math.floor(placed / cols);
-      const ox = (col - cols / 2) * spacing;
-      const oy = row * spacing;
-      // Mirror formation so player expands NE-ish, enemy SW-ish
-      const sign = owner === 'enemy' ? -1 : 1;
-      const px = ax + ox * sign;
-      const py = ay + oy * sign;
-      const pos = findWalkableNear(map, px, py, 10, occupied);
-      if (!pos) continue;
-      occupied.add(pos.tx + ',' + pos.ty);
-      const type = ARMY_MIX[placed % ARMY_MIX.length];
+      const side = ((i % cols) - (cols - 1) / 2) * spacing;
+      const ahead = front + Math.floor(i / cols) * spacing;
+      const at = findNear(map, sp.x + fx * ahead - fy * side, sp.y + fy * ahead + fx * side, 3, free);
+      if (!at) continue;
+      mark(at.tx, at.ty);
       try {
-        D.Entities.createUnit(game, type, owner, pos.x, pos.y);
+        const u = D.Entities.createUnit(game, list[placed], owner, at.tx + 0.5, at.ty + 0.5);
+        if (u) u.facing = facing;
         placed++;
       } catch (e) {
         /* skip unknown types */
@@ -203,8 +258,7 @@
    * Runs *before* boostBase factories so rock next to the CY is free.
    * Turrets on the approach side + windtraps for power.
    */
-  function boostEnemyDefense(game) {
-    const owner = 'enemy';
+  function boostEnemyDefense(game, owner, foe) {
     const map = game.map;
     const cy = game.buildings.find(
       (b) => b.owner === owner && b.type === 'constructionYard' && b.hp > 0
@@ -213,7 +267,7 @@
     const ax = cy ? cy.tileX + cy.tileW / 2 : sp.x + 0.5;
     const ay = cy ? cy.tileY + cy.tileH / 2 : sp.y + 0.5;
     // Face player spawn (SW on skirmish_large)
-    const pSp = map.spawns.player || { x: map.width / 2, y: map.height / 2 };
+    const pSp = map.spawns[foe] || { x: map.width / 2, y: map.height / 2 };
     let dx = pSp.x - ax;
     let dy = pSp.y - ay;
     const len = Math.hypot(dx, dy) || 1;
@@ -250,6 +304,7 @@
      * @param {number} [opts.perSide=80] combat units per house (10–250)
      * @param {boolean} [opts.boostBase=true] extra factories/silos
      * @param {boolean} [opts.ai=true]
+     * @param {string} [opts.house='atreides'] the house to play
      */
     startMassArmies(game, opts) {
       opts = opts || {};
@@ -260,7 +315,9 @@
       game.spectator = false;
       game.replay = false;
       game._serverSim = false;
-      game.localOwner = 'player';
+      const pair = D.Seats.skirmishPair(opts.house);
+      const me = pair.localOwner, foe = pair.aiOwner;
+      game.localOwner = me;
       game.netRole = null;
 
       D.config.features.ai = opts.ai !== false;
@@ -291,30 +348,37 @@
       }
 
       D.Game.startSkirmish(game, mapDef, {
-        owners: ['player', 'enemy'],
+        owners: pair.owners,
         startMode: 'base',
-        names: { player: 'Commander', enemy: 'AI Harkonnen' },
+        names: { [me]: 'Commander', [foe]: 'AI ' + D.Seats.houseName(foe) },
       });
 
       /** @type {Array<{x:number,y:number}>} */
       let turretSpots = [];
       if (opts.boostBase !== false) {
         // Defenses first (while rock around CY is free), then eco buildings
-        turretSpots = boostEnemyDefense(game);
-        boostBase(game, 'player');
-        boostBase(game, 'enemy');
+        turretSpots = boostEnemyDefense(game, foe, me);
+        boostBase(game, me);
+        boostBase(game, foe);
       }
 
-      const pN = spawnArmy(game, 'player', perSide);
-      const eN = spawnArmy(game, 'enemy', perSide);
+      const open = openGround(game.map);
+      freeTrapped(game, open);
+      const pN = spawnArmy(game, me, perSide, open);
+      const eN = spawnArmy(game, foe, perSide, open);
+      // Open with both the base and the army in view.
+      const home = D.Seats.spawnFor(game.map, me), mine = game.units.filter((u) => u.owner === me && u.type !== 'harvester');
+      if (home && mine.length) {
+        for (const k of ['x', 'y']) game.camera[k] += ((mine.reduce((t, u) => t + u[k], 0) / mine.length - home[k]) * 0.6) * D.config.TILE_SIZE;
+      }
 
       // Fog maps still init (for toggling mid-game); vision full when fog off
       if (D.Map.initFog) D.Map.initFog(game);
       // Force flag again right before recompute (defends against anything that flipped it)
       if (opts.fog === true) D.config.features.fog = true;
       else D.config.features.fog = false;
-      D.Map.recomputeFog(game, 'player');
-      D.Map.recomputeFog(game, 'enemy');
+      D.Map.recomputeFog(game, me);
+      D.Map.recomputeFog(game, foe);
       game._fogDrawDirty = true;
 
       const nTur = turretSpots.length;
@@ -342,7 +406,9 @@
           (D.config.build && D.config.build.maxArmySize) +
           ' · worms ' +
           (D.config.features.sandworms ? 'ON' : 'OFF') +
-          '. You = Atreides.'
+          '. You = ' +
+          D.Seats.houseName(me) +
+          '.'
       );
       game.scenario = 'mass';
       if (game.stats) {
@@ -380,6 +446,7 @@
         fog,
         ai: params.get('ai') === '0' ? false : true,
         sandworms,
+        house: (D.Seats && D.Seats.normalizeHouse(params.get('house') || params.get('side'))) || undefined,
       };
     },
   };

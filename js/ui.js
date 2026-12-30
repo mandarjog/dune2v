@@ -515,8 +515,7 @@
             ? D.Scenario.parseOpts(params)
             : { perSide: 80, fog: false };
           if (wormsCb) opts.sandworms = !!wormsCb.checked;
-          // Mass scenario still uses classic seats unless extended later
-          game.localOwner = 'player';
+          opts.house = D.UI.selectedHouse();
           D.Scenario.startMassArmies(game, opts);
         } else {
           // Re-apply ?fog=0 before start so startSkirmish vision is correct
@@ -568,6 +567,14 @@
         if (!data || !D.Save.loadInto(game, data)) {
           D.Game.pushMessage(game, 'No valid save found.');
           return;
+        }
+        // Single-player games list the human's seat first.
+        game.localOwner = (game.activeOwners && game.activeOwners[0]) || 'player';
+        if (D.Map.initFog) {
+          const kept = game.fog || {};
+          D.Map.initFog(game);
+          for (const o of Object.keys(kept)) game.fog[o] = kept[o];
+          for (const o of game.activeOwners || []) D.Map.recomputeFog(game, o);
         }
         lastSelSig = '';
         D.UI.hideMenu();
