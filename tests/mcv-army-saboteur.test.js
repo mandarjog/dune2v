@@ -60,7 +60,7 @@ describe('MCV deploy, army cap, saboteur', () => {
   it('LRT cost/power and CY defenses', () => {
     const D = loadGame();
     const lrt = D.config.buildings.longRangeTower;
-    assert.equal(lrt.cost, 400);
+    assert.equal(lrt.cost, 200);
     assert.equal(lrt.power, -40);
     assert.equal(lrt.weapon.range, 8);
     assert.ok(lrt.weapon.cooldown >= 2.5);

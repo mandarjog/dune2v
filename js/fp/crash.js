@@ -284,6 +284,7 @@
       if (this.events.length < 16) this.events.push({ a, b, v, x, y });
       for (const [t, o, d] of [[a, b, da], [b, a, db]]) {
         t.hp -= d;
+        if (D.Combat.noteHurt) D.Combat.noteHurt(t);
         if (t.hp <= 0) {
           t.hp = 0;
           D.Combat.kill(this.game, t, o.owner !== t.owner ? o.owner : null);

@@ -43,6 +43,8 @@
       shotInterval: 0.35,
       regenDelay: 1.2,
       hpScale: 3,
+      // Per-vehicle overrides. The siege tank keeps 675 HP and 20-damage shells in the commander's hands.
+      byType: { siegeTank: { hpScale: 2.25, damage: 20 } },
       // Reach of the commander's gun against the vehicle's normal range, and how far past it the driver sees.
       rangeScale: 2,
       sightMargin: 3,

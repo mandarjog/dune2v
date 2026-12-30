@@ -2347,6 +2347,7 @@
         const armor = t.tileW != null ? 0 : D.config.units[t.type]?.armor || 0;
         const dmg = Math.max(1, Math.floor(baseDmg * mult * falloff) - armor);
         t.hp -= dmg;
+        if (D.Combat && D.Combat.noteHurt) D.Combat.noteHurt(t);
         if (t.hp <= 0) {
           t.hp = 0;
           if (D.Combat && D.Combat.kill) D.Combat.kill(game, t, owner);
@@ -2443,8 +2444,11 @@
           continue;
         }
 
-        // Saboteur passive: regenerate HP even when idle
-        if (u.type === 'saboteur' && u.hp < u.hpMax) {
+        // Saboteur passive: regenerate HP once it has gone unhurt for a while
+        if (u.regenWait > 0) {
+          u.regenWait -= dt;
+          if (u.regenWait < 1e-6) delete u.regenWait;
+        } else if (u.type === 'saboteur' && u.hp < u.hpMax) {
           const regen =
             (D.config.units.saboteur && D.config.units.saboteur.hpRegenPerSec) || 0;
           if (regen > 0) u.hp = Math.min(u.hpMax, u.hp + regen * dt);

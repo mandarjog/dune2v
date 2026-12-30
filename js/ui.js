@@ -1553,7 +1553,7 @@
               let r = ammoRegenLabel(d.weapon);
               if (d.hpRegenPerSec) {
                 r =
-                  (r !== '—' ? r + ' · ' : '') + d.hpRegenPerSec + ' HP/s';
+                  (r !== '—' ? r + ' · ' : '') + d.hpRegenPerSec + ' HP/s' + (d.regenDelaySec ? ' after ' + d.regenDelaySec + 's unhurt' : '');
               }
               if (d.detonate) r = (r !== '—' ? r + ' · ' : '') + 'detonate';
               return r || '—';
@@ -3007,7 +3007,7 @@
           }
           ${u.type === 'harvester' ? `<div class="meta">Cargo ${Math.floor(u.cargo)}/${u.cargoMax}</div>` : ''}
           ${u.type === 'mcv' ? `<div class="hint">Press <b>E</b> to deploy Construction Yard on rock.</div>` : ''}
-          ${u.type === 'saboteur' ? `<div class="hint">Regens HP · press <b>D</b> to detonate (splash).</div>` : ''}
+          ${u.type === 'saboteur' ? `<div class="hint">Regens HP out of combat · press <b>D</b> to detonate (splash).</div>` : ''}
           ${u.type === 'harvester' ? `<div class="hint">Press <b>H</b> or RMB spice to harvest.</div>` : ''}
         `;
         row.appendChild(ic);

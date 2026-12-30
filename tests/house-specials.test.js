@@ -31,10 +31,10 @@ describe('house special units', () => {
   it('stats match design multipliers', () => {
     const gun = Dune2.config.buildings.gunTurret.weapon;
     const lrt = Dune2.config.buildings.longRangeTower.weapon;
-    // Tuned: −20% from 2× gun range (10 → 8), −60% fire rate (cooldown ↑)
     assert.equal(lrt.range, 8);
     assert.equal(gun.damage, 15);
-    assert.equal(lrt.damage, 30);
+    assert.equal(lrt.damage, 40);
+    assert.equal(lrt.cooldown, 6.6);
     assert.equal(Dune2.config.buildings.longRangeTower.hp, 240);
     assert.equal(Dune2.config.buildings.longRangeTower.maxCount, 20);
     assert.equal(Dune2.config.buildings.gunTurret.hp, 225);
@@ -45,10 +45,10 @@ describe('house special units', () => {
 
     const tank = Dune2.config.units.combatTank;
     const siege = Dune2.config.units.siegeTank;
-    assert.equal(siege.speed, 0.4);
-    assert.equal(siege.hp, 225);
+    assert.equal(siege.speed, 0.9);
+    assert.equal(siege.hp, 300);
     assert.equal(siege.maxCount, 12);
-    assert.equal(siege.weapon.damage, 20);
+    assert.equal(siege.weapon.damage, tank.weapon.damage * 1.5);
     assert.equal(siege.weapon.cooldown, tank.weapon.cooldown * 2);
     assert.equal(siege.weapon.range, tank.weapon.range * 1.5);
     assert.ok(
@@ -61,10 +61,11 @@ describe('house special units', () => {
     );
 
     const inf = Dune2.config.units.infantry;
-    const trike = Dune2.config.units.trike;
     const sab = Dune2.config.units.saboteur;
-    assert.equal(sab.cost, inf.cost);
-    assert.equal(sab.hp, trike.hp);
+    assert.equal(sab.cost, 150);
+    assert.equal(sab.hp, 80);
+    assert.equal(sab.maxCount, 5);
+    assert.equal(sab.weapon.vsV, 0.4);
     assert.equal(sab.weapon.damage, inf.weapon.damage * 2);
   });
 

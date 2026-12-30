@@ -319,6 +319,7 @@
       if (clock < (rec.nextT || 0)) continue;
       const dmg = biteDamageFor(u);
       u.hp -= dmg;
+      if (D.Combat && D.Combat.noteHurt) D.Combat.noteHurt(u);
       rec.n = (rec.n | 0) + 1;
       rec.nextT = clock + interval;
       worm.chew[u.id] = rec;

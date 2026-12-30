@@ -23,8 +23,8 @@
 
   // Each house fields its own special unit in place of some of the common ones.
   const HOUSE_UNIT = {
-    harkonnen: { type: 'siegeTank', replaces: 'combatTank', every: 7 },
-    ordos: { type: 'saboteur', replaces: 'infantry', every: 7 },
+    harkonnen: { type: 'siegeTank', replaces: 'combatTank', every: 10 },
+    ordos: { type: 'saboteur', replaces: 'infantry', every: 20 },
   };
 
   /** The unit types of one army, with the house's special unit spread through it. */

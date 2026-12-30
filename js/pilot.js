@@ -2,7 +2,7 @@
 /**
  * Direct vehicle control for the first-person view.
  * Pure simulation. Damage and cruising speed stay the vehicle's own; D.config.pilot
- * sets what the commander gets on top of them.
+ * sets what the commander gets on top of them, and any per-vehicle exceptions.
  */
 (function (global) {
   'use strict';
@@ -66,6 +66,9 @@
     // Right of facing in map space (y down) is (-fy, fx).
     return { x: u.x - fx * back - fy * lat, y: u.y - fy * back + fx * lat };
   }
+
+  /** The commander's per-vehicle overrides, if any. */
+  const tuned = (type) => (D.config.pilot.byType || {})[type] || {};
 
   function handling(type) {
     return HANDLING[type] || { turn: 1.8, accel: 1.6 };
@@ -446,13 +449,17 @@
     BODY_RADIUS,
     canStand,
 
-    /** The weapon as the commander fires it: same damage, longer reach. */
+    /** The weapon as the commander fires it: longer reach, and usually the same damage. */
     weaponOf(u) {
       const def = u && D.config.units[u.type];
       const w = def && def.weapon;
       if (!w) return null;
       let r = reach.get(w);
-      if (!r || r.range !== w.range * D.config.pilot.rangeScale) reach.set(w, (r = Object.assign({}, w, { range: w.range * D.config.pilot.rangeScale })));
+      if (!r || r.range !== w.range * D.config.pilot.rangeScale) {
+        reach.set(w, (r = Object.assign({}, w, { range: w.range * D.config.pilot.rangeScale })));
+        const own = tuned(u.type);
+        if (own.damage != null) r.damage = own.damage;
+      }
       return r;
     },
 
@@ -515,7 +522,7 @@
         blocked: false,
         escort: [],
         sent: [],
-        hpScale: D.config.pilot.hpScale,
+        hpScale: tuned(u.type).hpScale || D.config.pilot.hpScale,
       };
       // Scale current and max HP together so the health fraction is unchanged.
       u.hpMax *= u.pilot.hpScale;

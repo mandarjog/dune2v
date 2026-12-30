@@ -122,12 +122,20 @@
     }
   }
 
+  /** Hold off a unit's HP regeneration after it is hurt. */
+  function noteHurt(target) {
+    if (target.tileW != null) return;
+    const def = D.config.units[target.type];
+    if (def && def.regenDelaySec > 0) target.regenWait = def.regenDelaySec;
+  }
+
   function applyDamage(game, target, weapon, attackerOwner) {
     const kind = D.Entities.targetKind(target);
     const armor = target.tileW != null ? 0 : (D.config.units[target.type]?.armor || 0);
     const mult = multFor(weapon, kind);
     const dmg = Math.max(1, Math.floor(weapon.damage * mult) - armor);
     target.hp -= dmg;
+    noteHurt(target);
     if (
       attackerOwner &&
       target.owner &&
@@ -472,6 +480,8 @@
   }
 
   D.Combat = {
+    noteHurt,
+
     /** Open a phase of many target queries in which units stay put. */
     beginScan(game) {
       scan.game = game.map && game.units && game.units.length >= 48 ? game : null;
@@ -515,8 +525,10 @@
      */
     fireManual(game, u, target, x, y, part) {
       const def = D.config.units[u.type];
-      const w = def && def.weapon;
+      let w = def && def.weapon;
       if (!w || !u.weapon) return { ok: false, reason: 'unarmed' };
+      const own = D.config.pilot.byType && D.config.pilot.byType[u.type];
+      if (own && own.damage != null) w = Object.assign({}, w, { damage: own.damage });
       if (u.weapon.cooldownLeft > 0) return { ok: false, reason: 'cooldown' };
       if (!canExpendShot(u, w)) return { ok: false, reason: 'ammo' };
       if (w.projectile) {

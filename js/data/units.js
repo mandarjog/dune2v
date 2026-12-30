@@ -33,14 +33,14 @@
         },
       },
       /**
-       * Ordos special: infantry cost, trike HP, 2× infantry damage.
-       * Regenerates HP; can self-detonate (D) for splash.
+       * Ordos special: capped elite infantry with 2× infantry damage.
+       * Regenerates HP out of combat; can self-detonate (D) for splash.
        */
       saboteur: {
         name: 'Saboteur',
-        cost: 60,
+        cost: 150,
         builtAt: 'barracks',
-        hp: 100,
+        hp: 80,
         speed: 0.85,
         armor: 0,
         sight: 4,
@@ -48,8 +48,11 @@
         kind: 'infantry',
         houses: ['ordos'],
         special: true,
+        maxCount: 5,
         /** HP restored per second while not at full */
-        hpRegenPerSec: 4,
+        hpRegenPerSec: 2,
+        /** Seconds without taking damage before regen resumes; longer than any weapon's gap between shots. */
+        regenDelaySec: 10,
         /** Self-destruct splash (tiles / raw damage before armor) */
         detonate: {
           radius: 2.2,
@@ -64,7 +67,7 @@
           range: 2.5,
           cooldown: 2.25, // sim-sec at 1×; ~1.1s real at default 2×
           vsI: 1.0,
-          vsV: 0.5,
+          vsV: 0.4,
           vsB: 0.45,
           projectile: false,
         },
@@ -156,13 +159,13 @@
           volley: 2, // fire a pair, then wait until 2 are banked again
         },
       },
-      /** Harkonnen special: slow siege armor (½ fire rate, 1.5× range). */
+      /** Harkonnen special: slow siege armor (½ fire rate, 1.5× damage and range). */
       siegeTank: {
         name: 'Siege Tank',
         cost: 900,
         builtAt: 'heavyFactory',
-        hp: 225,
-        speed: 0.4,
+        hp: 300,
+        speed: 0.9,
         armor: 3,
         // Sight = range + 1 so FOW does not clip max-range shots
         sight: 7,
@@ -173,7 +176,7 @@
         maxCount: 12, // crack force — not a siege blob
         weapon: {
           kind: 'shell',
-          damage: 20,
+          damage: 27, // 1.5× combat tank
           range: 6.0, // 1.5× combat tank (4)
           cooldown: 7.2, // 2× combat tank; ~3.6s real at default 2×
           vsI: 0.5,

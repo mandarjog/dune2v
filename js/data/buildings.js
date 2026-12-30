@@ -172,11 +172,11 @@
       },
       /**
        * Atreides special: long-range defense.
-       * Base was 2× turret range / 1.1× dmg; tuned down −20% range and −60% fire rate.
+       * Heavy shells at 1.6× turret range, meant to stand behind gun turrets.
        */
       longRangeTower: {
         name: 'Long Range Tower',
-        cost: 400,
+        cost: 200,
         power: -40,
         hp: 240,
         buildTime: 30,
@@ -190,11 +190,11 @@
         maxCount: 20,
         weapon: {
           kind: 'shell',
-          damage: 30,
+          damage: 40,
           range: 8.0, // was 10; −20%
           // Artillery dead zone — useless in melee / under the barrel
           minRange: 3.5,
-          cooldown: 8.25, // ~2.75× gun turret; ~4.1s real at default 2×
+          cooldown: 6.6, // 2.2× gun turret; ~3.3s real at default 2×
           vsI: 0.7,
           vsV: 1.0,
           vsB: 0.55,
