@@ -143,6 +143,45 @@ describe('Hull collisions', () => {
     assert.ok(me.x > 45.5, 'got past: ' + me.x);
   });
 
+  it('deals out the places of a group move so that ways do not cross', () => {
+    crowd = D.Crash.crowd();
+    const us = [0, 1, 2, 3].map((i) => add('combatTank', 'player', 34, 42 + i * 1.5));
+    run(0.2);
+    D.Orders.issue(game, us.map((u) => u.id), { type: 'move', x: 46, y: 44 });
+    // Send each to the place across from it.
+    us.forEach((u, i) => {
+      u.order.x = 46; u.order.y = 42 + (3 - i) * 1.5;
+      u.path = [{ x: u.order.x, y: u.order.y }];
+    });
+    run(0.5);
+    us.forEach((u, i) => {
+      assert.equal(u.order.y, 42 + i * 1.5);
+      assert.equal(u.path[u.path.length - 1].y, u.order.y);
+    });
+    run(30, () => { for (let i = 1; i < 4; i++) assert.ok(sunk(us[i - 1], us[i]) < 0.6); });
+    us.forEach((u, i) => assert.ok(!u.order && Math.abs(pose(u).z - (420 + i * 15)) < 8, 'arrived'));
+  });
+
+  it('makes small corrections calmly among solid hulls and still comes round', () => {
+    const drive = (bend) => {
+      const c = D.Crash.crowd(), s = D.FPDrive.create(100, 100, 0);
+      const o = { type: 'combatTank', top: 7, crowd: c, travel: true, left: 100 };
+      const dx = Math.cos(bend), dz = Math.sin(bend);
+      let x = 100, z = 100, most = 0;
+      for (let i = 0; i < 100; i++) {
+        c.update([s]);
+        x += dx * 7 * DT; z += dz * 7 * DT;
+        o.ahead = { x: x + dx * 10, z: z + dz * 10 };
+        D.FPDrive.step(s, x, z, DT, o);
+        most = Math.max(most, Math.abs(s.yaw));
+      }
+      assert.ok(Math.abs(D.FPFrame.angleDiff(s.heading, bend)) < 0.1, 'came round to ' + s.heading);
+      return most;
+    };
+    assert.ok(drive(0.25) < 0.6);
+    assert.ok(drive(1.5) > 1.5);
+  });
+
   it('hurts the lighter hull more and harder hits more', () => {
     assert.equal(D.Crash.harm(2), 0);
     assert.ok(D.Crash.harm(11) > D.Crash.harm(7) * 1.5);

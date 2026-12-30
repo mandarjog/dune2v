@@ -199,6 +199,76 @@
       }
     }
 
+    /** Whether the straight way between two points stays on open ground. */
+    open(ax, ay, bx, by) {
+      const n = Math.ceil(Math.hypot(bx - ax, by - ay) / 0.4);
+      for (let i = 1; i <= n; i++) if (!walkable(this.map, ax + ((bx - ax) * i) / n, ay + ((by - ay) * i) / n)) return false;
+      return true;
+    }
+
+    /** The end of `u`'s path moved over to (x, y), or null when that is not straightforward. */
+    retarget(u, x, y) {
+      const p = u.path.slice(0, -1);
+      // Over open ground a plain move heads straight for its place instead of bunching on the shared route.
+      const plain = u.order.type === 'move';
+      if (Math.hypot(u.x - x, u.y - y) < (plain ? 16 : 8) && this.open(u.x, u.y, x, y)) return [{ x, y }];
+      while (p.length && Math.hypot(p[p.length - 1].x - x, p[p.length - 1].y - y) < 1.25) p.pop();
+      for (let q = 0; q < p.length; q++) {
+        if (Math.hypot(p[q].x - x, p[q].y - y) < (plain ? 8 : 4) && this.open(p[q].x, p[q].y, x, y)) { p.length = q + 1; break; }
+      }
+      const l = p.length ? p[p.length - 1] : u;
+      if (!this.open(l.x, l.y, x, y)) return null;
+      p.push({ x, y });
+      return p;
+    }
+
+    /**
+     * Deal out the places of a group move so that few ways cross: the hulls in
+     * front take the far side and those on the left stay on the left.
+     */
+    deal(again) {
+      const groups = new Map();
+      for (const b of this.list) {
+        const u = b.u, o = u.order;
+        if (!b.shown || !o || o.groupX == null || !u.path || !u.path.length) continue;
+        if (o.type !== 'move' && !(o.type === 'attack-move' && u.owner === this.me.owner)) continue;
+        if (u._altGoalTried || u._groupGoalTried || u.harvest || b.done === o || D.Combat.isImmobile(u)) continue;
+        const k = u.owner + ':' + o.groupX + ',' + o.groupY;
+        const g = groups.get(k);
+        if (g) g.push(b); else groups.set(k, [b]);
+      }
+      for (const g of groups.values()) {
+        if (g.length < 2 || g.length > 120) continue;
+        const fresh = g.some((b) => b.dealt !== b.u.order);
+        if (!fresh && !again) continue;
+        const at = g.map((b) => ({ x: b.u.order.x, y: b.u.order.y }));
+        const cost = (b, k) => (b.x - at[k].x) ** 2 + (b.y - at[k].y) ** 2;
+        const worth = fresh ? 0.3 : 3;
+        let any = false;
+        for (let pass = 0; pass < 8; pass++) {
+          let swapped = false;
+          for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) {
+            if (cost(g[i], j) + cost(g[j], i) < cost(g[i], i) + cost(g[j], j) - worth) {
+              const t = at[i]; at[i] = at[j]; at[j] = t;
+              swapped = any = true;
+            }
+          }
+          if (!swapped) break;
+        }
+        for (const b of g) b.dealt = b.u.order;
+        const plain = fresh && g[0].u.order.type === 'move';
+        if (!any && !plain) continue;
+        const ways = g.map((b, i) => {
+          const u = b.u, same = at[i].x === u.order.x && at[i].y === u.order.y;
+          if (same) return (plain && this.retarget(u, at[i].x, at[i].y)) || u.path;
+          return this.retarget(u, at[i].x, at[i].y);
+        });
+        // All or nothing, so that no two hulls are sent to one place.
+        if (ways.some((w) => !w)) continue;
+        g.forEach((b, i) => { b.u.path = ways[i]; b.u.order.x = at[i].x; b.u.order.y = at[i].y; });
+      }
+    }
+
     /** Two hulls met at `v` m/s. */
     crash(a, b, v, x, y) {
       if (a.hp <= 0 || b.hp <= 0) return 0;
@@ -348,8 +418,9 @@
           u.path = way.concat(path.slice(j));
           if (walkable(this.map, b.x, b.y)) (u.x = b.x), (u.y = b.y);
           if (b.shown) {
-            b.shown.held = b.shown.jam = 0;
-            b.shown.way = b.shown.by = null;
+            // Finish the swerve under way rather than swing straight back.
+            b.shown.jam = 0;
+            if (!b.shown.way) b.shown.by = null;
           } else (b.round = 0), (b.on = null);
           return;
         }
@@ -472,6 +543,12 @@
         if (!b.shown) (b.x = b.ox), (b.y = b.oy);
       }
       this.index();
+      if ((this.dealIn = (this.dealIn || 0) - dt) <= 0) {
+        this.dealIn = 0.25;
+        const again = this.time >= (this.dealAt || 0);
+        if (again) this.dealAt = this.time + 2;
+        this.deal(again);
+      }
       this.drive(this.meBody, near, dt);
       for (const b of this.list) {
         if (b === this.meBody || b.u.hp <= 0) continue;

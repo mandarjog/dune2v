@@ -226,7 +226,7 @@
   // ---- Solid hulls (o.crowd made with { hit }) ----
 
   const TOUCH = 0.03; // meters of contact let pass
-  const SWING = 0.5; // how far a pivoting corner may press into a neighbor
+  const SWING = 0.3; // how far a pivoting corner may press into a neighbor
   const probe = { c: 1, s: 0, l: 1, w: 1, r: 1 };
 
   function solid(s, type) {
@@ -305,7 +305,7 @@
     if (s.tries % 2) first = -first;
     const reach = clamp(Math.hypot(b.x - s.x, b.z - s.z) + b.box.l, 6, 14);
     for (const len of [reach, reach * 0.6]) {
-      for (const a of [0.35, 0.6, 0.9, 1.2, 1.5]) {
+      for (const a of [0.25, 0.4, 0.6, 0.9, 1.2, 1.5]) {
         for (const side of [first, -first]) {
           if (side !== first && a < 0.9) continue;
           const h = base + side * a, x = s.x + Math.cos(h) * len, z = s.z + Math.sin(h) * len;
@@ -342,7 +342,7 @@
         const t = go / v;
         if (C.sink(probe, s.x + d.x * go, s.z + d.z * go, b.box, b.x + vx * t, b.z + vz * t) > 0 ||
             (b.speed && C.sink(probe, s.x + d.x * go, s.z + d.z * go, b.box, b.x, b.z) > 0)) {
-          cap = Math.min(cap, Math.max(0, theirs) * 0.8 + 1.5 + Math.max(0, go - 1.5) * 1.1);
+          cap = Math.min(cap, Math.max(0, theirs) * 0.8 + 1.5 + Math.max(0, go - 2.5) * 1.3);
           break;
         }
       }
@@ -357,7 +357,7 @@
     W.stuck = (W.stuck || 0) + dt;
     if (W.stuck < 0.6) return;
     W.stuck = 0;
-    if (!W.backed && (s.rest || 0) <= 0 && s.jam > 1) (W.backed = true), (W.back = 2.5), (W.t = 0), (s.rest = 8);
+    if (!W.backed && (s.rest || 0) <= 0 && s.jam > 1.8) (W.backed = true), (W.back = 2.5), (W.t = 0), (s.rest = 8);
     else if (W.backed || (s.rest || 0) > 0 || Math.abs(b.speed) > 1.5) (s.way = null), s.tries++, (s.scan = 0.5);
   }
 
@@ -785,10 +785,11 @@
               if (arriving && (taken || gap < 4) && roomAt(s, s.x, s.z, s.heading, -0.3)) done = true;
               else if (theirs > 1.5 && s.jam < 2) {
                 // Fall in behind.
-              } else if (s.jam > 0.4 || b.fixed || (!b.mode && Math.abs(b.speed) < 1)) {
+              } else if (s.jam > 0.4 || b.fixed || (!b.mode && Math.abs(b.speed) < 1 && !o.loose && s.hold > 1)) {
+                // Escorts, and hulls only just setting off, wait until they are really held up.
                 const far = Math.max(gap, 20);
                 s.way = wayRound(s, b, s.x + ux * far, s.z + uz * far, o);
-                if (!s.way && s.jam > 1.2) {
+                if (!s.way && s.jam > 2) {
                   if (arriving || s.tries > 2) { if (arriving) done = true; else s.tries = 0; }
                   if (!done && (s.rest || 0) <= 0) { s.tries++; s.rest = 6; s.way = { x: s.x, z: s.z, t: 0, back: 3.5, b, only: true }; }
                 }
@@ -921,7 +922,9 @@
     if (hard && s.jolt > 0) (throttle = 0), (want = s.heading);
     // Turn with limited rate and angular acceleration.
     const diff = F.angleDiff(s.heading, want);
-    const yawWant = clamp(diff * 3.2, -turn, turn);
+    // Among solid hulls small corrections are made unhurriedly; wide turns stay brisk.
+    const gain = hard && s.mode && !detour ? 1.8 + 1.4 * clamp((Math.abs(diff) - 0.3) / 0.7, 0, 1) : 3.2;
+    const yawWant = clamp(diff * gain, -turn, turn);
     s.yaw = approach(s.yaw, yawWant, H.turn * 6 * dt);
     const h0 = s.heading;
     s.heading += s.yaw * dt;
