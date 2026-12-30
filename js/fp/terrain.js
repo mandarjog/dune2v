@@ -574,16 +574,115 @@
 
            vec3 spiceCol = vec3(0.55, 0.13, 0.03) * (0.45 + sl * 1.4);
            vec3 col = mix(sandCol, spiceCol, wSp * 0.85);
+           float spRough = 0.0, spSheen = 0.0;
+           #ifdef RELIEF
+           // Spice as a mineral deposit: heavy grains settle in ripple troughs and lie in wind-laid drifts,
+           // thin ochre dust gives way to deep rust, and the thickest ground cakes into clotted crust.
+           if (vLayers.z > 0.002 && wG < 1.0) {
+             float spS = vLayers.z, spK = spS * 0.85;
+             float spOn = smoothstep(0.0, 0.08, spS);
+             float spNear = 1.0 - smoothstep(22.0, 70.0, rDist);
+             float spMid = 1.0 - smoothstep(45.0, 170.0, rDist);
+             float spStill = (1.0 - pit) * (1.0 - 0.8 * apronK);
+             float spHeavy = smoothstep(0.55, 0.95, spS);
+             // Drifts drawn out along the wind, bent so they never run straight.
+             vec2 spQ = MW * wp;
+             float spBend = pn(spQ * 0.1 + 613.0) - 0.5;
+             spQ += vec2(spBend, macro - 0.5) * 8.0;
+             float spA = pn(spQ * vec2(0.13, 0.286) + 401.0);
+             float spB = pn(spQ * vec2(0.38, 0.836) + 517.0);
+             float spC2 = 0.5, spFea = 0.0;
+             if (spNear > 0.0) {
+               spC2 = pn(spQ * vec2(1.1, 2.42) + 911.0);
+               // Feathery grain of the deposit, read from the soil texture.
+               vec2 spSc = vec2(1.0 / 16.0, 1.0 / 8.0);
+               vec2 spU = (MW * wp) * spSc, spUx = (MW * gWx) * spSc, spUy = (MW * gWy) * spSc;
+               spFea = clamp((dot(textureGrad(tRock, spU, spUx * 2.0 + vec2(0.004, 0.0), spUy * 2.0 + vec2(0.0, 0.004)).rgb, vec3(0.333)) - 0.204) / 0.05, -2.2, 2.2);
+             }
+             float spDrift = (spA * 0.42 + spB * 0.36 + mix(0.5, spC2, spNear) * 0.22 - 0.5) / 0.128;
+             float spGrit = clamp((grain - 1.0) / 0.13, -2.5, 2.5) * near;
+             float spRip = clamp(sH, -2.0, 2.0);
+             float wR0 = mix(0.85, 0.5, spHeavy);
+             float wR = wR0 * spNear * spStill, wF = 0.45 * spNear, wGr = 0.18 * near;
+             float spZ = spDrift * 0.65 - spRip * wR + spFea * wF + spGrit * wGr;
+             float spN0 = 0.625 + wR0 * wR0;
+             float spN1 = 0.4225 + wR * wR + wF * wF + wGr * wGr;
+             spZ /= sqrt(spN1);
+             // Share of the ground the deposit covers: scattered tongues where thin, a broken sheet where thick.
+             float spM = mix(0.27, 0.8, smoothstep(0.05, 0.95, spS));
+             float spTh = -log(spM / (1.0 - spM)) / 1.62;
+             float spW = 0.6 + 0.8 * (1.0 - spNear);
+             float spCov = smoothstep(spTh - spW, spTh + spW, spZ);
+             // As the fine sorting fades with distance the broad drifts weaken with it, leaving no bare blotches.
+             float spVar = mix(0.4, 1.0, spMid) * mix(1.0, sqrt(spN1 / spN0), 0.85);
+             // The spread is centred on the old strength, so the average colour of a field holds.
+             float spSpan = min(mix(0.62, 0.3, spHeavy), min(spK * 0.75 / spM, (1.0 - spK) / (1.0 - spM))) * spVar;
+             float spD = (spCov - spM) * spSpan;
+             float spR = spK + spD;
+             // Body of the deposit carries the ripples' own light and shade.
+             float spBody = 1.0 + (sl / 0.397 - 1.0) * 0.62;
+             vec3 spCol = vec3(0.55, 0.13, 0.03) * max(spBody, 0.0);
+             // Thin dust is ochre, thick spice a deeper rust.
+             float spT = clamp(spD * 3.0, -1.0, 1.0);
+             spCol *= vec3(1.0) + vec3(0.03, -0.2, -0.3) * spT;
+             spCol *= mix(vec3(1.0, 1.1, 1.12), vec3(1.0, 0.98, 0.97), spHeavy);
+             // Within a thick bed the mineral shifts between cinnamon and deep rust.
+             float spC = 0.0;
+             if (spS > 0.45) spC = (pn(wp * 0.16 + 733.0) * 0.55 + pn(wp * 0.55 + 811.0) * 0.45 - 0.5) / 0.152;
+             float spBed = clamp(spC * 0.7 + spDrift * 0.7, -2.0, 2.0) * spHeavy * mix(0.5, 1.0, spMid) * 1.2;
+             spCol *= vec3(1.0 - 0.08 * spBed, 1.0 - 0.18 * spBed, 1.0 - 0.18 * spBed);
+             vec3 spOut = mix(sandCol, spCol, spR);
+             // Sorting shows more in hue than in brightness.
+             spOut *= 1.0 + spD * 0.3;
+             spOut *= 1.0 + 0.042 * spGrit * spK;
+             // Caked crust where the deposit lies thickest; loose, matte powder elsewhere.
+             float spCrK = smoothstep(0.45, 0.85, spS) * spStill * (1.0 - smoothstep(22.0, 60.0, rDist));
+             if (spCrK > 0.0) {
+               spC += (0.5 - vLayers.w) * 0.8 + spFea * 0.35;
+               vec2 cu = MG * wp / 4.0, cx = MG * gWx / 4.0, cy = MG * gWy / 4.0;
+               float cH = 0.0, cG = 0.0, spCr = 0.0, cLip = 0.0, spE = spC - spRip * 0.35;
+               vec2 cN = vec2(0.0);
+               if (spE > -1.6) {
+                 vec3 cRaw = textureGrad(nBed, cu, cx, cy).rgb;
+                 cG = clamp((dot(textureGrad(tRock, cu * 1.3, cx * 1.3, cy * 1.3).rgb, vec3(0.333)) - 0.204) / 0.082, -2.0, 2.5);
+                 cH = mix(cG, clamp(bedH(cRaw.b), -2.2, 2.2), uBedH);
+                 cN = (cRaw.xy * 2.0 - 1.0) * MG;
+                 spCr = smoothstep(0.1, 0.4, spE + (cH * 0.7 + cG * 0.5) * 0.6);
+                 cLip = (1.0 - abs(spCr * 2.0 - 1.0)) * spCrK;
+                 spCr *= spCrK;
+               }
+               vec3 spMean = mix(vec3(0.53, 0.354, 0.19), vec3(0.55, 0.13, 0.03), spK);
+               if (spCr > 0.0) {
+                 cN += (tng(nRock, cu * 1.3, cx * 1.3, cy * 1.3).xy) * MG * 0.3;
+                 // Compacted mineral: a deeper rust, with paler grains on the raised crumbs.
+                 vec3 crustCol = mix(spOut, spMean, 0.7) * vec3(0.93, 0.84, 0.84) * (1.0 + 0.16 * (cH * 0.6 + cG * 0.6));
+                 crustCol *= mix(vec3(1.0), vec3(1.05, 1.35, 1.6), smoothstep(0.8, 2.4, cG) * 0.8);
+                 spOut = mix(spOut, crustCol, spCr * 0.95) * (1.0 - 0.06 * cLip);
+                 nS.xy = nS.xy * (1.0 - 0.6 * spCr) + cN * 1.1 * spCr;
+                 sDirect = mix(sDirect, 1.0 + 0.14 * cH * rLow, spCr * 0.8);
+                 sAmb = mix(sAmb, 1.0 + 0.13 * clamp(cH, -1.8, 1.5), spCr);
+                 // A faint, broad sheen on the raised crumbs; nothing small enough to sparkle.
+                 spSheen = 0.8 * spCr * smoothstep(-0.2, 1.5, cH) * (1.0 - smoothstep(12.0, 30.0, rDist));
+               }
+               // Loose powder: a little paler and fully matte.
+               float spPw = (1.0 - spCr) * spCrK;
+               spOut *= 1.0 + vec3(0.04, 0.08, 0.08) * spPw;
+               nS.xy *= 1.0 - 0.15 * spPw * smoothstep(0.0, 1.5, spDrift);
+               spRough = -0.12 * spCr + 0.08 * spPw;
+             }
+             col = mix(col, spOut, spOn);
+           }
+           #endif
            col = mix(col, groundCol, wG);
            col = mix(col, cliffCol * 0.85, wC);
            // Troughs of the ground swells sit slightly darker than their crests.
            col *= mix(0.86, 1.08, vLayers.w);
            gNrm = normalize(mix(mix(nS, nG, wG), nC, wC));
-           gRough = mix(0.92, mix(0.85, 0.7, wBed), wG);
+           gRough = mix(0.92 + spRough * (1.0 - wC), mix(0.85, 0.7, wBed), wG);
            #ifdef RELIEF
            gDirect = mix(mix(sDirect, rDirect, wG), 1.0, wC);
            gAmb = mix(mix(sAmb, rAmb, wG), 1.0, wC);
-           gSheen *= (1.0 - wG) * (1.0 - wC) * (1.0 - wSp) * (1.0 - uWet.x);
+           gSheen = (gSheen * (1.0 - wSp) + spSheen) * (1.0 - wG) * (1.0 - wC) * (1.0 - uWet.x);
            #endif
            if (uWet.x > 0.0) {
              float wet = uWet.x, dist = length(vViewPosition);
