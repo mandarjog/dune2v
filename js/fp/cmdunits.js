@@ -50,7 +50,7 @@
     };
     make(B.cap);
     B.add = (m4, col, dim, look) => {
-      if (B.n >= B.cap) make(B.cap * 2);
+      if (B.n + (B.held || 0) >= B.cap) make(B.cap * 2);
       B.mesh.setMatrixAt(B.n, m4);
       if (looks) geo.attributes.look.setXYZW(B.n, look[0], look[1], look[2], look[3]);
       if (colored) {
@@ -59,7 +59,9 @@
       }
       B.n++;
     };
+    B.room = (k) => { B.held = k; while (B.n + k > B.cap) make(B.cap * 2); };
     B.end = () => {
+      B.held = 0;
       const m = B.mesh;
       m.count = B.n;
       m.visible = B.n > 0;
@@ -1107,7 +1109,7 @@
     group: () => group,
     /** Work on a vehicle's close-up model ahead of need (js/fp/airahead.js). */
     nearAhead,
-    kit: { batch, withLite, liteShadow, nearKind, burnt: () => wreckMat || (wreckMat = D.FPArmor.material({ burnt: true })), three: () => THREE }, // js/fp/airgather.js
+    kit: { batch, withLite, liteShadow, nearKind, burnt: () => wreckMat || (wreckMat = D.FPArmor.material({ burnt: true })), three: () => THREE, foot: () => drawn && drawn.foot }, // js/fp/airgather.js
     /** Let go of close-up models left half built. */
     dropAhead() { for (const K of kinds.values()) K.making = null; },
     /** Run fn with units drawn in the command view's style even during a flight. */

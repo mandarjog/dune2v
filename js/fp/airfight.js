@@ -165,7 +165,7 @@
       return base;
     }
 
-    let standJ, proneJ = [], runJ;
+    let standJ, proneJ = [], runJ, rest = null;
     try {
       const fight = { type: 'attack', targetId: -999 };
       // Stances.
@@ -173,6 +173,7 @@
         const A = yield* actor(fight);
         if (st === 'stand') {
           const g = A.s.rifle.geometry; if (g) { if (!g.boundingBox) g.computeBoundingBox(); gunLen = clamp(g.boundingBox.max.z - 0.26, 0.6, 1.1); }
+          if (A.body.skeleton.boneInverses) { rest = new Float32Array(NB * 12); for (let b = 0; b < NB; b++) put(rest, b * 12, m4.copy(A.body.skeleton.boneInverses[b]).invert().premultiply(A.body.bindMatrixInverse).elements); }
         }
         I.drill(A.s, st); yield* A.run(1.4);
         const base = yield* aim(A, st); if (D.AirAbout) D.AirAbout.note(st, A, base);
@@ -319,7 +320,7 @@
     rows.forEach((r, i) => data.set(r, i * STRIDE));
     const tex = new THREE.DataTexture(data, STRIDE / 4, rows.length, THREE.RGBAFormat, THREE.FloatType);
     tex.needsUpdate = true;
-    return { clips, data, meta, tex, rows: rows.length };
+    return { clips, data, meta, tex, rows: rows.length, rest };
   }
 
   // ---------- choosing what to do ----------
@@ -1093,6 +1094,7 @@
       if (D.AirShock) D.AirShock.begin(0);
       if (D.AirTrigger) D.AirTrigger.begin();
       if (D.AirAbout) D.AirAbout.begin();
+      if (D.AirLain) D.AirLain.begin(three, g, cam, heightAt);
       if (lib && !unheard) listen(game(), clock);
     },
     /** Meshes made ahead so their shaders compile before they are needed. */
@@ -1101,9 +1103,10 @@
       if (!API.on || !eye || !ready(owner)) return [];
       return [fullSet({ owner, heavy: false }).mesh, lightSet(owner).mesh];
     },
-    leave() { if (D.AirShock) D.AirShock.leave(); if (D.AirTrigger) D.AirTrigger.leave(); if (D.AirAbout) D.AirAbout.leave(); eye = null; open = false; log = []; field = null; hullN = 0; hullsAt = -1; for (const k in sets) { sets[k].n = 0; sets[k].mesh.count = 0; sets[k].mesh.visible = false; } },
+    leave() { if (D.AirLain) D.AirLain.leave(); if (D.AirShock) D.AirShock.leave(); if (D.AirTrigger) D.AirTrigger.leave(); if (D.AirAbout) D.AirAbout.leave(); eye = null; open = false; log = []; field = null; hullN = 0; hullsAt = -1; for (const k in sets) { sets[k].n = 0; sets[k].mesh.count = 0; sets[k].mesh.visible = false; } },
     stats: () => ({ ready: !!lib, bakeMs: Math.round(bakeMs), rows: lib ? lib.rows : 0, full: count.full, light: count.light, lightTris: light ? light.idx.length / 3 : 0 }),
     table: () => lib && lib.clips,
+    poses: () => lib, // read-only, for js/fp/airlain.js
     /** Where a man's head and hips are drawn, in his own frame. For inspection. */
     joints(M) { const o = [0, 0, 0]; sample(M.c, M.t, o, 0); return lib.meta[o[2] < 0.5 ? o[0] : o[1]]; },
     of: (v) => v.obj.crowd.fight,
@@ -1219,7 +1222,7 @@
           // Turn the short way from his facing to the line of the body.
           let da = wrap(ax); if (da > Math.PI / 2) da -= Math.PI; else if (da < -Math.PI / 2) da += Math.PI;
           W2.compose(pos.set(x + wx, y - (M.sl ? M.nx * wx + M.nz * wz : 0) + 0.12, z + wz), frameOn(M, yaw + da * flat, 1), scl.set(wide, 1, long));
-          shade(W2);
+          if (!(D.AirLain && D.AirLain.shade(M, W, W2, A4, B4, flat, left, dist, y - gy + 0.03 - sunk, sunk, F && P.w ? F : null))) shade(W2);
         }
       }
       return true;
@@ -1235,6 +1238,7 @@
         if (S.n) for (const a of [m.instanceMatrix, m.instanceColor, S.look, S.mixA, S.mixB]) { a.clearUpdateRanges(); a.addUpdateRange(0, S.n * a.itemSize); a.needsUpdate = true; }
         S.n = 0;
       }
+      if (D.AirLain) D.AirLain.end(open, dt);
       open = false;
     },
   });
