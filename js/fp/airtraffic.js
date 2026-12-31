@@ -159,6 +159,7 @@
     frame(game, units, remains) {
       if (!D.Crash) return;
       if (!ghost && D.AirRollout) D.AirRollout.frame(game, units, remains);
+      if (!ghost && D.AirPivot) D.AirPivot.frame(game, units);
       if (!crowd || owner !== game) {
         owner = game;
         crowd = D.FPDrive.crowd({ hit: () => 0, air: rules });
@@ -261,7 +262,8 @@
         s.jam = s.held = 0;
       }
       o.crowd = crowd;
-      D.FPDrive.step(s, tx + A.ox, tz + A.oz, dt, o);
+      if (!ghost && D.AirPivot) D.AirPivot.step(u, s, tx + A.ox, tz + A.oz, dt, o);
+      else D.FPDrive.step(s, tx + A.ox, tz + A.oz, dt, o);
       o.ahead = ahead;
       o.crowd = null;
       return s;

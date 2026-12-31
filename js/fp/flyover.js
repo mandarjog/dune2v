@@ -790,8 +790,8 @@
       const c = S.camera.position;
       return Math.hypot(x - c.x, z - c.z) < 560;
     },
-    gone(v) { if (D.AirRollout) D.AirRollout.gone(v); if (!(D.AirSink && D.AirSink.swallow(game, v))) D.CmdWorms.swallow(game, v); },
-    fall: (v) => { if (D.AirRollout) D.AirRollout.fall(v); const down = (D.AirUnload && D.AirUnload.fall(v), D.AirSite && v.airSite !== undefined ? D.AirSite.fall(v, (w) => !!D.AirWreck && D.AirWreck.fall(w)) : !!D.AirWreck && D.AirWreck.fall(v)); if (D.AirRollout) D.AirRollout.fell(v, down); return down; },
+    gone(v) { if (D.AirPivot) D.AirPivot.gone(v); if (D.AirRollout) D.AirRollout.gone(v); if (!(D.AirSink && D.AirSink.swallow(game, v))) D.CmdWorms.swallow(game, v); },
+    fall: (v) => { if (D.AirPivot) D.AirPivot.gone(v); if (D.AirRollout) D.AirRollout.fall(v); const down = (D.AirUnload && D.AirUnload.fall(v), D.AirSite && v.airSite !== undefined ? D.AirSite.fall(v, (w) => !!D.AirWreck && D.AirWreck.fall(w)) : !!D.AirWreck && D.AirWreck.fall(v)); if (D.AirRollout) D.AirRollout.fell(v, down); return down; },
     blast: (e) => !!D.AirWreck && D.AirWreck.blast(e),
     pace: () => 1,
     building(b, v, d) {
@@ -1073,6 +1073,7 @@
       if (D.AirSteady) D.AirSteady.enter(THREE, { scene: S.scene, camera: S.camera, renderer: S.renderer, composer: S.composer, units: D.CmdUnits.group() });
       if (D.AirGather) D.AirGather.enter(THREE, { game, camera: S.camera, scene: S.scene, renderer: S.renderer, composer: S.composer, units: S.units });
       if (D.AirUnload) D.AirUnload.enter(THREE, { game, camera: S.camera, units: S.units, buildings: S.buildings });
+      if (D.AirPivot) D.AirPivot.enter();
       if (D.AirRollout) D.AirRollout.enter(THREE, { game, camera: S.camera, units: S.units, buildings: S.buildings, ground: world.tamed ? world.tamed.rideAt : W.ground.rideAt, fx: S.fx, breeze: S.breeze, sees: (x, z, m) => seen(x, z, m, FAR_UNITS), dress: (b, v) => owner.building(b, v, 0) });
       if (D.AirRuts) D.AirRuts.enter(THREE, { game, scene: S.scene, camera: S.camera, renderer: S.renderer, terrain: W.ground, fx: S.fx, sun: S.sun, units: S.units, breeze: S.breeze });
       if (D.AirSink) D.AirSink.enter(THREE, { scene: S.scene, camera: S.camera, ground: W.ground, U: W.U, sun: S.sun, hemi: S.hemi, dir, units: S.units, breeze: S.breeze });
@@ -1166,6 +1167,7 @@
       if (D.AirSink) D.AirSink.leave();
       if (D.AirMen) D.AirMen.leave();
       if (D.AirWreck) D.AirWreck.leave();
+      if (D.AirPivot) D.AirPivot.leave();
       if (D.AirRollout) D.AirRollout.leave();
       if (D.AirUnload) D.AirUnload.leave();
       if (D.AirSteady) D.AirSteady.leave();
