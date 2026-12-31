@@ -114,7 +114,7 @@ float lodCell(vec2 p) {
 
   function halfOf(b, far) {
     let H = halves.get(b);
-    if (!H) halves.set(b, (H = half(meshOf(b), far, FADING)));
+    if (!H) halves.set(b, (H = half(meshOf(b), far, D.AirEase ? D.AirEase.room(FADING) : FADING)));
     return H;
   }
 
@@ -196,15 +196,16 @@ float lodCell(vec2 p) {
     S.at = C.frame;
     if (S.k === want) return null;
     const mid = S.k > 0 && S.k < 1;
-    if (C.n >= FADING) { S.k = want; stats.cut++; return null; }
+    if (C.n >= FADING && (!D.AirEase || !D.AirEase.spare(C.n, FADING, mid, C.frame))) { S.k = want; stats.cut++; return null; }
     try {
       const A = near(), B = A && far();
       if (!A || !B || A.length !== B.length || !meshOf(A[0]) || !ready(A[0])) { S.k = want; return null; }
+      if (C.n >= FADING && !D.AirEase.fits(A, B, halves, FADING)) { S.k = want; stats.cut++; return null; }
       // A source batch with no room left cannot pass its damage on.
       if (!A[0].set && A[0].A && A[0].n >= A[0].m.instanceMatrix.count) { S.k = want; return null; }
       S.k = step(S.k, want, dt);
       if (S.k === want) return null;
-      const P = pairOf(A, B);
+      const P = C.n >= FADING && !pairs.has(A) ? D.AirEase.own(() => pairOf(A, B)) : pairOf(A, B);
       for (let i = 0; i < P.length; i++) P[i].k = S.k;
       if (!mid) stats.begun++;
       C.n++;

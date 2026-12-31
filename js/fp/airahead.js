@@ -392,6 +392,7 @@
     };
     if (B.world && B.view) common(out, kits);
     else kits();
+    if (B.view && D.AirEase && D.AirEase.ahead) out.push(...D.AirEase.ahead(B.three, B.game, B.buildings, B.view));
     if (F && F.prepare && B.units) {
       const seen = new Set();
       for (const v of B.units.values()) {

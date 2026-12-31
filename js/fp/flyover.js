@@ -791,16 +791,18 @@
       return Math.hypot(x - c.x, z - c.z) < 560;
     },
     gone(v) { if (D.AirPivot) D.AirPivot.gone(v); if (D.AirRollout) D.AirRollout.gone(v); if (!(D.AirSink && D.AirSink.swallow(game, v))) D.CmdWorms.swallow(game, v); },
-    fall: (v) => { if (D.AirPivot) D.AirPivot.gone(v); if (D.AirRollout) D.AirRollout.fall(v); if (D.AirMachinery) D.AirMachinery.fall(v); const down = (D.AirUnload && D.AirUnload.fall(v), D.AirSite && v.airSite !== undefined ? D.AirSite.fall(v, (w) => !!D.AirWreck && D.AirWreck.fall(w)) : !!D.AirWreck && D.AirWreck.fall(v)); if (D.AirRollout) D.AirRollout.fell(v, down); if (D.AirMachinery) D.AirMachinery.fell(v, down); return down; },
+    fall: (v) => { if (D.AirEase) D.AirEase.drop(v); if (D.AirPivot) D.AirPivot.gone(v); if (D.AirRollout) D.AirRollout.fall(v); if (D.AirMachinery) D.AirMachinery.fall(v); const down = (D.AirUnload && D.AirUnload.fall(v), D.AirSite && v.airSite !== undefined ? D.AirSite.fall(v, (w) => !!D.AirWreck && D.AirWreck.fall(w)) : !!D.AirWreck && D.AirWreck.fall(v)); if (D.AirRollout) D.AirRollout.fell(v, down); if (D.AirMachinery) D.AirMachinery.fell(v, down); return down; },
     blast: (e) => !!D.AirWreck && D.AirWreck.blast(e),
     pace: () => 1,
     building(b, v, d) {
       const c = S.camera.position, p = v.obj.position;
       if (D.AirSite) D.AirSite.sync(b, v, d);
+      if (D.AirEase) D.AirEase.before(b, v);
       if (D.AirRoofs) D.AirRoofs.sync(THREE, b, v, game);
       if (D.AirUnload) D.AirUnload.fit(b, v);
       if (D.AirWreck) D.AirWreck.sync(THREE, b, v);
       if (D.AirMachinery) D.AirMachinery.sync(b, v, d);
+      if (D.AirEase) D.AirEase.after(b, v);
       if (Math.abs(p.x - c.x) + Math.abs(p.z - c.z) < 600) (D.AirWreck || D.Command).smoke(game, S.fx, b, v, d);
     },
     light(s) {
@@ -1075,6 +1077,7 @@
       if (D.AirBase) D.AirBase.enter(THREE, { game, camera: S.camera, terrain: W.ground, fx: S.fx, dir, units: S.units, buildings: S.buildings });
       if (D.AirMachinery) D.AirMachinery.enter(THREE, { game, state: S.state, units: S.units, buildings: S.buildings });
       if (D.AirSteady) D.AirSteady.enter(THREE, { scene: S.scene, camera: S.camera, renderer: S.renderer, composer: S.composer, units: D.CmdUnits.group() });
+      if (D.AirEase) D.AirEase.enter(THREE, { scene: S.scene });
       if (D.AirGather) D.AirGather.enter(THREE, { game, camera: S.camera, scene: S.scene, renderer: S.renderer, composer: S.composer, units: S.units });
       if (D.AirUnload) D.AirUnload.enter(THREE, { game, camera: S.camera, units: S.units, buildings: S.buildings });
       if (D.AirPivot) D.AirPivot.enter();
@@ -1098,6 +1101,7 @@
       cam.updateMatrixWorld();
       frustum.setFromProjectionMatrix(m4.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
       world.U.uClock.value = (world.U.uClock.value + dt) % 2000;
+      if (D.AirEase) D.AirEase.begin();
       if (D.AirShade) D.AirShade.begin();
       if (D.AirRollout) D.AirRollout.begin(dt);
       if (D.AirSite) D.AirSite.begin(dt);
@@ -1119,6 +1123,7 @@
       if (D.AirField) D.AirField.update(dt);
       if (D.AirHurt) D.AirHurt.update(dt);
       if (D.AirSteady) D.AirSteady.update(dt);
+      if (D.AirEase) D.AirEase.update(dt);
       if (D.AirRuts) D.AirRuts.update(dt);
       if (D.AirYard) D.AirYard.update(dt);
       if ((cullIn -= dt) <= 0) (cullIn = 0.25), cull();
@@ -1165,6 +1170,7 @@
       W.ground.kit.far.visible = true;
       W.ground.U.uFogOn.value = saved.fog;
       D.CmdUnits.end(0);
+      if (D.AirEase) D.AirEase.leave();
       if (D.AirAhead) D.AirAhead.leave();
       if (D.AirShade) D.AirShade.leave();
       if (D.AirSmokeShade) D.AirSmokeShade.leave();

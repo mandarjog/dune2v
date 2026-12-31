@@ -594,7 +594,7 @@
   function refused() {
     const dbg = D.FP && D.FP.debug && D.FP.debug(), r = dbg && dbg.renderer;
     if (!r || !r.info || !r.info.programs) return false;
-    for (const p of r.info.programs) if (p.diagnostics && p.diagnostics.runnable === false && /surf-[a-z]+-air/.test(p.cacheKey) && !/-plain|-unused/.test(p.cacheKey)) return true;
+    for (const p of r.info.programs) if (p.diagnostics && p.diagnostics.runnable === false && /surf-[a-z]+-air/.test(p.cacheKey) && !/-plain|-unused|-airease/.test(p.cacheKey)) return true;
     return false;
   }
   function enter(g) {
