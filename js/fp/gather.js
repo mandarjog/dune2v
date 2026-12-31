@@ -671,7 +671,7 @@
     const feed = dig && S.down > 0.85 ? 1 : 0;
     S.feed = toward(S.feed, feed, dt / (feed ? 1.2 : 1.0));
     const f = fullness(u);
-    S.fill = toward(S.fill, f, dt * (f > S.fill ? T.fill : T.drain));
+    S.fill = S.held != null ? S.held : toward(S.fill, f, dt * (f > S.fill ? T.fill : T.drain));
     return S;
   }
 
@@ -1028,7 +1028,7 @@
   }
 
   const api = (D.FPGather = {
-    T, PLANS, MOST, FAR, VERT, FRAG, RUN_PARS, RUN_BODY, gearUniforms, off: false, finish, state, step, loadPose, sync, prepare, fit, strip, wreck, draw, put, calm,
+    T, PLANS, MOST, FAR, VERT, FRAG, RUN_PARS, RUN_BODY, gearUniforms, off: false, finish, state, step, loadPose, pose, sync, prepare, fit, strip, wreck, draw, put, calm,
     begin: () => { used = 0; },
     init: (three) => { THREE = three; },
     stats: () => ({ rigs: stats.rigs, cards: used, ms: stats.ms, plans: made.map((B) => ({ id: B.id, tris: B.tris, ms: Math.round(B.ms), slices: B.slices, worst: Math.round(B.worst * 10) / 10 })) }),

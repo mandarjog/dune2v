@@ -96,6 +96,7 @@
       for (const q of b.buildQueue || []) want(q.type, b.owner, 30 + d * 0.1);
       if (b.type === 'refinery' && b.buildProgress < 1) want('harvester', b.owner, 40);
       const v = S.buildings && S.buildings.get(b.id);
+      if (b.type === 'refinery' && d < REACH && D.FPUnload) chore('unload:' + b.owner + ':' + ((b.id * 7 + 1) % VARIANTS), 35, (ms) => D.FPUnload.prepare(THREE, b, ms));
       if (!v || !v.obj || d > REACH) continue;
       if (R && R.due && R.due(b, v)) {
         add(b.buildQueue && b.buildQueue.length ? 20 : 300 + d, (ms) => {

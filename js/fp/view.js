@@ -741,6 +741,7 @@
   }
 
   function clearEntities() {
+    if (D.FPUnload) D.FPUnload.clear();
     for (const m of [units, buildings, worms]) {
       for (const v of m.values()) dropView(v);
       m.clear();
@@ -2089,6 +2090,7 @@
     if (!cmd) pennants.end();
     if (!cmd && !st.flight && fx.spiceDust) fx.spiceDust(game, units, dt, me);
     if (!cmd && D.FPGather) D.FPGather.sync(THREE, game, units, dt, camera.position, !st.flight);
+    if (D.FPUnload) D.FPUnload.sync(THREE, game, units, buildings, dt, camera.position, !cmd && !st.flight);
     for (const [id, v] of units) {
       if (!live.has(id)) {
         if (v.drive && v.drive.transit === true) D.FPRollout.gone(v);

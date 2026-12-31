@@ -491,6 +491,7 @@
       const c = chore('fittings', (ms) => {
         if (!numbered) { numbered = D.FPModels.prepareNumbers(b.type, b.owner, b.tileW, b.tileH, ms); return false; }
         if (D.FPDress && D.FPDress.prepare && !D.FPDress.prepare(THREE, b, 0, ms)) return false;
+        if (b.type === 'refinery' && D.FPUnload && !D.FPUnload.prepare(THREE, b, ms)) return false;
         built.add(k);
         stats.buildings++;
         return true;

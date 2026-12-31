@@ -892,6 +892,8 @@
         V.verts += J.n;
       }
     }
+    let unload = null;
+    if (K.n && L.type === 'refinery' && D.FPUnload) { yield; unload = yield* D.FPUnload.fit(Object.assign(worksKit(), { merge }), K, L, C); }
     if (K.n) {
       const have = new Set();
       for (const [i, o] of L.body.children.entries()) {
@@ -912,6 +914,7 @@
       }
     }
     if (K.n && D.FPMachinery && D.FPMachinery.has(L.type)) { yield; V.rig = D.FPMachinery.rig(Object.assign(worksKit(), { merge, craneJib }), L, C, W, V); }
+    if (unload) V.unload = unload;
     stats.built++; stats.verts += V.verts;
     return V;
   }
@@ -923,6 +926,7 @@
     S.on = on;
     for (const [o, a, b] of S.swap) o.geometry = on ? (S.far && b.userData.far) || b : a;
     for (const o of S.extra) o.visible = on;
+    if (S.unload) D.FPUnload.wear(S.unload, on);
     if (S.jib) { S.jib.visible = on; S.old.visible = !on; }
   }
 
@@ -952,6 +956,7 @@
     }
     S.works = !!V.works; S.lod = V.lod || FINE;
     if (V.rig) S.rig = D.FPMachinery.attach(S, V.rig, v);
+    if (V.unload && D.FPUnload) S.unload = D.FPUnload.attach(S, V.unload, b, v);
     // Whoever borrows the model for another view gets the shared one.
     obj.addEventListener('added', () => wear(S, obj.parent === S.home && !api.off && !S.held));
     v.dress = S;

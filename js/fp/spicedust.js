@@ -46,6 +46,7 @@
     if (!h || u.pilot || u.hp <= 0) return '';
     if (h.state === 'harvest' || h.state === 'harvesting') return 'dig';
     if (h.state === 'unload') {
+      if (D.FPUnload && D.FPUnload.claims(u.id)) return '';
       const cap = game.spiceCap && game.spiceCap[u.owner], cr = game.credits && game.credits[u.owner];
       return cap != null && cr >= cap ? '' : 'spill'; // full silos take nothing
     }
@@ -532,7 +533,7 @@
       }
     }
     let rate0 = 1;
-    const GX = {}, GW = { x: 0, z: 0 };
+    const GX = {}, GW = { x: 0, z: 0 }, UM = { rich: 1 };
 
     function update(dt, eye) {
       cam.x = eye.x; cam.y = eye.y; cam.z = eye.z;
@@ -552,6 +553,7 @@
       const share = Math.max(0.6, Math.min(1, Math.sqrt(2.5 / Math.max(1, live))));
       drawn = 0;
       if (api.gather) { api.gather.begin(); GW.x = wx; GW.z = wz; }
+      if (D.FPUnload && D.FPUnload.busy() && !api.hide && fed < 0.5) { colours(UM); D.FPUnload.draw(Object.assign(GX, { cam, out: host.out, deep, pale, wind: GW })); }
       for (const [id, M] of mills) {
         if (fed > 1) M.want = '';
         if (M.on) place(M);
@@ -568,7 +570,7 @@
 
     const sys = {
       sync, update, mills,
-      get busy() { return mills.size > 0; },
+      get busy() { return mills.size > 0 || (!!D.FPUnload && D.FPUnload.busy()); },
       get count() { return drawn; },
       get live() { return live; },
       clear() { mills.clear(); found.length = 0; drawn = live = 0; scan = 0; fresh = 1; game = views = me = null; },
