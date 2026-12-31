@@ -204,6 +204,7 @@
   const STACK = PLUME && D.FPStacks ? D.FPStacks : null; // js/fp/stacks.js
   const COLUMN = FUEL && D.FPColumn ? D.FPColumn : null; // js/fp/column.js
   const SPICE = TRAIL && D.FPSpiceDust ? D.FPSpiceDust : null; // js/fp/spicedust.js
+  const BURST = WAKE && D.FPAirBurst ? D.FPAirBurst : null; // js/fp/airburst.js
 
   const CLOUD_VERT = `
     attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iA; attribute vec4 iB; attribute vec4 iC; attribute vec4 iD;
@@ -211,7 +212,7 @@
     varying vec4 vCol; varying vec2 vUv; varying vec3 vSun; varying float vUp; varying float vH;
     varying vec4 vK; varying float vAhead; varying vec2 vQ; varying vec4 vC; varying vec4 vT;
     varying vec4 vD; varying vec2 vR;${D.FPBlastFire ? D.FPBlastFire.DECL_V : ''}
-    void main() {${SPICE ? SPICE.VERT : ''}${COLUMN ? COLUMN.VERT : ''}${STACK ? STACK.VERT : ''}${TRAIL ? TRAIL.VERT : ''}${WAKE ? WAKE.VERT : ''}${PLUME ? PLUME.VERT : ''}${AIR ? AIR.VERT : ''}${FUEL ? FUEL.VERT : ''}${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
+    void main() {${BURST ? BURST.VERT : ''}${SPICE ? SPICE.VERT : ''}${COLUMN ? COLUMN.VERT : ''}${STACK ? STACK.VERT : ''}${TRAIL ? TRAIL.VERT : ''}${WAKE ? WAKE.VERT : ''}${PLUME ? PLUME.VERT : ''}${AIR ? AIR.VERT : ''}${FUEL ? FUEL.VERT : ''}${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
       vCol = iCol;
       float size = iA.x, c = cos(iA.y), s = sin(iA.y);
       vec4 mv = viewMatrix * vec4(iPos.x, iPos.y + lift, iPos.z, 1.0);
@@ -309,7 +310,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       if (vK.y > 0.0) col += vec3(0.9, 0.16, 0.02) * smoothstep(0.15, 0.6, vK.y * (0.4 + den)) * 0.7;
       return vec4(col, min(a, 1.0));
     }
-    void main() {${SPICE ? SPICE.FRAG : ''}${COLUMN ? COLUMN.FRAG : ''}${STACK ? STACK.FRAG : ''}${TRAIL ? TRAIL.FRAG : ''}${WAKE ? WAKE.FRAG : ''}${PLUME ? PLUME.FRAG : ''}${AIR ? AIR.FRAG : ''}${FUEL ? FUEL.FRAG : ''}${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
+    void main() {${BURST ? BURST.FRAG : ''}${SPICE ? SPICE.FRAG : ''}${COLUMN ? COLUMN.FRAG : ''}${STACK ? STACK.FRAG : ''}${TRAIL ? TRAIL.FRAG : ''}${WAKE ? WAKE.FRAG : ''}${PLUME ? PLUME.FRAG : ''}${AIR ? AIR.FRAG : ''}${FUEL ? FUEL.FRAG : ''}${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
       if (vC.w < 0.0) {
         float r2 = dot(vQ, vQ);
         if (r2 >= 1.0) discard;
@@ -671,6 +672,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
           const r = rank[i];
           if (r >= puffs) {
             const p = order[r];
+            if (p.airBurst) { BURST.put(p, m++, arr); continue; }
             if (p.column) { COLUMN.put(p, m++, arr); continue; }
             if (p.spice) { SPICE.put(p, m++, arr); continue; }
             if (p.stack) { STACK.put(p, m++, arr); continue; }
@@ -1849,6 +1851,7 @@ const DUST = [0.75, 0.52, 0.32];
           cloud(x, g + 0.2, z, { lane: 2, vx: vx * 1.5, vy: vy * 1.1, vz: vz * 1.5, grav: 12, life: 0.6, s0: 0.15, s1: 0.3, a: 0.8, c0: C.earth, g });
         } }) : null;
       const airRoundOn = () => !!airRounds && !D.FPAirRounds.off && airGunOn();
+      const airBurst = BURST && airGuns && fires ? BURST.create({ wind: windV, budget, dust: DUST, groundAt, sunDir: smoke.U.sunDir.value, sun: smoke.U.sunCol.value, guns: airGuns }) : null; // js/fp/airburst.js
       const breachOn = () => !!breach && gunOn() && fuel.on() && smoke.U.fuelOn.value > 0;
       // js/fp/plume.js: smoke and fire from damaged tanks.
       const plume = PLUME && gunfire && fires ? PLUME.create({ wind: windV, budget, out: smoke.flames }) : null;
@@ -2619,6 +2622,7 @@ const DUST = [0.75, 0.52, 0.32];
           K.air = on ? cam : null;
           if (on && AIR) D.FPBlastFire.load(THREE);
           if (airRounds && !on) airRounds.clear();
+          if (airBurst) { if (on) WAKE.load(THREE); else airBurst.clear(); }
           if (airGuns && on) D.FPGunfire.load(THREE);
           else if (airGuns && (airGuns.used || smoke.gun)) {
             // Landing hands back the plain effects.
@@ -3086,6 +3090,7 @@ const DUST = [0.75, 0.52, 0.32];
             return;
           }
           const g = groundAt(p.x, p.z, p.y - 0.6);
+          if (airBurst && !lane && kind !== 'bullet' && hit !== 'armor' && !BURST.off && airGunOn() && WAKE.tex && smoke.U.airOn.value > 0 && airBurst.burst(p.x, g, p.z, kind === 'rocket' ? 0.55 : heavy ? 1.5 : 1, cam)) { forInset(() => plain.impact(p, kind, heavy, hit)); airGuns.used = true; return; }
           if (kind === 'bullet') {
             if (hit === 'armor') {
               api.sparks(p.x, p.y, p.z, 5, 6);
@@ -3518,6 +3523,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (airPlume && K.air && !K.on && api.airPlume()) { smoke.U.plumeTex.value = PLUME.tex; smoke.U.plumeFire.value = PLUME.fireTex; smoke.oldTank = !!airPlume.old; airPlume.update(dt, cam, smoke.flames); }
           if (airBase && K.air && !K.on && api.airBase()) { smoke.U.dustTex.value = WAKE.tex; airBase.update(dt, cam, smoke.flames); smoke.oldVent = !!airBase.old; }
           if (airDust && K.air && !K.on && api.airDust()) { smoke.U.dustTex.value = WAKE.tex; airDust.update(dt, cam, smoke.flames); smoke.oldWake = !!airDust.old; }
+          if (airBurst && airBurst.busy && smoke.gun && K.air && !K.on) { smoke.U.dustTex.value = WAKE.tex; airBurst.update(dt, cam, smoke.flames); }
           if (trail) { if (trailOn()) { smoke.U.trailTex.value = TRAIL.tex; smoke.oldWake = !!TRAIL.plain; if (trail.busy) trail.update(dt, cam); if (TRAIL.plain) { let n = 0; for (const f of smoke.flames) if (!f.trail) smoke.flames[n++] = f; smoke.flames.length = n; } } else if (trail.busy) trail.clear(); }
           if (spiceDust && spiceDust.busy) { if (trailOn() && !SPICE.off) spiceDust.update(dt, cam); else spiceDust.clear(); }
           if (ejecta && ejecta.held) { if (breachOn() && !D.FPEjecta.off) ejecta.update(dt, cam); else ejecta.drop(); }
@@ -3610,6 +3616,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (arms) arms.clear();
           if (ejecta) ejecta.clear();
           if (airGuns) airGuns.clear();
+          if (airBurst) airBurst.clear();
           if (airRounds) airRounds.clear();
           smog = 0;
           for (const s of lights) { if (s.glow > 0) unlit(s); s.l.intensity = s.life = 0; }
