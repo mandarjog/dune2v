@@ -519,6 +519,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       this.air = null; // see D.FPAirFire
       this.lane = p.lane || 0; // 1: only for the inset, 2: only seen from the tank (D.FPGunfire)
       this.earth = p.earth || null; // [seconds held dense, seconds to fray, firelight]
+      this.settle = null; // see D.FPSettle
     }
   }
 
@@ -586,7 +587,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       list,
       flames: [],
       near: false, // the ground view is looking
-      extra: 0, gun: false,
+      extra: 0, gun: false, settle: null,
       spawn(p) {
         if (list.length >= max) return p;
         p.age = -(p.wait || 0);
@@ -649,10 +650,12 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
         let shown = 0;
         const front = this.near && !K.on && !K.air && !!U.blast.value && U.blastOn.value > 0;
         const aloft = !!AIR && !!K.air && !K.on && !!U.blast.value && !!U.wisps.value && U.airOn.value > 0;
+        const settle = front && this.settle && !D.FPSettle.plain && !D.FPSettle.off ? this.settle : null;
         for (let i = 0; i < n; i++) if (list[i].age >= 0) {
           const p = list[i];
           if (p.lane && p.lane !== (this.gun && (this.near || K.air) && !K.on ? 2 : 1) && !(p.tank && this.oldTank) && !(p.woke && this.oldWake) && !(p.vented && this.oldVent)) continue;
           order[shown] = p; keys[shown] = aloft ? AIR.key(p) : p.key;
+          if (settle && p.settle && p.settle.on && (keys[shown] = settle.key(p.settle, cam)) < 0) continue;
           // The hottest lobes show through the ones around them.
           if (front && p.lobe > 0 && p.hub[4] && p.age < p.burn * p.hub[3]) {
             const d = Math.max(0, Math.sqrt(p.key) - p.hub[4] * (1 - p.age / (p.burn * p.hub[3])));
@@ -784,6 +787,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
             iE[m * 4 + 2] = p.side;
             iB[m * 4 + 2] = -1;
             iB[m * 4 + 3] = p.tall;
+            if (settle && p.settle) settle.put(p.settle, m, arr, cam);
             m++;
             continue;
           }
@@ -793,6 +797,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
           }
           iB[m * 4 + 2] = p.back;
           iB[m * 4 + 3] = p.earth ? 1 : p.tall;
+          if (settle && p.settle) settle.put(p.settle, m, arr, cam);
           m++;
         }
         send(m);
@@ -1836,6 +1841,14 @@ const DUST = [0.75, 0.52, 0.32];
       const armsOn = () => !!arms && gunOn();
       // js/fp/ejecta.js: earth thrown out by shells bursting in the ground.
       const ejecta = D.FPEjecta && gunfire && fuel ? D.FPEjecta.create(THREE, group, Object.assign({ scale: glow.U.scale }, smoke.U), { budget, wind: windV, cloud: (x, y, z, o) => { if (smoke.list.length > 2300) return o; o.lane = 2; return cloud(x, y, z, o); }, shown: () => !K.on && !K.air }) : null;
+      // js/fp/settle.js: how the dust and smoke of a fight age once their first moment is over.
+      const settle = D.FPSettle && D.FPBlastFire ? (smoke.settle = D.FPSettle.create({ wind: windV, ground: groundAt })) : null;
+      const settleOn = () => !!settle && !D.FPSettle.off && !lane && closeUp() && !!D.FPBlastFire.tex;
+      if (settle && gunfire) {
+        const shot = gunfire.muzzle, struck = gunfire.hit;
+        gunfire.muzzle = (p, dir, eye) => { const n = smoke.list.length, r = shot(p, dir, eye); if (settleOn()) settle.take(smoke.list, n, smoke.list.length, 'gun', p.x, groundAt(p.x, p.z, p.y - 2), p.z, 0.7); return r; };
+        gunfire.hit = (h, s, eye) => { const n = smoke.list.length, r = struck(h, s, eye); if (settleOn()) settle.take(smoke.list, n, smoke.list.length, 'hit', h.x, groundAt(h.x, h.z, h.y - 1.4), h.z, s); return r; };
+      }
       // js/fp/airguns.js: cannon fire and hits on armor seen from the ornithopter.
       const airGuns = D.FPAirGuns && AIR && gunfire ? D.FPAirGuns.create(THREE, group, Object.assign({ scale: glow.U.scale }, smoke.U), {
         cloud: (x, y, z, o) => { if (smoke.list.length > 2300) return o; o.lane = 2; return cloud(x, y, z, o); },
@@ -2199,6 +2212,7 @@ const DUST = [0.75, 0.52, 0.32];
           for (let i = fl0; i < fl1; i++) if (D.FPEjecta.replaces(smoke.list[i], took)) ejecta.hide(smoke.list[i]);
           for (let i = bits.length - 1; i >= 0 && bits[i] !== bits0; i--) bits[i].thrown = true;
         }
+        if (settleOn()) settle.take(smoke.list, fl0, smoke.list.length, 'burst', x, g, z, s);
         if (ground) craters.add(x, z, B.size * s, B.cell === 0 ? (Math.random() < 0.5 ? 0 : 1) : B.cell, ground);
         smog = Math.min(1, smog + 0.015 * s);
       }
@@ -2277,6 +2291,7 @@ const DUST = [0.75, 0.52, 0.32];
             bit({ x, y: y + 0.4, z, vx: Math.cos(a) * sp, vy: rr(7, 18), vz: Math.sin(a) * sp, s: rr(0.04, 0.09) * s, life: 2.8, ground: g }, 0.16 * k, 0.11 * k, 0.07 * k);
           }
         }
+        if (settleOn()) settle.take(smoke.list, fl0, smoke.list.length, 'hit', x, g, z, s);
         blaze(x, y + 2, z, 110 * s, 0.25, 120 * (0.4 + 0.6 * s), 0.9, 4.2, 30 + 8 * s);
         if (!onHull) scorch(x, z, 3.6 * s);
         smog = Math.min(1, smog + 0.015 * s);
@@ -2360,6 +2375,7 @@ const DUST = [0.75, 0.52, 0.32];
           p.drift *= rr(0.6, 1.4);
         }
         strands(x, y + 1.5 * s, z, g - 0.8, 7 * s, 1.3 * sp, s, CHAR, FRAY, 0.5);
+        if (settleOn()) settle.take(smoke.list, first, smoke.list.length, 'blast', x, g, z, s);
         blaze(x, y + 2.5, z, 220 * s, 0.7, 190 * (0.5 + 0.6 * Math.min(s, 2)), 1.8, 4 + 1.5 * s, 40 + 12 * Math.min(s, 2));
         if (craters.burnt && under && !K.on && !K.air && craters.burnt(x, z, s, ground, under)) Math.random(); // keeps the old mark's draw
         else scorch(x, z, 5 * s, 60);
@@ -3527,6 +3543,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (trail) { if (trailOn()) { smoke.U.trailTex.value = TRAIL.tex; smoke.oldWake = !!TRAIL.plain; if (trail.busy) trail.update(dt, cam); if (TRAIL.plain) { let n = 0; for (const f of smoke.flames) if (!f.trail) smoke.flames[n++] = f; smoke.flames.length = n; } } else if (trail.busy) trail.clear(); }
           if (spiceDust && spiceDust.busy) { if (trailOn() && !SPICE.off) spiceDust.update(dt, cam); else spiceDust.clear(); }
           if (ejecta && ejecta.held) { if (breachOn() && !D.FPEjecta.off) ejecta.update(dt, cam); else ejecta.drop(); }
+          if (settle) { if (!settleOn()) settle.clear(); else if (settle.busy) settle.update(dt, cam); }
           smoke.update(dt, cam);
           glow.update(dt);
 
@@ -3598,6 +3615,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (fires) fires.clear();
           smoke.clear();
           glow.clear();
+          if (settle) settle.clear();
                     bits.length = trails.length = tracers.length = later.length = 0;
           bitMesh.count = 0;
           shells.clear();
