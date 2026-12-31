@@ -808,5 +808,15 @@
     return f;
   }
 
-  const api = (D.FPShock = { on: true, stats, KINDS, BURN, squad, move, pose, reset, hot, belly, supine, wrecksAbout, blast, force: null, count: () => live.size });
+  /** Exchange what is heard and who reacts with another set, kept by js/fp/airshock.js while it records poses. */
+  function swap(o) {
+    const was = { seed, kit, hulls, stones, folk, game, live: Array.from(live), ear: Object.assign({}, ear), stats: Object.assign({}, stats) };
+    seed = o.seed || 213; kit = o.kit || null; hulls = o.hulls || []; stones = o.stones || []; folk = o.folk || null; game = o.game || null;
+    live.clear(); if (o.live) for (const S of o.live) live.add(S);
+    Object.assign(ear, o.ear || { game: null, seen: new WeakSet(), log: [], seq: 0, n: -1, tail: null, by: null, fires: [] });
+    if (o.stats) Object.assign(stats, o.stats);
+    return was;
+  }
+
+  const api = (D.FPShock = { on: true, stats, KINDS, BURN, squad, move, pose, reset, hot, belly, supine, wrecksAbout, blast, force: null, swap, count: () => live.size });
 })(typeof window !== 'undefined' ? window : globalThis);

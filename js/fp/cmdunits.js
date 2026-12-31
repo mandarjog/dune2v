@@ -1008,7 +1008,8 @@
       const hx = Q.x + M.ox + M.dx, hz = Q.z + M.oz + M.dz;
       M.w.hull = M.b && M.b.on && Q.berthNear && D.AirBerth ? D.AirBerth.stoneCost : null;
       const ox = M.w.ox, oz = M.w.oz;
-      D.FPDetour.step(F, M.w, rocks, hx, hz, vx, vz, dt, fresh, mates, i);
+      if (M.b && M.b.sh && !fresh) { M.w.vx = M.w.vz = 0; M.w.wait = 0; M.w.tx = ox; M.w.tz = oz; } // thrown by a blast (js/fp/airshock.js)
+      else D.FPDetour.step(F, M.w, rocks, hx, hz, vx, vz, dt, fresh, mates, i);
       if (M.b && M.b.on && !fresh && dt > 0 && (M.w.ox !== ox || M.w.oz !== oz) && D.AirBerth) D.AirBerth.settle(M, ox, oz, dt, rocks);
       else if (M.w.hull && fresh) D.AirBerth.placed(M, ox, oz, rocks);
       if (i < 3) (mates[i * 2] = hx + M.w.tx), (mates[i * 2 + 1] = hz + M.w.tz);

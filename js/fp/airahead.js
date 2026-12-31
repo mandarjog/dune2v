@@ -232,6 +232,7 @@
     if (Fi && Fi.prepare) {
       const me = D.Game && D.Game.me ? D.Game.me(g) : 'player';
       out.push((ms) => !Fi.prepare || Fi.prepare(B.three, me || 'player', ms));
+      if (D.AirShock) out.push((ms) => D.AirShock.prepare(B.three, me || 'player', ms));
     }
     if (Si && Si.prepare && Si.probe) out.push(then(Si.probe, () => !Si.prepare || Si.prepare(B.three, g)));
     if (Fd && Fd.prepare) out.push((ms) => Fd.prepare(ms));

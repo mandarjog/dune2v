@@ -65,6 +65,7 @@
       const dx = -Math.sin(a), dz = -Math.cos(a);
       add(n, 1.2, { kind, dx, dz, go, land: 0.6, hip: 0.15, head: 0.15, lie: 1, cx: dx * go, cz: dz * go, hip0: kind === 'slump' ? 0.16 : 0.87 });
     }
+    if (D.AirShock) D.AirShock.nominal(clips);
     return clips;
   }
 
@@ -274,11 +275,9 @@
         const off = A.bones.map((b) => b.position.clone());
         const gunM = new THREE.Matrix4(), p0 = new THREE.Vector3(), q0 = new THREE.Quaternion(), s0 = new THREE.Vector3(), p1 = new THREE.Vector3(), q1 = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1);
         const pp = new THREE.Vector3(), qq = new THREE.Quaternion(), eu = new THREE.Euler();
-        for (let idx = 0; idx < FALLS.length; idx++) {
-          const [name, kind, a, speed] = FALLS[idx];
-          const src = kind === 'slump' ? proneJ[+name.slice(5)] : kind === 'dive' ? runJ : standJ;
+        const fallOf = (idx, [name, kind, a, speed], src, supine) => {
           const blow = { kind: kind === 'blast' ? 'blast' : 'shot', power: kind === 'blast' ? 0.5 : 0.25, dx: Math.sin(a), dz: Math.cos(a) };
-          const T = D.FPFall.plan({ three: THREE, off, from: src.from, fromP: src.fromP, speed, belly: kind === 'slump' ? 1 : 0, blow });
+          const T = D.FPFall.plan({ three: THREE, off, from: src.from, fromP: src.fromP, speed, belly: kind === 'slump' ? 1 : 0, supine, blow });
           const dur = Math.min((T.n - 1) / 30, T.land + 0.5), N = kind === 'slump' ? 8 : 16, list = [];
           const set = (i) => {
             A.bones[0].position.fromArray(T.p, i * 3);
@@ -303,8 +302,14 @@
             list.push(grab(A, f === 0 ? null : gunM.compose(pp, qq, one)));
           }
           keep(name, list, { dur, land: T.land, dx, dz, go: T.go, hip0: list[0].hip[1], warp: true });
+        };
+        for (let idx = 0; idx < FALLS.length; idx++) {
+          const kind = FALLS[idx][1];
+          fallOf(idx, FALLS[idx], kind === 'slump' ? proneJ[+FALLS[idx][0].slice(5)] : kind === 'dive' ? runJ : standJ);
           yield;
         }
+        if (D.AirShock) yield* D.AirShock.bake({ actor, calm: calmF, grab, keep, joints, mix: mixRow, drop: () => { if (posing) posing.done(); },
+          slump: function* (name, src) { fallOf(0, [name, 'slump', 0, 0], src, true); yield; } });
       }
     } finally { if (posing) posing.done(); }
 
@@ -432,10 +437,11 @@
       } else if (f.type === 'explode') {
         if ((f.impact && f.wk !== 'shell') || f.kill === 'infantry' || f.color === '#c2a05a') continue;
         log.push({ seq: ++seq, at: now, x: f.x * TILE, z: f.y * TILE, dx: 0, dz: 0, len: 0, blast: f.kill === 'building' ? 1.8 : f.kill === 'vehicle' ? 1.4 : f.heavy ? 1.3 : 1 });
+        if (D.AirShock) D.AirShock.note(f, log[log.length - 1]);
       }
     }
   }
-  function hear(S, u, running, far) {
+  function hear(S, u, running, far, Q, T) {
     if (S.seq === seq) return;
     for (let i = 0; i < log.length; i++) {
       const e = log[i];
@@ -448,6 +454,7 @@
         const R = 14 * e.blast;
         if (d > R * 1.5) continue;
         S.heat = Math.min(4, S.heat + 1.5);
+        if (D.AirShock && D.AirShock.hear(S, Q, e, running, far, T)) continue;
         if (d < R && !running && !far) for (const M of S.men) cover(S, M, clamp(1.2 - d / R, 0.25, 1), 0.04 + d / 60);
       } else {
         if (d > 30 || (u && (e.src === u.id || (e.owner !== undefined && e.owner === u.owner)))) continue;
@@ -468,6 +475,7 @@
     for (const P of Q.men) { cx += P.ox / n; cz += P.oz / n; }
     for (let i = 0; i < n; i++) {
       const M = S.men[i], P = Q.men[i];
+      if (!fresh && M.sh && M.sh.held) continue;
       let dx = P.ox - cx, dz = P.oz - cz; const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
       // Close in again while stepping round a stone.
       const want = P.dx || P.dz ? (P.b && P.b.on && P.dx === P.b.ox && P.dz === P.b.oz ? 1 : 0) : 1;
@@ -491,13 +499,15 @@
     if (fired) {
       S.gap = clamp(cd, 0.5, 8);
       for (const M of S.men) M.shotIn = M.i ? 0.25 + M.i * 0.3 + rnd() * 0.4 : 0;
+      if (S.shOn && D.AirShock) S.men[D.AirShock.shooter(S)].shotIn = 0;
     }
     // Escorts and others who fire without an order keep their stance between shots.
     if (aiming || fired) S.fight = Math.max(S.fight, fired ? Math.min(5, S.gap + 0.8) : 1.2); else S.fight = Math.max(0, S.fight - dt);
     if (u) { if (S.hp !== undefined && u.hp < S.hp - 0.01) { S.heat = Math.min(4, S.heat + 0.8); S.hot = 6; } S.hp = u.hp; }
     S.heat = Math.max(0, S.heat - dt * 0.35); S.hot = Math.max(0, S.hot - dt);
     if (S.fight > 0) S.hot = Math.max(S.hot, 5);
-    if (fresh) S.seq = seq; else hear(S, u, run, far);
+    if (S.shOn && D.AirShock) D.AirShock.squad(S, Q, dt, fresh);
+    if (fresh) S.seq = seq; else hear(S, u, run, far, Q, T);
     const mode = run ? 'run' : S.fight > 0 ? 'fight' : 'idle';
     const changed = mode !== S.mode;
     S.mode = mode;
@@ -514,6 +524,7 @@
         else if (mode === 'run') { M.rest = null; M.turnTo = 0; if (M.lie || M.u > 0) { getUp(M); M.cool = rr(0.5, 2); } M.runIn = fresh ? 0 : M.lag * 0.12; M.stance = null; }
         else { if (M.keepLie) { getUp(M); M.cool = 2; } M.stance = null; M.wait = fresh ? 0 : 0.2 + M.lag * 1.2; M.restIn = 4 + M.lag * 12; }
       }
+      if (S.shOn && M.sh && D.AirShock && D.AirShock.man(S, Q, M, P, dt, run, T, moves, pace)) continue;
       // Shots.
       if (M.shotIn >= 0 && (M.shotIn -= dt) <= 0) {
         M.shotIn = -1; M.kick = 1;
@@ -642,8 +653,9 @@
     if (M.k >= 1) M.f = null;
   }
 
+  const moves = { go, blend, getUp };
   /** How flat a clip lays a man at time t. */
-  const flatOf = (c, t) => (!c ? 0 : c.way ? sm((t - 0.3) / 0.6) : c.seat ? c.lie * sm(t) : c.kind ? (c.kind === 'slump' ? 1 : sm(t / c.land)) : c.lie);
+  const flatOf = (c, t) => (!c ? 0 : c.sh ? D.AirShock.flatAt(c, t) : c.way ? sm((t - 0.3) / 0.6) : c.seat ? c.lie * sm(t) : c.kind ? (c.kind === 'slump' ? 1 : sm(t / c.land)) : c.lie);
 
   /** Choose how each man of a fallen squad goes down. B: what killed them, or null. */
   function fell(S, Q, B, room) {
@@ -662,12 +674,12 @@
       }
       const l = Math.hypot(dx, dz);
       if (l > 1e-3) { dx /= l; dz /= l; }
-      const prone = M.u > 0.45;
+      const lying = M.sh && D.AirShock ? D.AirShock.fell(M) : null, prone = M.u > 0.45 || !!lying;
       const kind = prone ? 'slump' : blast ? 'blast' : sp > 2.5 ? 'dive' : 'shot';
       if (kind === 'dive') { dx = (B2 ? B2.vx : Q.vx) / sp + dx * 0.3; dz = (B2 ? B2.vz : Q.vz) / sp + dz * 0.3; }
       if (l < 1e-3 && kind !== 'dive') { const a = M.yaw + Math.PI + rr(-0.8, 0.8); dx = -Math.sin(a); dz = -Math.cos(a); }
       let c, twist = 0;
-      if (prone) c = T['slump' + M.way];
+      if (prone) c = T[lying === 'back' ? 'sh:slumpB' : 'slump' + M.way];
       else {
         // Wanted direction in his own frame.
         const a0 = Math.atan2(dx, dz) + rr(-0.25, 0.25) * (kind === 'dive' ? 0.5 : 1);
@@ -706,10 +718,12 @@
       ends.push(E);
       // Join the fall no higher than his hips already are.
       let t0 = 0;
-      const hip = M.c ? (M.c.way ? 0.7 - 0.55 * M.u : M.c.seat ? 0.9 + (M.c.hip - 0.9) * M.seat : M.c.hip) : 0.9;
+      const hip = M.c && M.c.sh ? 0.87 - 0.72 * flatOf(M.c, M.t) : M.c ? (M.c.way ? 0.7 - 0.55 * M.u : M.c.seat ? 0.9 + (M.c.hip - 0.9) * M.seat : M.c.hip) : 0.9;
       if (!prone && hip < 0.75) t0 = c.land * (kind === 'blast' ? 0.1 : clamp((0.87 - hip) / 0.7, 0, 0.6) * 0.8);
       let push = 0;
       if (prone && blast) push = rr(0.5, 0.9) * k; else if (B && B.kind === 'rocket' && kind === 'shot') push = 0.45 * k;
+      if (lying && room && push > 0) while (push > 0.05 && room(x + dx * (push + k), z + dz * (push + k)) < 0.3) push -= 0.1;
+      if (push < 0) push = 0;
       M.fall = { c, kind, twist, yaw0: M.yaw, t: t0, t0, at: i ? (blast ? rr(0.02, 0.07) : kind === 'dive' ? rr(0.03, 0.15) : 0.06 + i * 0.1 + rnd() * 0.15) : 0, rate: rr(0.9, 1.12), px: (l > 1e-3 ? dx : wx) * push, pz: (l > 1e-3 ? dz : wz) * push, on: false, wx, wz, age: 0 };
       M.acting = false;
     }
@@ -1061,11 +1075,12 @@
 
   const API = (D.AirFight = {
     on: true, FALLS, STANCES, prepare,
-    logic: { nominal, enlist, think, fell, sink, listen, go, flatOf, sample, reseed: (s) => { seed = s; log = []; field = null; } },
+    logic: { nominal, enlist, think, fell, sink, listen, go, flatOf, sample, reseed: (s) => { seed = s; log = []; field = null; if (D.AirShock) D.AirShock.reseed(s); } },
     begin(three, g, cam, heightAt) {
       THREE = three; group = g; eye = cam; groundAt = heightAt; frame++; open = true;
       if (!W && three) { W = new THREE.Matrix4(); W2 = new THREE.Matrix4(); nrm = new THREE.Vector3(); qt = new THREE.Quaternion(); qy = new THREE.Quaternion(); Y = new THREE.Vector3(0, 1, 0); pos = new THREE.Vector3(); scl = new THREE.Vector3(); tip = new THREE.Vector3(); }
       near = 0;
+      if (D.AirShock) D.AirShock.begin(0);
       if (lib && !unheard) listen(game(), clock);
     },
     /** Meshes made ahead so their shaders compile before they are needed. */
@@ -1073,7 +1088,7 @@
       if (!API.on || !eye || !ready(owner)) return [];
       return [fullSet({ owner, heavy: false }).mesh, lightSet(owner).mesh];
     },
-    leave() { eye = null; open = false; log = []; field = null; hullN = 0; hullsAt = -1; for (const k in sets) { sets[k].n = 0; sets[k].mesh.count = 0; sets[k].mesh.visible = false; } },
+    leave() { if (D.AirShock) D.AirShock.leave(); eye = null; open = false; log = []; field = null; hullN = 0; hullsAt = -1; for (const k in sets) { sets[k].n = 0; sets[k].mesh.count = 0; sets[k].mesh.visible = false; } },
     stats: () => ({ ready: !!lib, bakeMs: Math.round(bakeMs), rows: lib ? lib.rows : 0, full: count.full, light: count.light, lightTris: light ? light.idx.length / 3 : 0 }),
     table: () => lib && lib.clips,
     /** Where a man's head and hips are drawn, in his own frame. For inspection. */
@@ -1128,6 +1143,7 @@
           const g = game();
           let B = null;
           if (g && u && D.FPFall) { listen(g, clock); B = D.FPFall.cause(g, u); }
+          if (D.AirShock) B = D.AirShock.cause(S, Q, B);
           fell(S, Q, B, (x, z) => Math.min(hullRoom(x, z), F ? D.FPDetour.room(F.near(x, z, 2, rocks), x, z, 1) : 9));
           S.y0 = p.y; S.blow = B;
         }
@@ -1176,8 +1192,8 @@
         const mix = S.lod > 0 && S.lod < 1;
         if (FS) { put(FS, m, C.col, dim, mix ? Math.max(0.01, S.lod) : 0, dull); count.f++; }
         if (LS) { put(LS, m, C.col, dim, mix ? -Math.max(0.01, S.lod) : 0, dull); count.l++; }
-        if (i === 0 && !dead && v.parts && v.parts.muzzle) {
-          const src = c.way && M.u < 1 ? g.tip : (M.acting ? M.base : c).tip;
+        if (i === (S.shOn && D.AirShock ? D.AirShock.shooter(S) : 0) && !dead && v.parts && v.parts.muzzle) {
+          const src = c.sh || (c.way && M.u < 1) ? g.tip : (M.acting ? M.base : c).tip;
           tip.set(src[0], src[1], src[2]).applyMatrix4(W);
           o.worldToLocal(tip);
           v.parts.muzzle.position.copy(tip); v.parts.muzzle.updateMatrixWorld(true);
@@ -1195,7 +1211,7 @@
     },
 
     end(dt) {
-      if (open) clock += Math.max(0, dt || 0);
+      if (open) { clock += Math.max(0, dt || 0); if (D.AirShock) D.AirShock.end(Math.max(0, dt || 0)); }
       if (count.f || count.l) { count.full = count.f; count.light = count.l; }
       count.f = count.l = 0;
       for (const k in sets) {

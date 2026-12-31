@@ -416,11 +416,11 @@
     return onMan(v, S, i, J, cam, {});
   }
   function tipOf(v, S, i, cam) {
-    const M = S.men[i], j = M.c.way && M.u < 1 && D.AirFight.joints ? D.AirFight.joints(M) : null;
+    const M = S.men[i], j = (M.c.sh || (M.c.way && M.u < 1)) && D.AirFight.joints ? D.AirFight.joints(M) : null;
     return onMan(v, S, i, (j && j.tip) || (M.acting && M.base ? M.base : M.c).tip, cam, {});
   }
   /** Whether a man has his rifle up to fire. */
-  const aiming = (M) => M.S.mode === 'fight' && !M.acting && !(M.hug > 0) && !(M.u > 0 && M.u < 1) && M.c && M.c.name !== 'duck' && !!M.c.tip;
+  const aiming = (M) => M.S.mode === 'fight' && !M.acting && !(M.hug > 0) && !(M.u > 0 && M.u < 1) && M.c && M.c.name !== 'duck' && !M.c.sh && !!M.c.tip;
 
   const GAS = [0.55, 0.45, 0.35], FUME = [0.32, 0.28, 0.24], WAKE = [0.55, 0.5, 0.45];
   const NONE = [0, 0, 0], CALM = { x: 0, z: 0 };
@@ -592,7 +592,7 @@
           else {
             const K = LOOK[kind] || LOOK.bullet;
             stats.tracers++;
-            const from = B.light && squadOf(src) && D.AirFight.bore && D.AirFight.bore(src, 0, tip);
+            const from = B.light && squadOf(src) && D.AirFight.bore && D.AirFight.bore(src, D.AirShock ? D.AirShock.shooter(squadOf(src)) : 0, tip);
             shots.push({ a: ok(from) ? copy(from) : B.a, b: to, held: B.held || (B.spots && B.spots[0]), dur, t: 0, K, tail: Math.min(K.most, (l / dur) * K.tail * rr(0.7, 1.3)) / l * dur, gain: K.gain * rr(0.75, 1.15) * (0.7 + 0.3 * keep), core: K.core * rr(0.85, 1.15) });
           }
         }
@@ -654,7 +654,7 @@
         const t = tipOfGun(src.parts.muzzle);
         if (Math.abs(t.x - x) + Math.abs(t.y - y) + Math.abs(t.z - z) < 0.1) gun = src.parts.muzzle;
       }
-      if (light && squadOf(src) && seated(src, 0, dx, dy, dz, size, gain, false)) { x = tip.x; y = tip.y; z = tip.z; }
+      if (light && squadOf(src) && seated(src, D.AirShock ? D.AirShock.shooter(squadOf(src)) : 0, dx, dy, dz, size, gain, false)) { x = tip.x; y = tip.y; z = tip.z; }
       else flash(x, y, z, dx, dy, dz, size, gain, gun);
       load += 0.5;
       // The later rounds of a machine gun's burst, in step with their strikes.

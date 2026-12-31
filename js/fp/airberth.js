@@ -349,7 +349,7 @@
 
   const rocks = [];
 
-  function plan(B, L, hx, hz, vx, vz, sp, running, mates, nm, F, Q) {
+  function plan(B, L, hx, hz, vx, vz, sp, running, mates, nm, F, Q, M) {
     if (running) {
       const fx = vx / sp, fz = vz / sp;
       let o = chooseLane(B, L, hx, hz, fx, fz, sp, mates, nm, F && D.FPDetour && L.length ? F : null, Q);
@@ -357,6 +357,7 @@
       if (o !== 0 && Math.abs(o - B.lane) > 0.4) B.keep = 0.8;
       B.lane = o; B.fx = fx; B.fz = fz; B.held = false; B.home = o === 0;
     } else {
+      if (M && M.sh && D.AirShock && D.AirShock.fire(B, L, M, hx, hz)) return;
       const free = roomIn(L, hx, hz, true, 2);
       // Pulled up beside a hull: stay there.
       if (B.running && hyp(B.ox, B.oz) > 0.5 && (free <= PAD + 0.5 || Q.aim > 0 || L.length) && roomIn(L, B.x, B.z, true, 1) > PAD && hyp(B.ox, B.oz) < ROAM) {
@@ -461,7 +462,7 @@
       if (running && B.running) B.lane = clamp((-B.fz * B.lane) * (-vz / sp) + (B.fx * B.lane) * (vx / sp), -ROAM, ROAM);
       else if (running) { B.lane = clamp((B.ox * -vz + B.oz * vx) / sp, -ROAM, ROAM); B.keep = 0; }
       B.wait = (running ? 0.18 : 0.25) * slack;
-      plan(B, L, hx, hz, vx, vz, sp, running, mates, nm, F, Q);
+      plan(B, L, hx, hz, vx, vz, sp, running, mates, nm, F, Q, M);
     }
     let tx, tz;
     if (running) { tx = hx - B.fz * B.lane; tz = hz + B.fx * B.lane; }
@@ -635,7 +636,8 @@
     const vx = running ? Q.vx : 0, vz = running ? Q.vz : 0;
     around(Q.x + vx * 0.5, Q.z + vz * 0.5, ROAM + 4 + sp * 0.6, near);
     Q.berthNear = near.length > 0;
-    let any = near.length > 0;
+    if (fresh) Q.sh = false;
+    let any = near.length > 0 || !!Q.sh;
     if (!any) for (let i = 0; i < cnt; i++) if (men[i].b && men[i].b.on) { any = true; break; }
     if (!any) {
       for (let i = 0; i < cnt; i++) { const P = men[i]; P.dx = P.dz = 0; if (P.b) { P.b.turn = 0; P.b.go = false; P.b.ox = P.b.oz = 0; P.b.face = null; } }
@@ -664,14 +666,16 @@
       }
       B.on = true;
       // While nothing calls him away he keeps to his place exactly.
-      let idle = !fresh && !B.go && B.home && B.ox === 0 && B.oz === 0;
+      const held = !fresh && Q.sh && !!M && !!M.sh && !!D.AirShock && D.AirShock.hold(B, near, hx, hz, vx, vz, sp, running, dt, M, Q);
+      B.sh = held;
+      let idle = !held && !fresh && !B.go && B.home && B.ox === 0 && B.oz === 0;
       if (idle) {
         B.x = hx; B.z = hz; B.vx = vx; B.vz = vz; B.sp = sp; B.keep = 0;
         B.wait -= dt;
         let planned = false;
         if (B.wait <= 0 || running !== B.running) {
           B.wait = (running ? 0.18 : 0.25) * slack;
-          plan(B, near, hx, hz, vx, vz, sp, running, mates, i, F, Q);
+          plan(B, near, hx, hz, vx, vz, sp, running, mates, i, F, Q, M);
           planned = true;
           if (!B.home) idle = false;
         }
@@ -682,7 +686,7 @@
           if (planned) B.wait += dt;
         }
       }
-      if (!idle) {
+      if (!idle && !held) {
         stats.men++;
         step(B, near, hx, hz, vx, vz, sp, running, dt, fresh, mates, i, F, Q, M);
         if (!fresh && B.home && !B.go) {
@@ -697,7 +701,8 @@
       // Face the way he goes.
       let turn = 0;
       B.face = null;
-      if ((B.sp > 1.2 || (B.go && B.sp > 0.4)) && !idle) {
+      if (held) turn = 0;
+      else if ((B.sp > 1.2 || (B.go && B.sp > 0.4)) && !idle) {
         if (running) {
           const yaw = yawOf(B.vx, B.vz);
           turn = wrap(yaw - way);
@@ -719,7 +724,7 @@
       const mx = running ? hx - B.fz * B.lane : B.home ? hx : B.tx, mz = running ? hz + B.fx * B.lane : B.home ? hz : B.tz;
       if (i < 4) { mates[i * 2] = mx; mates[i * 2 + 1] = mz; }
       note(B, mx, mz);
-      if (!near.length && B.ox === 0 && B.oz === 0 && !B.go && B.turn === 0) B.on = false;
+      if (!near.length && !held && B.ox === 0 && B.oz === 0 && !B.go && B.turn === 0) B.on = false;
     }
     Q.adrift = adrift;
   }
@@ -792,7 +797,7 @@
     },
     /** Let go of a squad that another view now draws. */
     drop(Q) {
-      Q.berth = 0; Q.adrift = false;
+      Q.berth = 0; Q.adrift = false; Q.sh = false;
       for (let i = 0; i < Q.men.length; i++) {
         const P = Q.men[i], B = P.b;
         if (!B) continue;
@@ -803,6 +808,8 @@
     live: () => !!game && !api.off,
     /** Room about (x, z) clear of drawn hulls and wrecks. */
     room,
+    /** What js/fp/airshock.js borrows to find room for thrown men. */
+    kit: { about: (x, z, R, out) => { if (stale) gather(); return around(x, z, R, out); }, gap, room: roomIn, open, folk: gatherFolk, crowd: crowdAt },
     /** How dearly a way round a stone that leads into a hull is to be paid for. */
     stoneCost(x, z, fx, fz) {
       let k = 0;
