@@ -806,6 +806,7 @@
     if (m.rock) D.FPDetour.reset(m.rock);
     if (D.FPCover) D.FPCover.reset(m);
     if (m.shock) D.FPShock.reset(m);
+    if (D.FPAbout) D.FPAbout.reset(m);
     m.low = 0; m.rest = null; m.act = null; m.w = 0; m.planted = false; m.tilt = 0; m.readyUp = false;
     if (m.gait) m.gait.w = 0;
     m.rush = 0;
@@ -818,6 +819,7 @@
   /** Each man comes round on his own spot, easing in and out at his own pace. */
   function comeRound(m, goal, g, moving, dt) {
     if (dt <= 0) return;
+    if (D.FPAbout && D.FPAbout.turn(m, goal, g, moving, dt)) return;
     const dy = wrap(goal - m.yaw);
     const top = (g && moving ? 13 : moving ? 10 : 6.5) * m.quick * (0.9 + 0.1 * m.rate);
     const want = clamp(dy * (g && moving ? 16 : moving ? 11 : 7) * m.quick, -top, top);
@@ -858,8 +860,9 @@
     const busy = q.busy || struckBy || !!(g && g.go), alert = q.alert > 0 && !busy;
     const moving = g ? g.go : q.moving;
     if (busy || alert) { m.calm = 0; if (m.act) { m.act = null; m.wait = rr(0.5, 2.5); } m.down = false; m.tx = g ? m.x : m.homeX; m.tz = g ? m.z : m.homeZ;
-      m.tyaw = alert ? clamp(wrap(faceTo(m, q.tx, q.tz)), -1.2, 1.2) : moving ? (g ? g.yaw : 0) : m.cover && m.cover.on ? D.FPCover.face(m, m.homeYaw) : q.trig && D.FPTrigger ? D.FPTrigger.face(m, q, m.homeYaw) : m.homeYaw; }
+      m.tyaw = alert ? clamp(wrap(faceTo(m, q.tx, q.tz)), -1.2, 1.2) : moving ? (g ? g.yaw : 0) : m.cover && m.cover.on ? D.FPCover.face(m, m.homeYaw) : q.trig && D.FPTrigger ? D.FPTrigger.face(m, q, m.homeYaw) : m.homeYaw; if (D.FPAbout && !struckBy) m.tyaw = D.FPAbout.face(m, q, g, moving, m.tyaw, dt); }
     else m.calm += dt;
+    if (D.FPAbout && (struckBy || (!busy && !alert))) D.FPAbout.lost(m);
 
     // Small habits.
     if ((m.shiftIn -= dt) < 0) { m.shiftIn = rr(2.5, 6.5); m.shiftTo = (m.shiftTo > 0 ? -1 : 1) * rr(0.65, 1); }
@@ -935,6 +938,8 @@
     else if (m.fight && m.fight.gnd && m.fight.gnd.u > 0.12 && !(g && g.go)) m.spin = 0; // no pivoting on his belly
     else if (busy && m.low <= 0.3 && dt > 0) {
       comeRound(m, goal, g, moving, q.pre ? Math.max(0, dt - q.pre) : dt);
+    } else if (urgent && dt > 0 && D.FPAbout && D.FPAbout.turn(m, goal, g, moving, dt)) {
+      // Alert, or getting up.
     } else if (m.low <= 0 || urgent) {
       m.spin = 0;
       const dy = wrap(goal - m.yaw), r = (urgent ? 7 : 2.2) * dt;
@@ -1099,7 +1104,8 @@
 
   /** Head and shoulders lead the body into a turn. Laid over the clip. */
   function leadTurn(m, dt, q) {
-    const want = q.busy && m.low <= 0 ? clamp(wrap(m.tyaw - m.yaw) * 0.7, -0.8, 0.8) : 0;
+    let want = q.busy && m.low <= 0 ? clamp(wrap(m.tyaw - m.yaw) * 0.7, -0.8, 0.8) : 0;
+    if (want && D.FPAbout) want = D.FPAbout.lead(m, want);
     m.lead += (want - m.lead) * (1 - Math.exp(-dt * 12));
     if (Math.abs(m.lead) < 0.003 && want === 0) { m.lead = 0; return; }
     if (m.w >= 1 || (m.fight && m.fight.w > 0 && m.fight.k >= 1)) return;
@@ -1929,7 +1935,7 @@
     F.k = ease(F.w) * far;
     if (F.w <= 0) { dropFight(m); if (m.w <= 0) unmount(m); return; }
     if (F.mix < 1) F.mix = Math.min(1, F.mix + dt / (0.75 / F.pace));
-    const spin = runs || down ? 0 : Math.abs(m.spin);
+    const spin = runs || down || (D.FPAbout && D.FPAbout.stepping(m)) ? 0 : Math.abs(m.spin);
     const steps = shel && !runs ? D.FPCover.stepping(m) : 0;
     F.tread = toward(F.tread, Math.max(ease((spin - 0.8) / 2), steps), dt * 6);
     if (F.tread > 0) { F.trod = (F.trod + dt * (9 + Math.min(Math.max(spin, steps * 3), 6) * 1.5)) % TAU; if (spin > 0.5) F.trodWay += (Math.sign(m.spin) - F.trodWay) * Math.min(1, dt * 10); }
@@ -2966,6 +2972,7 @@
         const miss = Math.abs(wrap(Math.atan2(-(vx * c - vz * sn), -(vx * sn + vz * c)) - m.yaw));
         lim0 = top * (1 - 0.75 * ease((miss - 0.6) / 1.2));
         g.pivot = miss > 0.8 && v > 1.5;
+        if (D.FPAbout) lim0 = D.FPAbout.dodgePace(m, g, v, top, lim0, miss, W.left, dt);
       }
       if (v > lim0) { vx *= lim0 / v; vz *= lim0 / v; }
       g.wx = vx; g.wz = vz;
@@ -3295,6 +3302,7 @@
       if (D.FPCover) D.FPCover.squad(ss, q, u, game, hulls, rockL, folk, dt, fresh, dodger, dist);
       if (D.FPShock) D.FPShock.squad(ss, q, u, game, hulls, rockL, folk, dt, fresh, SHOCK, dist);
       if (D.FPTrigger) D.FPTrigger.squad(ss, q, u, game, root, dt, fresh, TRIGGER);
+      if (D.FPAbout) { D.FPAbout.squad(hulls, SHOCK); if (fresh) for (const s of ss) D.FPAbout.reset(s.idle); }
       q.aside = false;
       let away = false;
       for (const s of ss) {
@@ -3332,6 +3340,7 @@
         rush(m, rushStep(m, dt, q, runs, life));
         leadTurn(m, dt, q);
         if (fights) fightApply(m);
+        if (D.FPAbout && m.about) D.FPAbout.pose(m, q, dt, runs, dist);
         react(m, dt, q);
         if (m.shock && m.shock.on) D.FPShock.pose(m, q, dt);
         if (D.FPGrip && s.grip && (s.grip.on || dist < 130)) {
@@ -3440,6 +3449,7 @@
       m.gone = true;
       if (D.FPCover) D.FPCover.reset(m);
       if (m.shock) D.FPShock.reset(m);
+      if (D.FPAbout) D.FPAbout.reset(m);
       if (m.folk) folk.delete(m.folk);
       easeOut(m); restore(m); unmount(m); calm(m);
       m.w = 0; m.low = 0;

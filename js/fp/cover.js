@@ -698,7 +698,8 @@
     const miss = Math.abs(wrap(yaw - m.yaw));
     let v = Math.min(top, left * 3.2 + 0.7);
     // Turn toward the way before setting off.
-    if (g.sp < 1.5 && left > 0.3) v *= 1 - 0.85 * ease((miss - 0.5) / 1.0);
+    const about = !!D.FPAbout && D.FPAbout.live();
+    if (!about && g.sp < 1.5 && left > 0.3) v *= 1 - 0.85 * ease((miss - 0.5) / 1.0);
     let ux = d > 1e-6 ? dx / d : 0, uz = d > 1e-6 ? dz / d : 0;
     if (folk && left > 1) {
       // Bear aside from a man standing in the way.
@@ -722,8 +723,9 @@
         if (ok) (ux = nx / l), (uz = nz / l);
       }
     }
+    if (about) v = D.FPAbout.coverPace(m, q, g, C, v, left, ux, uz, dt);
     let ax = ux * v - g.vx, az = uz * v - g.vz;
-    const a = hyp(ax, az), lim = (left < 1 ? 22 : 14) * dt;
+    const a = hyp(ax, az), lim = (left < 1 || (about && ax * g.vx + az * g.vz < 0) ? 22 : 14) * dt;
     if (a > lim) (ax *= lim / a), (az *= lim / a);
     g.vx += ax; g.vz += az;
     let sx = g.vx * dt, sz = g.vz * dt;
@@ -731,9 +733,10 @@
     if (done) { sx = dx; sz = dz; }
     g.x += sx; g.z += sz;
     g.tx = tx; g.tz = tz;
-    if (d > 0.25 || !g.go) g.yaw = d > 0.05 ? yaw : g.yaw;
+    if (about) g.yaw = d > 0.05 ? D.FPAbout.coverFace(m, q, g, C, ux, uz, left) : g.yaw;
+    else if (d > 0.25 || !g.go) g.yaw = d > 0.05 ? yaw : g.yaw;
     // Over the last strides to cover he comes round to face the enemy.
-    if (C.on && !C.via && C.o.fit && d < 1.1) g.yaw = Math.atan2(-(C.ax - m.x), -(C.az - m.z));
+    if (!about && C.on && !C.via && C.o.fit && d < 1.1) g.yaw = Math.atan2(-(C.ax - m.x), -(C.az - m.z));
     const kf = 1 - Math.exp(-dt * 16);
     g.fx += (g.vx - g.fx) * kf; g.fz += (g.vz - g.fz) * kf;
     g.sp = Math.max(hyp(g.fx, g.fz), 0.7);
