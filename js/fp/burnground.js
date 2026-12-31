@@ -540,7 +540,7 @@
         baking = baking || bake();
         let r;
         const t0 = Date.now();
-        do { r = baking.next(); if (!r.done && !all && Date.now() - t0 >= 3) return setTimeout(run, 16); } while (!r.done);
+        do { r = baking.next(); if (!r.done && !all && Date.now() - t0 >= 3) return setTimeout(run, 16); if (!r.done && all > 0 && all !== true && performance.now() >= all) return; } while (!r.done);
         baking = null;
         baked = r.value.map((m, i) => {
           const t = new THREE.DataTexture(m, i < 2 ? W * KINDS : C, i < 2 ? H : C);
@@ -661,6 +661,7 @@
       get ready() { return !!U.bgRelief.value; },
       count() { let n = 0; for (const c of marks) if (c && c.k * c.keep > 0) n++; return n; },
       prepare() { if (!begun) { begun = true; setTimeout(run, 150); } },
+      prepareSlice(ms) { if (!begun) return true; run(performance.now() + ms); return !!U.bgRelief.value; },
       wait(r) { if (waiting.length < 32) waiting.push({ r, t: clock }); },
       /** A blast at (x, z) of size s. True if its mark on the ground is drawn here. */
       blast(x, z, s, ground, under) {
@@ -776,6 +777,7 @@
     MAX, KEEP, LIFE, T, U: groundU, off: false, plain: false, sys: null,
     host, create, bake, patch, fit, spreadAt, showAt,
     ready: () => !api.sys || api.sys.ready,
+    prepareSlice: (ms) => !api.sys || api.sys.prepareSlice(ms),
     /** A vehicle has just been left as a wreck; its blast follows in the same frame. */
     wreck(r) { if (api.sys && !api.off) api.sys.wait(r); },
   });

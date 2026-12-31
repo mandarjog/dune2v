@@ -152,18 +152,34 @@
   };
 
   /** Everything about a model that every site of that kind shares. */
+  const planning = new Map();
   function planOf(obj, type) {
+    planAhead(obj, type, Infinity);
     const body = obj.children.find((c) => c.name === 'body');
-    if (!body || !body.children.length) return null;
+    return body && body.children.length ? plans.get(body.children[0].geometry) : null;
+  }
+  function planAhead(obj, type, ms) {
+    const body = obj.children.find((c) => c.name === 'body');
+    if (!body || !body.children.length) return true;
     const key = body.children[0].geometry;
-    if (plans.has(key)) return plans.get(key);
+    if (plans.has(key)) return true;
+    let job = planning.get(key);
+    if (!job) planning.set(key, (job = planSteps(obj, type, body, key)));
+    const end = performance.now() + ms;
+    try {
+      while (!job.next().done) if (performance.now() >= end) return false;
+    } catch (e) { planning.delete(key); throw e; }
+    planning.delete(key);
+    return true;
+  }
+  function* planSteps(obj, type, body, key) {
     const flat = type === 'concrete';
     const meshes = [];
     const add = (o, off) => {
       if (!o.isMesh || o.geometry.index || o.material.isMeshBasicMaterial || !o.geometry.attributes.color) return;
       meshes.push({ geo: o.geometry, mat: o.material, off, parts: partsOf(o.geometry, o.material, off), fit: off !== 0 });
     };
-    for (const o of body.children) add(o, 0);
+    for (const o of body.children) { add(o, 0); yield; }
     const slabMesh = meshes.find((m) => m.mat.userData.bldg && m.mat.userData.kind === 0);
     if (!slabMesh) { plans.set(key, null); return null; }
     const slab = slabMesh.parts[0];
@@ -181,11 +197,13 @@
     // Machinery and turret heads are built up in turn, each along its own axis.
     for (const c of obj.children) {
       if (c.name !== 'mover' && c.name !== 'turret') continue;
-      c.traverse((o) => {
-        if (!o.isMesh) return;
+      const list = [];
+      c.traverse((o) => { if (o.isMesh) list.push(o); });
+      for (const o of list) {
         let y = 0; for (let q = o; q !== obj; q = q.parent) y += q.position.y;
         add(o, y || 1e-3);
-      });
+        yield;
+      }
     }
 
     // The main masses.
@@ -208,6 +226,7 @@
       }
       q.proud = proud;
       P.masses.push(q);
+      yield;
     }
     // Open frames such as a gantry: scaffold each column.
     if (!P.masses.some((q) => q.h > 4)) for (const q of all) if (q.kind === 0 && q.h >= 4 && Math.min(q.w, q.d) >= 0.8 && !P.masses.includes(q)) { q.H = outline(q, q.y0 + 1); q.proud = 0.1; q.slim = true; P.masses.push(q); }
@@ -226,7 +245,7 @@
     // Share the time out over the height, hurrying past masts and aerials.
     const BIN = 0.25;
     let top = BASE + 1;
-    for (const m of meshes) lay(m, 1, (q) => (q === slab ? -100 : q.off + q.lag));
+    for (const m of meshes) { lay(m, 1, (q) => (q === slab ? -100 : q.off + q.lag)); yield; }
     for (const m of meshes) top = Math.max(top, m.top);
     const nb = Math.ceil((top - BASE) / BIN) + 1, W = new Float32Array(nb);
     for (const m of meshes) {
@@ -241,6 +260,7 @@
           for (let j = i0; j <= i1; j++) W[j] += area / (i1 - i0 + 1);
         }
       }
+      yield;
     }
     const sorted = Array.from(W).sort((a, b) => a - b), ref = Math.max(1e-3, sorted[Math.floor(nb * 0.6)]);
     const T = new Float32Array(nb + 1);
@@ -1028,6 +1048,8 @@
 
   D.FPSite = {
     sync, levelAt, overhead, frame, aloft,
+    /** Work out ahead, about `ms` at a time, how a site of this model goes up. True once ready. */
+    prepare(three, obj, type, ms) { THREE = three; return planAhead(obj, type, ms); },
     /** How far up a building stands, as a share of its height. */
     share: (v) => (v.site && !v.site.lent ? v.site.built : v.obj.scale.y),
     clear() { for (const S of Array.from(sites)) close(S); if (D.FPBuildSite) D.FPBuildSite.clear(); },

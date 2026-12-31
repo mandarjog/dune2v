@@ -29,7 +29,8 @@
   const REACH = 320;     // as js/fp/dress.js
   const plans = new Map(), layouts = new Map();
   const sites = new Set();
-  const stats = { planned: 0, planMs: 0, planWorst: 0, opened: 0, openMs: 0, cuts: 0, cutMs: 0, cutWorst: 0, tris: 0, upgrades: 0 };
+  const sharing = new Map();
+  const stats = { planned: 0, planMs: 0, planWorst: 0, aheadWorst: 0, opened: 0, openMs: 0, cuts: 0, cutMs: 0, cutWorst: 0, tris: 0, upgrades: 0 };
 
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
   const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -764,21 +765,44 @@
   const pathOf = (o, obj) => { const p = []; for (; o !== obj; o = o.parent) p.unshift(o.parent.children.indexOf(o)); return p; };
   const find = (o, path) => { for (const i of path) o = o && o.children[i]; return o; };
 
-  function planOf(type, obj, P, V) {
+  const planning = new Map();
+  function planAhead(type, obj, P, V, budget) {
     const body = obj.children.find((c) => c.name === 'body');
     const key = V || body.children[0].geometry;
-    if (plans.has(key)) return plans.get(key);
+    if (plans.has(key)) return true;
+    // Another plan of this model may be laying out the works they share.
+    const other = sharing.get(P);
+    if (other && other !== key) planAhead(type, obj, P, planning.get(other).V, Infinity);
+    let job = planning.get(key);
+    if (!job) { planning.set(key, (job = { it: make(type, obj, body, P, V), V, ms: 0 })); sharing.set(P, key); }
     const t0 = performance.now();
     let S = null;
-    try { S = make(type, obj, body, P, V); } catch (e) { console.warn('ground site skipped', e); }
+    try {
+      for (;;) {
+        const r = job.it.next();
+        if (r.done) { S = r.value; break; }
+        if (performance.now() - t0 >= budget) {
+          const ms = performance.now() - t0;
+          job.ms += ms; stats.aheadWorst = Math.max(stats.aheadWorst, ms);
+          return false;
+        }
+      }
+    } catch (e) { console.warn('ground site skipped', e); }
+    planning.delete(key); sharing.delete(P);
     plans.set(key, S);
     const ms = performance.now() - t0;
-    stats.planned++; stats.planMs += ms; stats.planWorst = Math.max(stats.planWorst, ms);
+    if (budget === Infinity) stats.planWorst = Math.max(stats.planWorst, ms);
+    else stats.aheadWorst = Math.max(stats.aheadWorst, ms);
+    stats.planned++; stats.planMs += ms + job.ms;
     if (S) stats.tris += S.works.n / 3;
-    return S;
+    return true;
+  }
+  function planOf(type, obj, P, V) {
+    planAhead(type, obj, P, V, Infinity);
+    return plans.get(V || obj.children.find((c) => c.name === 'body').children[0].geometry);
   }
 
-  function make(type, obj, body, P, V) {
+  function* make(type, obj, body, P, V) {
     const L = (D.FPModels.layout && D.FPModels.layout(obj)) || null;
     const swap = new Map();
     if (V) {
@@ -796,8 +820,8 @@
       meshes.push(m);
       return m;
     };
-    for (const o of body.children) if (o.isMesh && !o.isInstancedMesh) entry(o);
-    if (V) for (const e of V.extra) entry(null, e.g, e.m, 'body');
+    for (const o of body.children) if (o.isMesh && !o.isInstancedMesh) { entry(o); yield; }
+    if (V) for (const e of V.extra) { entry(null, e.g, e.m, 'body'); yield; }
     const fixed = meshes.slice();
     let hidden = null;
     for (const c of obj.children) {
@@ -821,6 +845,7 @@
         take(m, M);
       });
       if (G.list.length) gear.push(G);
+      yield;
     }
     const all = [];
     for (const m of fixed) for (const q of m.parts) all.push(q);
@@ -839,15 +864,17 @@
     else if (L && ((L.blocks && L.blocks.length) || (L.silos && L.silos.length))) rule = works(S);
     else rule = plain(S);
 
-    if (!P.flat && !shared) { scaffold(S); yardStores(S); }
+    yield;
+    if (!P.flat && !shared) { scaffold(S); yield; yardStores(S); yield; }
 
     // Machinery and turret heads are lowered into place whole.
-    gear.forEach((G, i) => {
+    for (let i = 0; i < gear.length; i++) {
+      const G = gear[i];
       const [t0, span] = S.gearAt, at = Math.min(t0 + (i % 3) * 0.01, END - 0.05), sp = Math.min(span, 0.12, END + 0.005 - at), h = G.y1 - G.y0;
       const r = grow(0, G.y0, 0, at, sp, h);
       r.drop = G.c.name === 'turret' ? 0.7 : 0.6; r.quick = 3;
-      for (const m of G.list) schedule(m, () => r, m.M);
-    });
+      for (const m of G.list) { schedule(m, () => r, m.M); yield; }
+    }
     const skin = { p: [], n: [], c: [], uv: [], k: [], o: [], rules: [] };
     // The parts of one machine go in together, on one schedule.
     const groups = new Map();
@@ -862,7 +889,7 @@
     }
     for (const g of groups.values()) { g.r.h = Math.max(0.05, g.top - g.r.y); g.r.quick = 3; }
     const given = (q) => q.rule;
-    for (const m of fixed) schedule(m, given, null, S.closed > 0 && !P.flat ? skin : null);
+    for (const m of fixed) { schedule(m, given, null, S.closed > 0 && !P.flat ? skin : null); yield; }
     S.skin = null;
     if (skin.rules.length) {
       const g = new THREE.BufferGeometry();
@@ -870,6 +897,7 @@
       const m = { g, parts: [{ s: 0, e: skin.rules.length * 3 }] };
       schedule(m, () => ({ per: (p, i) => skin.rules[i / 9] }), null);
       S.skin = m;
+      yield;
     }
     S.closed = Math.min(S.closed, WHOLE - 0.005);
     S.meshes = meshes;
@@ -1926,6 +1954,13 @@
   const api = {
     stats, off: false, wait: 0,
     open,
+    /** Plan a site of this model ahead, about `ms` at a time, with fittings V or without. True once ready. */
+    prepare(three, obj, type, V, ms) {
+      if (api.off || !D.FPSite) return true;
+      THREE = three; K = D.FPSite.kit;
+      const P = K.planOf(three, obj, type);
+      return !P || planAhead(type, obj, P, V || null, ms);
+    },
     /** Once a frame in the tank view, before buildings are synced. */
     begin(game, state, camera) {
       if (!C) C = {};

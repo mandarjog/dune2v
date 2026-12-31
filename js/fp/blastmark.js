@@ -379,7 +379,7 @@
           });
           break;
         }
-        if (!all && Date.now() - t0 > 3) return false;
+        if (all !== true && (all ? performance.now() >= all : Date.now() - t0 > 3)) return false;
       }
     }
     while (waiting.length) { const U = waiting.pop(); U.bmA.value = baked[0]; U.bmB.value = baked[1]; }
@@ -408,6 +408,7 @@
     return {
       get ready() { return !!U.bmA.value; },
       prepare() { if (baked) run(THREE, true); else if (!begun) { begun = true; setTimeout(step, 100); } },
+      prepareSlice(ms) { return !begun || run(THREE, performance.now() + ms); },
       /** Shape, turn and footing of a mark at (x, z), the same each time it is laid there. */
       lay(x, z, r, ground) {
         run(THREE, true);

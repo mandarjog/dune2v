@@ -33,7 +33,7 @@
     hfAt: v4(0, 0, 0, 0),
     hfVol: { value: null },
   };
-  const stats = { baked: 0, ms: 0, worst: 0 };
+  const stats = { baked: 0, ms: 0, worst: 0, reused: 0, aheadWorst: 0 };
   const models = new Map();
   const placed = new WeakMap(); // mesh -> vec4 for hfAt
   let vol = null, used = 0;
@@ -67,8 +67,8 @@
   }
   const FANS = [fan([1, 0, 0], 0.8), fan([-1, 0, 0], 0.8), fan([0, 1, 0], 0), fan([0, 0, 1], 0.8), fan([0, 0, -1], 0.8)];
   const NS = STEPS.length;
-  function openness(F, q) {
-    const O = F.O, W = F.W, S = solid;
+  function openness(F, q, S) {
+    const O = F.O, W = F.W;
     let h = 0;
     for (let r = 0; r < O.length; r += NS) {
       for (let s = r; s < r + NS; s++) if (S[q + O[s]]) { h += W[s]; break; }
@@ -100,13 +100,17 @@
    */
   function bake(P) {
     if (!solid) solid = new Uint8Array(PX * PY * PZ); else solid.fill(0);
-    const S = solid;
+    const job = baking(P, solid);
+    for (;;) { const r = job.next(); if (r.done) return r.value; }
+  }
+  function* baking(P, S) {
     const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
     for (let i = 0; i < P.length; i += 3) for (let k = 0; k < 3; k++) { const v = P[i + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
     const inv = 1 / CELL;
     const o = [(lo[0] + hi[0]) / 2 - (NX * CELL) / 2, -CELL, (lo[2] + hi[2]) / 2 - (NZ * CELL) / 2];
     const G = new Uint8Array(N);
     for (let t = 0; t < P.length; t += 9) {
+      if (t % 1800 === 0) yield;
       const px = (P[t] - o[0]) * inv, py = (P[t + 1] - o[1]) * inv, pz = (P[t + 2] - o[2]) * inv;
       const ux = (P[t + 3] - P[t]) * inv, uy = (P[t + 4] - P[t + 1]) * inv, uz = (P[t + 5] - P[t + 2]) * inv;
       const vx = (P[t + 6] - P[t]) * inv, vy = (P[t + 7] - P[t + 1]) * inv, vz = (P[t + 8] - P[t + 2]) * inv;
@@ -139,6 +143,7 @@
       }
     }
 
+    yield;
     const tops = [];
     for (let c = 0; c < C; c++) if (yhi[c] >= 0) tops.push(yhi[c]);
     tops.sort((a, b) => a - b);
@@ -157,22 +162,23 @@
       let d = 0;
       while (d < len && !S[q + d * pst]) d++;
       if (d === len) return;
-      const v0 = openness(FANS[f], q + (d - 1) * pst), v1 = openness(FANS[f], q + (d - 3) * pst);
+      const v0 = openness(FANS[f], q + (d - 1) * pst, S), v1 = openness(FANS[f], q + (d - 3) * pst, S);
       lines.push((v0 + v1) / 2);
       for (let e = Math.max(0, d - 6); e < Math.min(len, d + 5); e++) F[w + e * st] = e >= d - 1 ? v0 : e === d - 2 ? (v0 + v1) / 2 : v1;
     };
     for (let c = 0; c < 3; c++) {
       F.fill(-1); lines.length = 0;
-      if (c === 0) for (let k = k0; k <= k1; k++) for (let j = 0; j <= j1; j++) { sweep(NX - 1, j, k, -1, -1, mid, 0); sweep(0, j, k, 1, 1, mid, 1); }
-      if (c === 1) for (let k = k0; k <= k1; k++) for (let i = 0; i < NX; i++) sweep(i, NY - 1, k, -NX, -SY, NY, 2);
-      if (c === 2) for (let j = 0; j <= j1; j++) for (let i = 0; i < NX; i++) { sweep(i, j, NZ - 1, -NX * NY, -SZ, NZ - midZ, 3); sweep(i, j, 0, NX * NY, SZ, midZ, 4); }
+      if (c === 0) for (let k = k0; k <= k1; k++) { for (let j = 0; j <= j1; j++) { sweep(NX - 1, j, k, -1, -1, mid, 0); sweep(0, j, k, 1, 1, mid, 1); } yield; }
+      if (c === 1) for (let k = k0; k <= k1; k++) { for (let i = 0; i < NX; i++) sweep(i, NY - 1, k, -NX, -SY, NY, 2); yield; }
+      if (c === 2) for (let j = 0; j <= j1; j++) { for (let i = 0; i < NX; i++) { sweep(i, j, NZ - 1, -NX * NY, -SZ, NZ - midZ, 3); sweep(i, j, 0, NX * NY, SZ, midZ, 4); } yield; }
       let m = 0, m2 = 0;
       for (const v of lines) { m += v; m2 += v * v; }
       const n = lines.length || 1; m = lines.length ? m / n : 0.8;
       const sc = 0.22 / clamp(Math.sqrt(Math.max(0, m2 / n - m * m)), 0.07, 0.2);
       for (let w = 0; w < N; w++) F[w] = F[w] < 0 ? 0.5 : clamp(0.5 + (F[w] - m) * sc, 0, 1);
-      blur(F, T, 0, 1); blur(T, F, 1, 1); blur(F, T, 2, 1);
+      blur(F, T, 0, 1); yield; blur(T, F, 1, 1); yield; blur(F, T, 2, 1); yield;
       for (let w = 0; w < N; w++) out[w * 4 + c] = Math.round(clamp(0.53 + (T[w] - 0.5) * 1.2, 0, 1) * 255);
+      yield;
     }
     for (let j = 0; j < NY; j++) {
       const v = Math.round(clamp(0.5 + ((o[1] + (j + 0.5) * CELL) / roof - hr) * 1.1, 0, 1) * 255);
@@ -200,20 +206,53 @@
   const lodIn = (o) => o && o.children.find((c) => c.isLOD && c.levels && c.levels.length);
   const farOf = (L) => posOf(L.levels[L.levels.length - 1].object.geometry);
 
+  const keyOf = (u) => u.nation + ':' + String(u.key).split(':')[1];
+  function shapeOf(root, P) {
+    const list = [{ P, t: [0, 0, 0] }];
+    for (const c of root.children) {
+      const L = !c.isLOD && lodIn(c), Q = L && farOf(L);
+      if (Q) list.push({ P: Q, t: [c.position.x, c.position.y, c.position.z], a: c.userData.arc ? c.userData.arc[0] : 0 });
+    }
+    return list;
+  }
+  const sameShape = (a, b) => a.length === b.length && a.every((p, i) => p.P === b[i].P && p.a === b[i].a && p.t.every((x, k) => x === b[i].t[k]));
+  const ahead = new Map(); // model key -> { P, job, F, ms }
+  /** Bake a model's volume ahead of need, about `ms` at a time. It takes its place when first bound. */
+  function prepare(root, THREE, ms) {
+    const lod = root && root.children && root.children[0];
+    if (!lod || !lod.isLOD || !lod.levels.length || !root.userData || !root.userData.key) return true;
+    const key = keyOf(root.userData), P = farOf(lod);
+    if (models.has(key) || !P || !THREE || !THREE.Data3DTexture || used >= SLOTS) return true;
+    let a = ahead.get(key);
+    if (!a) { const shape = shapeOf(root, P); ahead.set(key, (a = { shape, job: baking(gather(shape), new Uint8Array(PX * PY * PZ)), F: null, ms: 0 })); }
+    if (a.F) return true;
+    const t0 = performance.now();
+    let r;
+    do r = a.job.next(); while (!r.done && performance.now() - t0 < ms);
+    const spent = performance.now() - t0;
+    a.ms += spent; stats.aheadWorst = Math.max(stats.aheadWorst, spent);
+    if (!r.done) return false;
+    a.F = r.value; a.job = null;
+    return true;
+  }
+
   function modelFor(root, lod, THREE) {
-    const u = root.userData, key = u.nation + ':' + String(u.key).split(':')[1];
+    const key = keyOf(root.userData);
     let M = models.get(key);
     if (M !== undefined) return M;
     models.set(key, null);
     const P = farOf(lod);
     if (!P || !THREE || !THREE.Data3DTexture || used >= SLOTS) return null;
     const t0 = performance.now();
-    const list = [{ P, t: [0, 0, 0] }];
-    for (const c of root.children) {
-      const L = !c.isLOD && lodIn(c), Q = L && farOf(L);
-      if (Q) list.push({ P: Q, t: [c.position.x, c.position.y, c.position.z], a: c.userData.arc ? c.userData.arc[0] : 0 });
-    }
-    const F = bake(gather(list));
+    const a = ahead.get(key);
+    ahead.delete(key);
+    let F = null;
+    const shape = shapeOf(root, P), fits = !!a && sameShape(a.shape, shape);
+    if (fits) {
+      F = a.F;
+      while (!F) { const r = a.job.next(); if (r.done) F = r.value; }
+      stats.reused++;
+    } else F = bake(gather(shape));
     if (!vol) {
       vol = new Uint8Array(N * SLOTS * 4).fill(128);
       const t = new THREE.Data3DTexture(vol, AW, NY, NZ);
@@ -226,7 +265,7 @@
     for (let r = 0; r < NY * NZ; r++) vol.set(F.out.subarray(r * NX * 4, (r + 1) * NX * 4), (r * AW + slot * NX) * 4);
     U.hfVol.value.needsUpdate = true;
     const ms = performance.now() - t0;
-    stats.baked++; stats.ms += ms; stats.worst = Math.max(stats.worst, ms);
+    stats.baked++; stats.ms += ms + (fits ? a.ms : 0); stats.worst = Math.max(stats.worst, ms);
     M = { o: F.o, slot };
     models.set(key, M);
     return M;
@@ -359,7 +398,7 @@ if (hfA.x * hfAt.w > 0.0 && kind != 6.0) {
   }
 
   const api = {
-    U, stats, broken: false, bake, gather, bind, at, dress, BODY, PARS,
+    U, stats, broken: false, bake, gather, bind, prepare, at, dress, BODY, PARS,
     grid: { CELL, NX, NY, NZ, SLOTS, FAR, MINE },
     set(v) { U.hfA.value[0] = v; },
   };

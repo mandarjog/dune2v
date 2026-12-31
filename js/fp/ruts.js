@@ -73,6 +73,7 @@
     // Soft lumps of crumbled sand on the berms and a few fallen onto the floor.
     const clod = new Float32Array(W * T);
     for (let i = 0; i < 220; i++) {
+      if (i % 40 === 39) yield 1;
       const inside = i % 6 === 0, sd = r() < 0.5 ? -1 : 1;
       const x = sd * (inside ? 0.35 + r() * 0.5 : 1.1 + r() * 0.45 + r() * r() * 0.75), y = r() * LONG;
       const big = r() * r(), rad = inside ? 0.1 + big * 0.12 : 0.14 + big * 0.24;
@@ -95,6 +96,7 @@
     const side = [0, 23];
     for (let y = 0; y < T; y++) {
       if (y % 128 === 127) yield;
+      else if (y % 16 === 15) yield 1;
       const v = (y + 0.5) * cv;
       const sink = 1 + fbm(5, v, 9, 3) * 0.22;
       const S = side.map((o) => {
@@ -150,7 +152,9 @@
     }
     yield;
     const bl = blur(Hf, W, T, 5, false);
+    yield 1;
     for (let y = 0; y < T; y++) for (let x = 0; x < W; x++) {
+      if (x === 0 && y % 128 === 127) yield 1;
       const i = y * W + x, l = Math.max(0, x - 1), rt = Math.min(W - 1, x + 1);
       const dn = ((y + 1) % T) * W + x, up = ((y + T - 1) % T) * W + x;
       A[i * 4] = enc((Hs[y * W + rt] - Hs[y * W + l]) / ((rt - l) * cu));
@@ -165,6 +169,7 @@
     for (let d = 0; d < 4; d++) {
       const [dx, dy] = dirs[d], n = dx ? STEPS.length : 6;
       for (let y = 0; y < T; y++) for (let x = 0; x < W; x++) {
+        if (x === 0 && y % 32 === 31) yield 1;
         const i = y * W + x, h0 = (dx ? Hs : H)[i];
         let best = 0;
         for (let k = 0; k < n; k++) {
@@ -181,6 +186,7 @@
     // Churned sand: overlapping gouges and heaps, slopes in R and G, height in B, crease in A.
     const G = new Float32Array(C * C), K = new Uint8Array(C * C * 4);
     for (let i = 0; i < 110; i++) {
+      if (i % 40 === 39) yield 1;
       const cx = r() * C, cy = r() * C, len = 16 + r() * 30, wid = 7 + r() * 10, rot = r() * 3.14, cr = Math.cos(rot), sr = Math.sin(rot);
       const amp = (i % 2 ? 1 : -1) * (0.5 + r() * 0.8), n = Math.ceil(len * 1.8);
       for (let j = -n; j <= n; j++) for (let k = -n; k <= n; k++) {
@@ -189,9 +195,15 @@
         G[(((Math.round(cy) + j) % C + C) % C) * C + (((Math.round(cx) + k) % C + C) % C)] += amp * Math.exp(-q * 1.6);
       }
     }
-    for (let y = 0; y < C; y++) for (let x = 0; x < C; x++) G[y * C + x] += (N(x / 16, y / 16, 16, 16) - 0.5) * 0.9 + (N(x / 8, y / 8, 32, 32) - 0.5) * 0.5;
+    for (let y = 0; y < C; y++) {
+      if (y % 32 === 31) yield 1;
+      for (let x = 0; x < C; x++) G[y * C + x] += (N(x / 16, y / 16, 16, 16) - 0.5) * 0.9 + (N(x / 8, y / 8, 32, 32) - 0.5) * 0.5;
+    }
+    yield 1;
     const gb = blur(G, C, C, 8, true);
+    yield 1;
     for (let y = 0; y < C; y++) for (let x = 0; x < C; x++) {
+      if (x === 0 && y % 128 === 127) yield 1;
       const i = y * C + x, at = (a, b) => G[((y + b + C) % C) * C + ((x + a + C) % C)];
       K[i * 4] = enc((at(1, 0) - at(-1, 0)) * 1.7); K[i * 4 + 1] = enc((at(0, 1) - at(0, -1)) * 1.7);
       K[i * 4 + 2] = byte(0.5 + G[i] * 0.25); K[i * 4 + 3] = byte(0.5 + (G[i] - gb[i]) * 0.35);
@@ -199,7 +211,7 @@
     return [A, B, M, K];
   }
 
-  let baked = null, baking = null;
+  let baked = null, baking = null, asked2 = [];
 
   const VPARS = `uniform float rLens; attribute vec4 rutx; attribute vec4 rcut; varying vec4 vR; varying vec4 vE; varying vec2 vAx; flat varying vec4 vCut; varying float vCutK;`;
   // vR: half-width in meters, how trodden the ground was, spice, distance as it looks.
@@ -645,7 +657,7 @@
       const i = Math.max(0, Math.min(nx - 1, Math.round(x / cell))), j = Math.max(0, Math.min(nz - 1, Math.round(z / cell)));
       return clamp01(G.attributes.layers.array[(j * nx + i) * 4 + 2]);
     };
-    let next = null; // what the stretch about to be laid carries
+    let next = null, asked = false; // what the stretch about to be laid carries
     const mask = masker(THREE, group, mesh, U, MAX);
     U.rMask = { value: 0 }; U.rLens = { value: 1 };
     const api = {
@@ -655,12 +667,36 @@
       /** Bake ahead of the first rut. */
       prepare() {
         if (U.rA.value) return;
+        if (!asked) asked2.push(api);
+        asked = true;
         const step = () => {
           if (U.rA.value) return;
-          if (!baked) { baking = baking || bake(); const r = baking.next(); if (!r.done) return setTimeout(step, 15); baking = (function* () { return r.value; })(); }
+          if (!baked) {
+            baking = baking || bake();
+            let r = baking.next();
+            while (!r.done && r.value) r = baking.next();
+            if (!r.done) return setTimeout(step, 15);
+            baking = (function* () { return r.value; })();
+          }
           api.ready();
         };
         setTimeout(step, 60);
+      },
+      /** Carry on with that bake for about `ms`. True once it is done. */
+      prepareSlice(ms) {
+        if (!asked || U.rA.value) return true;
+        const end = performance.now() + ms;
+        if (!baked) {
+          baking = baking || bake();
+          let r = baking.next();
+          while (!r.done) {
+            if (performance.now() >= end) return false;
+            r = baking.next();
+          }
+          baking = (function* () { return r.value; })();
+        }
+        api.ready();
+        return true;
       },
       ready() { if (!U.rA.value) [U.rA.value, U.rB.value, U.rM.value, U.rK.value] = textures(THREE); },
       /** Note how trodden the ground is at B, let this rut press out those beneath, and say how far to wear them. */
@@ -729,5 +765,12 @@
     return api;
   }
 
-  D.FPRuts = { attach, bake, ground, groundU, SIZE: { W, T, C, LOW, HIGH, DEEP, RUT } };
+  D.FPRuts = { attach, bake, ground, groundU, prepareSlice(ms) {
+      const end = performance.now() + ms;
+      while (asked2.length) {
+        if (!asked2[0].prepareSlice(Math.max(0, end - performance.now()))) return false;
+        asked2.shift();
+      }
+      return true;
+    }, SIZE: { W, T, C, LOW, HIGH, DEEP, RUT } };
 })(typeof window !== 'undefined' ? window : globalThis);

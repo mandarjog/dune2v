@@ -565,11 +565,29 @@
     return c;
   }
 
-  const plans = new WeakMap(), made = [];
-  function planFor(id, hullHi, hullLo) {
-    const had = plans.get(hullHi);
-    if (had) return had;
+  const plans = new WeakMap(), planning = new WeakMap(), made = [];
+  /** Work on the plan for about `ms`. True once it is ready. */
+  function planAhead(id, hullHi, hullLo, ms) {
+    if (plans.has(hullHi)) return true;
+    let job = planning.get(hullHi);
+    if (!job) planning.set(hullHi, (job = { it: planOf(id, hullHi, hullLo), ms: 0, slices: 0, worst: 0 }));
     const t0 = performance.now();
+    let r;
+    do r = job.it.next(); while (!r.done && performance.now() - t0 < ms);
+    const spent = performance.now() - t0;
+    job.ms += spent; job.slices++; job.worst = Math.max(job.worst, spent);
+    if (!r.done) return false;
+    r.value.ms = job.ms; r.value.slices = job.slices; r.value.worst = job.worst;
+    planning.delete(hullHi);
+    plans.set(hullHi, r.value);
+    made.push(r.value);
+    return true;
+  }
+  function planFor(id, hullHi, hullLo) {
+    planAhead(id, hullHi, hullLo, Infinity);
+    return plans.get(hullHi);
+  }
+  function* planOf(id, hullHi, hullLo) {
     const A = D.FPArmor, N = D.FPWW1.livery(id), M = finishes(N), plan = PLANS[id];
     const make = (low) => {
       const G = { N, M, k: A.kit(N.ground, 0, low), H: A.kit(N.ground, 0, low), L: A.kit(N.ground, 0, low), spouts: [] };
@@ -577,12 +595,15 @@
       return G;
     };
     const G = make(false);
-    const fixed = G.k.build('fixed'), head = G.H.build('gatherHead'), load = G.L.build('gatherLoad');
+    yield;
+    const fixed = yield* G.k.building('fixed'), head = yield* G.H.building('gatherHead'), load = yield* G.L.building('gatherLoad');
+    yield;
     // Occlusion among the parts and the hull they sit on.
     const root = new THREE.Group();
     const shell = new THREE.Mesh(hullLo.clone(), N.ground);
     root.add(shell, fixed, head);
-    A.bakeOcclusion(root);
+    yield* A.baking(root);
+    yield;
     for (const g of [fixed.geometry, head.geometry]) { const o = g.attributes.occ.array; for (let i = 0; i < o.length; i++) o[i] = Math.max(0.35, o[i]); }
     load.geometry.attributes.occ.array.fill(0.95);
     // The heap rests low in the hold, where the passes that ignore the run codes expect it.
@@ -597,21 +618,25 @@
       return coded(g, true);
     };
     const lo = make(true);
-    const loHead = lo.H.build('gatherHead').geometry, loLoad = lo.L.build('gatherLoad').geometry;
+    yield;
+    const loHead = (yield* lo.H.building('gatherHead')).geometry, loLoad = (yield* lo.L.building('gatherLoad')).geometry;
+    yield;
     const dead = join(join(withRun(hullHi), fixed.geometry, plan.drop), coded(head.geometry), none);
-    const deadLo = join(join(withRun(hullLo), lo.k.build('fixed').geometry, plan.drop), coded(loHead), none);
+    yield;
+    const loFixed = (yield* lo.k.building('fixed')).geometry;
+    const deadLo = join(join(withRun(hullLo), loFixed, plan.drop), coded(loHead), none);
+    yield;
+    const hi = join(dead, settle(load.geometry), none);
+    yield;
     const B = {
       id, N, src: hullHi, srcLo: hullLo, dead, deadLo, rest,
-      hi: join(dead, settle(load.geometry), none), lo: join(deadLo, settle(loLoad), none),
+      hi, lo: join(deadLo, settle(loLoad), none),
       hinge: G.hinge, lift: G.lift, mouth: G.mouth, rate: G.rate,
       loop: G.loop || A.loop([[0, 0], [1, 0], [1, 1], [0, 1]]), Ld: G.load, spouts: G.spouts, vent: G.vent || null,
       tris: (fixed.geometry.attributes.position.count + head.geometry.attributes.position.count + load.geometry.attributes.position.count) / 3,
     };
     B.hi.boundingSphere.radius += 1; B.lo.boundingSphere.radius += 1;
     shell.geometry.dispose();
-    B.ms = performance.now() - t0;
-    plans.set(hullHi, B);
-    made.push(B);
     return B;
   }
 
@@ -674,11 +699,23 @@
     R.mat.userData.runGear.value.set(S.go * B.rate, a, k, oy - k * B.rest[1]);
   }
 
+  const fits = (obj) => {
+    const ud = obj.userData || {}, lod = obj.children && obj.children[0];
+    if (!PLANS[ud.nation] || !lod || !lod.isLOD || lod.levels.length < 2 || /:p$/.test(ud.key || '')) return false;
+    const a = lod.levels[0].object.geometry.attributes;
+    return !!(a.surf && a.rim && a.run && D.FPWW1.livery);
+  };
+  /** Make the gear of this model of harvester ahead of need, about `ms` at a time. True once ready. */
+  function prepare(three, obj, ms) {
+    THREE = three;
+    if (api.off || !D.FPArmor || !D.FPWW1 || !fits(obj) || byObj.has(obj)) return true;
+    const l = obj.children[0].levels;
+    return planAhead(obj.userData.nation, l[0].object.geometry, l[1].object.geometry, ms);
+  }
   function fit(v) {
     const obj = v.obj, ud = obj.userData || {}, lod = obj.children && obj.children[0];
-    if (v.driven || !PLANS[ud.nation] || !lod || !lod.isLOD || lod.levels.length < 2 || /:p$/.test(ud.key || '')) return null;
+    if (v.driven || !fits(obj)) return null;
     const hi = lod.levels[0].object, lo = lod.levels[1].object;
-    if (!hi.geometry.attributes.surf || !hi.geometry.attributes.rim || !hi.geometry.attributes.run || !D.FPWW1.livery) return null;
     const B = planFor(ud.nation, hi.geometry, lo.geometry);
     const R = { v, obj, B, hi, lo, S: state(v.u), mat: null, dead: false, d: 0 };
     if (!drive(R)) return null;
@@ -987,9 +1024,9 @@
   }
 
   const api = (D.FPGather = {
-    T, PLANS, MOST, FAR, VERT, FRAG, RUN_PARS, RUN_BODY, gearUniforms, off: false, finish, state, step, loadPose, sync, fit, strip, wreck, draw, put, calm,
+    T, PLANS, MOST, FAR, VERT, FRAG, RUN_PARS, RUN_BODY, gearUniforms, off: false, finish, state, step, loadPose, sync, prepare, fit, strip, wreck, draw, put, calm,
     begin: () => { used = 0; },
     init: (three) => { THREE = three; },
-    stats: () => ({ rigs: stats.rigs, cards: used, ms: stats.ms, plans: made.map((B) => ({ id: B.id, tris: B.tris, ms: Math.round(B.ms) })) }),
+    stats: () => ({ rigs: stats.rigs, cards: used, ms: stats.ms, plans: made.map((B) => ({ id: B.id, tris: B.tris, ms: Math.round(B.ms), slices: B.slices, worst: Math.round(B.worst * 10) / 10 })) }),
   });
 })(typeof window !== 'undefined' ? window : globalThis);

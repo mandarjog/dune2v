@@ -94,7 +94,7 @@
   function chores(THREE, S, cam, done) {
     const out = [], game = S.game;
     const H = D.FPHulk, R = D.FPRuins, Dr = D.FPDress, M = D.FPModels;
-    const add = (rank, fn) => out.push({ rank, fn });
+    const add = (rank, fn, spec) => out.push({ rank, fn, spec });
     if (H && H.prepare && S.units) {
       for (const v of S.units.values()) {
         const u = v.u, o = v.obj;
@@ -122,6 +122,7 @@
       hurt.sort((a, b) => a.rank - b.rank);
       for (const { v, rank } of hurt.slice(0, RUINS)) add(rank, (ms) => !v.obj.parent || R.prepare(THREE, v, cam, ms));
     }
+    if (D.FPForesee) D.FPForesee.chores(THREE, S, cam, add);
     return out.sort((a, b) => a.rank - b.rank);
   }
 
@@ -164,7 +165,7 @@
       const seen = new WeakSet();
       let job = null, jobScene = null, wait = 0, queue = [], later = [], pending = [], maps = [], trials = [], again = null;
       let watchFor = null, making = null, rest = 0;
-      let tending = null, todo = [], idle = 0, menDue = false; // work ahead in the ground view
+      let tending = null, todo = [], idle = 0, menDue = false, baking = false, bakeWait = 0, specRest = false; // work ahead in the ground view
       let side = null; // work for the tactical inset: { step, root, made }
       const copies = new Map(); // decoded copies of queued pictures
       const lone = new WeakSet(); // pictures whose users are known
@@ -468,18 +469,40 @@
         if (S.ground && S.buildings && D.FPBuildSite) { const s = D.FPBuildSite.probe(THREE); if (s) first.add(s); }
         const flags = S.ground && jobScene.children.find((o) => o.name === 'pennants');
         if (flags && flags.isInstancedMesh && !flags.visible) first.add(kept.flag || (kept.flag = one(flags)));
+        if (S.ground) {
+          // Lights of buildings out of sight: one of each kind, before any comes into view.
+          const lit = new Set();
+          for (const b of (S.buildings && game.buildings) || []) {
+            const o = S.buildings.get(b.id);
+            if (!o || !o.obj || o.site) continue;
+            o.obj.traverse((c) => {
+              const m = c.material;
+              if (!c.isMesh || c.isInstancedMesh || !m || !m.isMeshBasicMaterial || lit.has(m)) return;
+              lit.add(m);
+              m.needsUpdate = true;
+              const s = stand(c);
+              s.castShadow = false;
+              first.add(s);
+            });
+          }
+        }
         const v = S.unit;
-        if (v && v.userData.nation && !v.running && D.FPWW1.run) {
+        // A tank dropped into mid-battle is often under way already.
+        if (v && v.userData.nation && (!v.running || S.ground) && D.FPWW1.run) {
           const lod = v.children[0], hull = lod && lod.levels && lod.levels[0] && lod.levels[0].object;
           if (hull) {
-            const was = hull.material;
-            D.FPWW1.run(v, 0.01, 0, 0.1);
-            if (v.running) {
-              if (kept.run) hull.material.dispose();
-              else kept.run = hull.material;
-              hull.material = was;
+            const was = hull.material, ran = v.running;
+            if (ran && kept.run) first.add(stand(hull, kept.run));
+            else {
               v.running = null;
-              first.add(stand(hull, kept.run));
+              D.FPWW1.run(v, 0.01, 0, 0.1);
+              if (v.running) {
+                if (kept.run) hull.material.dispose();
+                else kept.run = hull.material;
+                hull.material = was;
+                v.running = ran || null;
+                first.add(stand(hull, kept.run));
+              } else if (ran) v.running = ran;
             }
             if (D.FPScorch && D.FPWreckFire) first.add(stand(hull, kept.hulk || (kept.hulk = D.FPArmor.material({ char: true }))));
           }
@@ -528,6 +551,7 @@
         if (making) {
           if (own(() => D.FPModels.prepareUnit(making[0], making[1], making[2], BUDGET))) {
             if (!making[3]) builtAhead++;
+            if (D.FPForesee && making[3]) { todo = []; idle = 0; }
             making = null;
           }
           return;
@@ -544,7 +568,20 @@
       const tended = new WeakSet();
       /** One slice of other work ahead, in frames the model building leaves free. */
       function tend(camera) {
+        if (baking) {
+          if (bakeWait-- > 0) return;
+          baking = !own(() => D.FPForesee.prepareBakes());
+          if (baking) return;
+        }
         if (making || (D.FPRuins && D.FPRuins.busy && D.FPRuins.busy())) return;
+        // Work on spec gives way to anything more pressing that turns up.
+        if (todo.length && todo[0].spec && --idle <= 0) {
+          idle = CHORE_LOOK;
+          const fresh = chores(THREE, tending, camera.position, tended);
+          if (fresh.length && fresh[0].rank < todo[0].rank - 20) todo = fresh;
+        }
+        // Work on spec alone takes every other frame.
+        if (todo.length && todo[0].spec && todo[0].rank >= D.FPForesee.SPEC && (specRest = !specRest)) return;
         if (!todo.length) {
           if (idle-- > 0) return;
           idle = CHORE_LOOK;
@@ -566,6 +603,8 @@
         tending = null; todo = [];
         if (D.FPHulk && D.FPHulk.forget) D.FPHulk.forget();
         if (D.FPDress && D.FPDress.forget) D.FPDress.forget();
+        if (D.FPForesee) D.FPForesee.forget();
+        baking = false;
       }
 
       function advance(scene, camera) {
@@ -617,7 +656,7 @@
         if (side.wait > 0) return void side.wait--;
         if (!side.root) {
           const list = own(() => D.CmdUnits.wreckSample());
-          if (!list) return void (side = null);
+          if (!list) return void (side = side.again > 0 ? { wait: 1, root: null, made: null, again: side.again - 1 } : null);
           const root = (side.root = new THREE.Group());
           for (const o of list) {
             if (o.material.isMeshBasicMaterial) o.material.needsUpdate = true;
@@ -687,7 +726,7 @@
       begin.later = (scene, S) => {
         jobScene = scene;
         job = prepare(S);
-        side = (S.ground || S.air) && S.buildings && D.CmdUnits && D.CmdUnits.wreckSample ? { wait: 12, root: null, made: null } : null;
+        side = (S.ground || S.air) && S.buildings && D.CmdUnits && D.CmdUnits.wreckSample ? { wait: S.ground ? 3 : 12, root: null, made: null, again: S.ground ? 9 : 0 } : null;
         wait = S.air ? SETTLE * 6 : SETTLE; // a flight is busy dressing roofs at first
         watchFor = S.ground && D.FPModels && D.FPModels.prepareUnit && D.Pilot ? S.game : null;
         making = null;
@@ -695,6 +734,8 @@
         drop();
         tending = S.ground && S.units ? S : null;
         idle = CHORE_LOOK;
+        baking = !!(tending && D.FPForesee);
+        bakeWait = 8;
       };
       return begin;
     },

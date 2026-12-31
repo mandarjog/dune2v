@@ -88,6 +88,7 @@
       for (let i = 0; i < K.lumps; i++) {
         let a = r() * TAU;
         if (r() < push * 0.6) a = (r() - 0.5) * 3.2;
+        if (i % 30 === 29) yield 1;
         const inside = i % 5 === 0;
         const e = inside ? r() * 0.75 : 0.92 + r() * r() * 1.15;
         const d = Math.min(0.88, R * e);
@@ -120,6 +121,7 @@
       }
       for (let y = 0; y < S; y++) {
         if (y % 48 === 47) yield;
+        else if (y % 8 === 7) yield 1;
         for (let x = 0; x < S; x++) {
           const i = y * S + x, px = ((x + 0.5) / S) * 2 - 1, py = ((y + 0.5) / S) * 2 - 1;
           const d0 = Math.sqrt(px * px + py * py), j = at0(x, y);
@@ -196,13 +198,17 @@
             out[((cy0 * HS + y) * HS * COLS + cx0 * HS + x) * 4 + (dir & 3)] = Math.round(Math.min(1, best / HMAX) * 255);
           }
           if (dir % 4 === 3) yield;
+          else yield 1;
         }
       }
       for (let i = 0; i < S * S; i++) Hs[i] = H[i] - Hs[i];
       const Hc = Hs;
       for (let y = 0; y < S; y++) { let s = 0; for (let x = -B; x <= B; x++) s += Hc[y * S + Math.max(0, x)]; for (let x = 0; x < S; x++) { tmp[y * S + x] = s / (2 * B + 1); s += Hc[y * S + Math.min(S - 1, x + B + 1)] - Hc[y * S + Math.max(0, x - B)]; } }
+      yield 1;
       for (let x = 0; x < S; x++) { let s = 0; for (let y = -B; y <= B; y++) s += tmp[Math.max(0, y) * S + x]; for (let y = 0; y < S; y++) { blur[y * S + x] = s / (2 * B + 1); s += tmp[Math.min(S - 1, y + B + 1) * S + x] - tmp[Math.max(0, y - B) * S + x]; } }
+      yield 1;
       for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+        if (x === 0 && y % 64 === 63) yield 1;
         const i = y * S + x, j = at0(x, y);
         const inb = x > 0 && y > 0 && x < S - 1 && y < S - 1;
         map[j] = enc(inb ? ((H[i + 1] - H[i - 1]) * S) / 4 : 0); map[j + 1] = enc(inb ? ((H[i + S] - H[i - S]) * S) / 4 : 0);
@@ -213,7 +219,7 @@
     return [map, map2, hor[0], hor[1]];
   }
 
-  let baked = null;
+  let baked = null, baking2 = [];
 
   const VERT = `attribute vec4 mark; attribute vec4 turn; attribute vec4 form;
     uniform float time, laid, fogDen, overhead; uniform vec3 sunDir;
@@ -455,7 +461,7 @@
       while (!U.relief.value) {
         if (!baked) {
           const r = baking.next();
-          if (!r.done) { if (!all) return setTimeout(run, 20); continue; }
+          if (!r.done) { if (all) continue; if (all === 0) return true; if (r.value) continue; return setTimeout(run, 20); }
           baked = r.value.map((m, i) => {
             const z = i < 2 ? S : HS, t = new THREE.DataTexture(m, z * COLS, z * ROWS);
             t.magFilter = THREE.LinearFilter; t.minFilter = i < 2 ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
@@ -534,7 +540,7 @@
     }
 
     const going = [];
-    return {
+    const api = {
       /** Fill in the craters within r of (x, z) for good. */
       erase(x, z, r) {
         for (let n = 0; n < Math.min(MAX, laid); n++) {
@@ -548,7 +554,14 @@
           else if (keep < turn[t + 3]) going.push([n, turn[t + 2], keep]);
         }
       },
-      prepare() { if (!begun) { begun = true; setTimeout(run, 100); if (blast) blast.prepare(); } },
+      prepare() { if (!begun) { begun = true; baking2.push(api); setTimeout(run, 100); if (blast) blast.prepare(); } },
+      /** Carry on with that bake for about `ms`. True once it is done. */
+      prepareSlice(ms) {
+        if (!begun) return true;
+        const end = performance.now() + ms;
+        while (!U.relief.value) { if (run(0) && performance.now() >= end) return false; }
+        return !blast || !blast.prepareSlice || blast.prepareSlice(Math.max(0, end - performance.now()));
+      },
       get ready() { return !!U.relief.value && (!blast || blast.ready); },
       /** `age`: seconds since it was dug, for one laid down again (js/fp/aftermath.js). */
       add(x, z, r, cell, ground, age) {
@@ -625,7 +638,15 @@
         wipe(null);
       },
     };
+    return api;
   }
 
-  D.FPCraters = { create, bake, KINDS };
+  D.FPCraters = { create, bake, KINDS, prepareSlice(ms) {
+      const end = performance.now() + ms;
+      while (baking2.length) {
+        if (!baking2[0].prepareSlice(Math.max(0, end - performance.now()))) return false;
+        baking2.shift();
+      }
+      return true;
+    } };
 })(typeof window !== 'undefined' ? window : globalThis);

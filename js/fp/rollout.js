@@ -38,7 +38,7 @@
   let W = null; // the view being watched: { game, units, buildings, terrain, fx, eye, me, free, mark }
   const trips = new Map(); // unit -> trip
   const gates = new Map(); // building id -> gate
-  const stats = { started: 0, arrived: 0, released: 0, dropped: 0, skipped: {}, ms: 0, worst: 0, built: 0 };
+  const stats = { started: 0, arrived: 0, released: 0, dropped: 0, skipped: {}, ms: 0, worst: 0, aheadWorst: 0, built: 0 };
   const skip = (why) => { stats.skipped[why] = (stats.skipped[why] || 0) + 1; stats.last = why; return null; };
 
   // ---------- cutting the doorway ----------
@@ -92,9 +92,22 @@
   const cuts = new WeakMap(); // geometry -> { g, door }
 
   /** A copy of geometry `src` with the hall and doorway cut out, and the shutter taken from it. */
+  const cutting = new Map(); // geometry or hall -> the work under way
+  function slice(key, start, end) {
+    let job = cutting.get(key);
+    if (!job) cutting.set(key, (job = start()));
+    for (;;) {
+      const r = job.next();
+      if (r.done) { cutting.delete(key); return r; }
+      if (performance.now() >= end) return r;
+    }
+  }
   function cut(src, H, steel) {
-    let C = cuts.get(src);
-    if (C !== undefined) return C;
+    if (cuts.has(src)) return cuts.get(src);
+    return slice(src, () => cutSteps(src, H, steel), Infinity).value;
+  }
+  function* cutSteps(src, H, steel) {
+    let C;
     const names = Object.keys(src.attributes), A = names.map((n) => src.attributes[n]);
     const P = src.attributes.position.array, n = src.attributes.position.count;
     const BB = src.attributes.bBox && src.attributes.bBox.array, BP = src.attributes.bPart && src.attributes.bPart.array;
@@ -112,6 +125,7 @@
     let farAt = -1, count = 0;
     const flush = (end) => { if (end > run) { keep.push([run, end]); count += end - run; } run = end; };
     for (let i = 0; i < n; i += 3) {
+      if (i % 1500 === 0) yield;
       if (i === far) { flush(i); farAt = count; }
       const q = i * 3;
       const x0 = Math.min(P[q], P[q + 3], P[q + 6]), x1 = Math.max(P[q], P[q + 3], P[q + 6]);
@@ -136,13 +150,13 @@
     }
     flush(n);
     if (!touched) { cuts.set(src, null); return null; }
-    const make = (total, fill) => {
+    const make = function* (total, fill) {
       const g = new THREE.BufferGeometry();
-      A.forEach((a, j) => { const w = a.itemSize, o = new Float32Array(total * w); fill(o, a.array, w, off[j]); g.setAttribute(names[j], new THREE.BufferAttribute(o, w)); });
+      for (let j = 0; j < A.length; j++) { const a = A[j], w = a.itemSize, o = new Float32Array(total * w); fill(o, a.array, w, off[j]); g.setAttribute(names[j], new THREE.BufferAttribute(o, w)); yield; }
       g.computeBoundingSphere(); g.computeBoundingBox();
       return g;
     };
-    const g = make(count, (o, arr, w, of) => {
+    const g = yield* make(count, (o, arr, w, of) => {
       let at = 0;
       for (const r of keep) {
         if (typeof r[0] === 'number') { o.set(arr.subarray(r[0] * w, r[1] * w), at); at += (r[1] - r[0]) * w; continue; }
@@ -150,9 +164,10 @@
       }
     });
     C = { g, door: null };
-    if (door.length) C.door = make(door.length * 3, (o, arr, w) => { door.forEach((i, j) => o.set(arr.subarray(i * w, (i + 3) * w), j * 3 * w)); });
+    if (door.length) C.door = yield* make(door.length * 3, (o, arr, w) => { door.forEach((i, j) => o.set(arr.subarray(i * w, (i + 3) * w), j * 3 * w)); });
     cuts.set(src, C);
     if (farAt >= 0) {
+      cutting.delete(src.userData.far);
       const f = new THREE.BufferGeometry();
       for (const name in g.attributes) f.setAttribute(name, g.attributes[name]);
       f.boundingSphere = g.boundingSphere; f.boundingBox = g.boundingBox;
@@ -171,6 +186,9 @@
   function hall(H, grey) {
     const key = (H.heavy ? 'h' : 'l') + grey;
     if (halls.has(key)) return halls.get(key);
+    return slice(key, () => hallSteps(H, grey, key), Infinity).value;
+  }
+  function* hallSteps(H, grey, key) {
     const pos = [], nor = [], col = [];
     const y0 = BASE + 0.03, y1 = BASE + H.ih, zf = H.front, zb = H.back, iw = H.iw, depth = zf - zb;
     const day = grey ? [0.5, 0.52, 0.56] : [0.62, 0.47, 0.34];
@@ -248,6 +266,7 @@
     quad([-H.hw, y0, H.z], [H.hw * 2, 0, 0], [0, -0.025, 0.7], [0, 1, 0], [0.2, 0.19, 0.18], 0.6, grain);
     for (const s of [-1, 1]) quad([s * (lane - 0.25) - 0.07, y0 + 0.012, zb + 1.5], [0.14, 0, 0], [0, 0, depth - 1.7], [0, 1, 0], ochre, 1.0);
     for (let z = zb + 3; z < zf - 1; z += 3) quad([-iw, y0 + 0.008, z], [iw * 2, 0, 0], [0, 0, 0.05], [0, 1, 0], iron, 2, 0.8);
+    yield;
     // Shell: painted dado below, masonry above.
     const dado = 1.5, up = H.ih - dado - 0.03;
     for (const s of [-1, 1]) {
@@ -257,6 +276,7 @@
       quad([s > 0 ? H.hw : -iw, y0, zf], [iw - H.hw, 0, 0], [0, H.ih, 0], [0, 0, -1], brick, 1.2, grain);
       // Reveal of the doorway.
       quad([s * H.hw, y0, zf], [0, 0, H.z - zf + 0.3], [0, H.h, 0], n, concrete, 0.5);
+      yield;
     }
     quad([-H.hw, H.top, zf], [H.hw * 2, 0, 0], [0, y1 - H.top + 0.03, 0], [0, 0, -1], brick, 1.5, grain);
     quad([-H.hw, H.top, zf], [H.hw * 2, 0, 0], [0, 0, H.z - zf + 0.3], [0, -1, 0], concrete, 1);
@@ -266,6 +286,7 @@
 
     for (let x = -iw + 0.3; x < iw - 0.2; x += 0.45) quad([x, y0 + dado, zb + 0.015], [0.12, 0, 0], [0, up, 0], [0, 0, 1], brick, 2, 0.7);
     for (const s of [-1, 1]) for (let z = zb + 0.3; z < zf - 0.2; z += 0.45) quad([s * (iw - 0.015), y0 + dado, z], [0, 0, 0.12], [0, up, 0], [-s, 0, 0], brick, 2, 0.7);
+    yield;
     // Frame: columns along the lane, trusses across, a crane rail.
     const chord = BASE + H.h + 0.05;
     for (let i = 0; i <= bays; i++) {
@@ -277,6 +298,7 @@
         box(s * (lane + 0.35), y0, z, 0.32, H.ih, 0.32, iron, 1, false, 1.2);
         box(s * (lane + 0.35), y0, z, 0.36, 1.0, 0.36, ochre, 0.9, false, 1.2);
       }
+      yield;
     }
     for (const s of [-1, 1]) box(s * (lane + 0.1), chord - 0.02, (zf + zb) / 2, 0.2, 0.3, depth, iron, 1, false, 2.5);
     // Overhead crane with its hook drawn up clear of the lane.
@@ -296,6 +318,7 @@
       for (let k = 1; k < 3; k++) box(x + k * 0.6, wy, zb + 0.06, 0.06, 0.8, 0.04, iron, 1, false, 3);
       box(x + 0.9, wy + 0.38, zb + 0.06, 1.8, 0.05, 0.04, iron, 1, false, 3);
     }
+    yield;
     // Back wall: a sliding door to the next shop, racks and a bench.
     box(0, y0, zb + 0.08, H.hw * 1.1, 2.7, 0.12, [0.24, 0.25, 0.25], 1, false, 1);
     for (let k = -2; k <= 2; k++) box(k * H.hw * 0.22, y0, zb + 0.16, 0.08, 2.7, 0.05, iron, 1, false, 3);
@@ -307,6 +330,7 @@
         for (let x = -rw / 2 + 0.4; x < rw / 2 - 0.3; x += 0.75) if (rnd() < 0.8) box(rx + x, y0 + 0.36 + l * 0.8, zb + 0.5, 0.5, 0.3 + rnd() * 0.3, 0.55, [olive, wood, rust, iron][(rnd() * 4) | 0]);
       }
       for (const e of [-1, 1]) box(rx + e * rw / 2, y0, zb + 0.85, 0.07, 2.5, 0.07, iron, 1, false, 3);
+      yield;
     }
     // Side aisles: benches, machines, drums and stacked plate.
     for (const s of [-1, 1]) {
@@ -329,6 +353,7 @@
           for (let k = 0; k < 6; k++) box(mid + (rnd() - 0.5) * 0.1, y0 + 0.1 + k * 0.09, z + (rnd() - 0.5) * 0.1, Math.min(1.3, room - 0.3), 0.07, 2.4, [0.25, 0.23, 0.21], 0.8 + rnd() * 0.4);
           box(ax, y0 + 0.7, z, 0.8, 0.8, 1.0, wood);
         }
+        yield;
       }
     }
     const g = new THREE.BufferGeometry();
@@ -377,6 +402,35 @@
     }
     if (did) { const ms = performance.now() - t0; stats.ms += ms; stats.worst = Math.max(stats.worst, ms); stats.built++; }
     return !did;
+  }
+
+  /** Whether a factory is waiting to have its doorway made ready. */
+  function due(b, v) {
+    return !api.off && !!W && isFactory(b) && b.buildProgress >= 1 && !v.site && !!v.obj.visible && (!D.FPDress || v.dress !== undefined) &&
+      v.gateReady !== (v.dress && v.dress.far ? 2 : 1) && !gates.has(b.id) && Math.hypot(v.obj.position.x - W.eye.x, v.obj.position.z - W.eye.z) <= REACH + 20;
+  }
+  /** Make a doorway ready ahead of need, about `ms` at a time. True once ready. */
+  function prepare(b, v, ms) {
+    if (!due(b, v)) return true;
+    const L = layoutOf(b), body = v.obj.children.find((c) => c.name === 'body');
+    if (!L || !body) return true;
+    const H = hallOf(L), t0 = performance.now(), end = t0 + ms;
+    const spent = (done) => { const d = performance.now() - t0; stats.ms += d; stats.aheadWorst = Math.max(stats.aheadWorst, d); return done; };
+    for (const o of body.children) {
+      if (!o.isMesh || o.geometry.index) continue;
+      const g = shutOf(v, o);
+      if (cuts.has(g)) continue;
+      if (!slice(g, () => cutSteps(g, H, o.material === L.mats.bsteel), end).done) return spent(false);
+      stats.built++;
+      if (performance.now() >= end) return spent(false);
+    }
+    const tone = grey(), key = (H.heavy ? 'h' : 'l') + tone;
+    if (!halls.has(key)) {
+      if (!slice(key, () => hallSteps(H, tone, key), end).done) return spent(false);
+      stats.built++;
+    }
+    v.gateReady = v.dress && v.dress.far ? 2 : 1;
+    return spent(true);
   }
 
   const swapped = (v, o) => !!v.dress && v.dress.swap.some((s) => s[0] === o);
@@ -846,7 +900,7 @@
   }
 
   const api = {
-    stats, off: false, SIZE, hallOf, cut,
+    stats, off: false, SIZE, hallOf, cut, due, prepare,
 
     /**
      * Once a frame before hulls move. `env` carries { game, units, buildings, terrain, fx, eye, me, free }.
@@ -872,6 +926,7 @@
           const v = W.buildings.get(b.id);
           if (!v || v.gateReady === (v.dress && v.dress.far ? 2 : 1) || !v.obj.visible || (D.FPDress && v.dress === undefined)) continue;
           if (Math.hypot(v.obj.position.x - W.eye.x, v.obj.position.z - W.eye.z) > REACH + 20) continue;
+          if (D.FPForesee && due(b, v)) { if (!prepare(b, v, 1.5)) { W.scan = 0; break; } continue; }
           if (ready(b, v, false)) v.gateReady = v.dress && v.dress.far ? 2 : 1;
           else { W.scan = 0; break; }
         }
