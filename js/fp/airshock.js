@@ -251,6 +251,7 @@
     if (B0) {
       const L = B0.folk(Q.men[M.i].b, x, z, r + 0.5);
       for (let i = 0; i < L.length; i++) if (L[i].q !== Q && hyp(L[i].nx - x, L[i].nz - z) < r) return true;
+      if (D.AirApart && D.AirApart.near(Q.men[M.i], x, z, r)) return true;
     }
     return false;
   }

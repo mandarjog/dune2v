@@ -200,6 +200,7 @@
     return folkNear;
   }
   /** How crowded (x, z) is with other men. */
+  let apartOn = false, apartB = null, apartG = false;
   function crowdAt(x, z) {
     let c = 0;
     for (let q = 0; q < folkNear.length; q++) {
@@ -208,7 +209,7 @@
       const d = hyp(dx, dz);
       if (d < APART) c += APART - d;
     }
-    return c;
+    return apartOn && apartB ? Math.max(c, D.AirApart.taken(apartB, x, z, apartG)) : c;
   }
 
   // ---------- one man ----------
@@ -317,6 +318,7 @@
     const inside = roomIn(L, B.x, B.z, false, 1) < 0;
     let best = 1e9, found = false, roomiest = -1e9, rx = B.x, rz = B.z;
     gatherFolk(B, hx, hz, ROAM + 2);
+    if (apartOn && apartB) D.AirApart.gather(apartB, hx, hz, ROAM + 3);
     for (let ring = 1; ring <= 9; ring++) {
       const r = ring * 0.85;
       if (found && r * 0.8 > best) break;
@@ -331,7 +333,7 @@
           if (!found && g - r * 0.05 > roomiest) { roomiest = g - r * 0.05; rx = x; rz = z; }
           continue;
         }
-        k += crowdAt(x, z) * 8;
+        apartG = true; k += crowdAt(x, z) * 8; apartG = false;
         if (k >= best) continue;
         if (rocks && rocks.length && D.FPDetour.room(rocks, x, z, 1) < 0.55) { k += 6; if (k >= best) continue; }
         if (!inside && !open(L, B.x, B.z, x, z, 0.1)) { k += 5; if (k >= best) continue; }
@@ -366,19 +368,25 @@
         gatherFolk(B, B.x, B.z, 2);
         if (crowdAt(B.x, B.z) < 0.3) { B.tx = B.x; B.tz = B.z; B.home = false; B.held = true; B.calm = 0; }
       }
+      if (apartOn && B.ap && !B.running && !B.go && D.AirApart.frozen(M, B) && (B.home || B.held) && roomIn(L, B.x, B.z, true, 1) > PAD && hyp(B.ox, B.oz) < ROAM && (B.ap.x || B.ap.z || D.AirApart.taken(B, hx, hz) > 0.3)) {
+        if (B.home && hyp(B.ox, B.oz) > 0.05) { B.home = false; B.held = true; B.tx = B.x; B.tz = B.z; }
+        return;
+      }
+      if (B.held && !B.home && apartOn && B.ap && B.ap.stood && hyp(B.tx - hx, B.tz - hz) < ROAM + 1.5 && roomIn(L, B.tx, B.tz, true, 1) > PAD) { B.running = false; return; }
       if (B.held && !B.home) {
         const far = hyp(B.tx - hx, B.tz - hz);
         const ok = far < ROAM + 1.5 && roomIn(L, B.tx, B.tz, true, 1) > (Q.aim > 0 ? SKIN - 0.05 : SKIN + 0.1);
         // Go back to his place once it has stood clear for a moment.
         if (free > PAD + 0.5) B.calm += 0.25 * slack; else B.calm = 0;
-        if (ok && B.calm >= 1 && far < 4) { gatherFolk(B, hx, hz, 2); if (crowdAt(hx, hz) > 0.5) B.calm = 0; }
+        if (ok && B.calm >= 1 && (far < 4 || apartOn)) { gatherFolk(B, hx, hz, 2); if (crowdAt(hx, hz) > (apartOn ? 0.3 : 0.5)) B.calm = 0; }
         if (ok && B.calm < (Q.aim > 0 ? (roomIn(L, B.x, B.z, false, 5) < 5 ? 8 : 2.5) : 1.2)) { B.running = false; return; }
         if (ok && !open(L, B.x, B.z, hx, hz, 0.1) && far < 6 && B.calm < 12) { B.running = false; return; }
       }
       B.calm = 0; B.lane = 0; B.held = true;
       let taken = false, R = null;
       if (F && D.FPDetour) R = D.FPDetour.about(F, Q.berthRocks || (Q.berthRocks = {}), Q.x, Q.z, ROAM + 5);
-      if (free > PAD && !B.seen) { gatherFolk(B, hx, hz, 2); taken = crowdAt(hx, hz) > 0.5 || (!!R && R.length > 0 && L.length > 0 && D.FPDetour.room(R, hx, hz, 1) < 0.5); }
+      if (free > PAD && !B.seen) { gatherFolk(B, hx, hz, 2); taken = (!apartOn && crowdAt(hx, hz) > 0.5) || (!!R && R.length > 0 && L.length > 0 && D.FPDetour.room(R, hx, hz, 1) < 0.5); }
+      if (free > PAD && apartOn && !D.AirApart.frozen(M, B) && (!B.seen || hyp(B.ox, B.oz) > 1.5) && D.AirApart.taken(B, hx, hz) > 0.3) taken = true;
       if (free > PAD && !taken) { B.home = true; B.tx = hx; B.tz = hz; }
       else {
         B.home = false;
@@ -445,6 +453,12 @@
       return;
     }
     if (dt <= 0) { B.ox = B.x - hx; B.oz = B.z - hz; return; }
+    const AP = B.ap && D.AirApart ? B.ap : null;
+    if (AP) {
+      if (!running && AP.ran && B.running) D.AirApart.halt(AP);
+      B.apx = B.apz = 0;
+      if (!running && !B.running && D.AirApart.stand(AP.P, B, L, hx, hz, dt, F, Q, M)) { B.rest = false; B.wait = Math.max(B.wait, 0.2); }
+    }
     if (B.wait > dt && B.held && !running && !B.running && !B.go && !B.vx && !B.vz && B.soft <= 0 && B.rest) {
       B.wait -= dt; B.sideT -= dt; B.soft -= dt; B.keep -= dt; B.escT -= dt;
       B.ox = B.x - hx; B.oz = B.z - hz;
@@ -456,13 +470,14 @@
       B.coast = false;
       B.wait -= dt; B.sideT -= dt; B.soft -= dt; B.keep -= dt; B.escT -= dt;
       B.x += B.vx * dt; B.z += B.vz * dt;
+      if (AP && (AP.x || AP.z || AP.want || D.AirApart.wake(AP.P, B, B.x, B.z, vx, vz, true, dt, M))) D.AirApart.steer(AP.P, B, L, hx, hz, hx - B.fz * B.lane, hz + B.fx * B.lane, vx, vz, sp, true, dt, F, Q, M, false, false);
       B.ox = B.x - hx; B.oz = B.z - hz;
       return;
     }
     B.wait -= dt; B.sideT -= dt; B.soft -= dt; B.keep -= dt; B.escT -= dt;
     if (B.wait <= 0 || turned) {
       if (running && B.running) B.lane = clamp((-B.fz * B.lane) * (-vz / sp) + (B.fx * B.lane) * (vx / sp), -ROAM, ROAM);
-      else if (running) { B.lane = clamp((B.ox * -vz + B.oz * vx) / sp, -ROAM, ROAM); B.keep = 0; }
+      else if (running) { B.lane = clamp(((B.ox - (AP ? AP.x : 0)) * -vz + (B.oz - (AP ? AP.z : 0)) * vx) / sp, -ROAM, ROAM); B.keep = 0; }
       B.wait = (running ? 0.18 : 0.25) * slack;
       plan(B, L, hx, hz, vx, vz, sp, running, mates, nm, F, Q, M);
     }
@@ -470,6 +485,8 @@
     if (running) { tx = hx - B.fz * B.lane; tz = hz + B.fx * B.lane; }
     else if (B.home) { tx = hx; tz = hz; }
     else { tx = B.tx; tz = B.tz; }
+    if (AP && !running && AP.ran) D.AirApart.halt(AP);
+    if (AP) { tx += running ? AP.x : AP.dx; tz += running ? AP.z : AP.dz; }
 
     let here = 2, danger = false;
     for (let i = 0; i < L.length; i++) {
@@ -489,7 +506,7 @@
       if (B.go && e < 0.15) { B.go = false; B.hurry = false; }
     } else { B.go = false; B.hurry = danger; }
 
-    let wx = 0, wz = 0, rounded = false;
+    let wx = 0, wz = 0, rounded = false, gx2 = tx, gz2 = tz;
     const K = pace;
     if (running || B.go) {
       let gx = tx, gz = tz;
@@ -500,7 +517,10 @@
           if (round(B, L, ax, az) || round(B, L, tx, tz)) { gx = W.x; gz = W.z; rounded = true; }
         } else if (round(B, L, tx, tz)) { gx = W.x; gz = W.z; }
       }
-      let dx = gx - B.x, dz = gz - B.z; const d = hyp(dx, dz) || 1e-6;
+      gx2 = gx; gz2 = gz;
+      let dx = gx - B.x, dz = gz - B.z;
+      if (apartOn && running && B.home && !rounded) { dx -= vx * dt; dz -= vz * dt; }
+      const d = hyp(dx, dz) || 1e-6;
       dx /= d; dz /= d;
       if (running) {
         const most = (B.hurry ? 5.5 : B.home ? 3 : 4.2) * K * B.pep;
@@ -524,7 +544,8 @@
         const most = (B.hurry ? 6.8 : e > 3 ? 4.6 : 3.2) * K * B.pep;
         let v = Math.min(most, e * 3.5 + 0.6);
         // Turn before setting off.
-        if (M && here > 0) v *= D.AirAbout && D.AirAbout.live() ? D.AirAbout.pace(M, yawOf(dx, dz), here, danger, v, dt) : clamp(0.2 + Math.cos(wrap(yawOf(dx, dz) - M.yaw)), 0.25, 1);
+        if (AP && AP.step && e < 1.5 && !danger) v = Math.min(v, 1.8);
+        else if (M && here > 0) v *= D.AirAbout && D.AirAbout.live() ? D.AirAbout.pace(M, yawOf(dx, dz), here, danger, v, dt) : clamp(0.2 + Math.cos(wrap(yawOf(dx, dz) - M.yaw)), 0.25, 1);
         wx = dx * v; wz = dz * v;
       }
       // A man lying down gets to his feet first.
@@ -574,8 +595,13 @@
       }
     }
 
+    if (AP && AP.step && !running && D.AirApart.frozen(M, B) && here > SKIN) { wx = wz = 0; B.go = false; }
+    if (AP && (running || B.go)) {
+      if (running && here <= SKIN && !D.AirApart.frozen(M, B)) D.AirApart.yieldTo(AP, dt);
+      else if (here > SKIN && (!running || AP.x || AP.z || AP.want || D.AirApart.wake(AP.P, B, B.x, B.z, vx, vz, true, dt, M))) D.AirApart.steer(AP.P, B, L, hx, hz, running ? tx - AP.x : tx - AP.dx, running ? tz - AP.z : tz - AP.dz, vx, vz, sp, running, dt, F, Q, M, danger, rounded || (!running && (gx2 !== tx || gz2 !== tz)));
+    }
     // Keep a body's width from other men on the way.
-    if ((running || B.go) && here > SKIN && (running || e > 0.8) && (B.go || e > 0.3 || !B.home)) {
+    if (!apartOn && (running || B.go) && here > SKIN && (running || e > 0.8) && (B.go || e > 0.3 || !B.home)) {
       const a = folkWas.cells[cell(Math.floor(B.x / FCELL), Math.floor(B.z / FCELL))];
       if (a) for (let i = 0; i < a.length; i++) {
         const O = a[i];
@@ -590,6 +616,7 @@
     }
     const top = Math.max(running ? sp + 3 * K : 7.5 * K, 7.5 * K);
     B.wx = wx; B.wz = wz;
+    if (AP) { B.wx += B.apx; B.wz += B.apz; }
     let v = hyp(wx, wz);
     if (v > top) { wx *= top / v; wz *= top / v; }
     let ax = wx - B.vx, az = wz - B.vz; const acc = hyp(ax, az), lim = (B.hurry || here < SKIN ? 45 : 24) * K * dt;
@@ -606,7 +633,7 @@
       B.stuck += dt;
       if (B.stuck > 2.5 + e / (3 * K)) {
         B.stuck = 0;
-        if (here > SKIN) { B.tx = B.x; B.tz = B.z; B.home = false; B.held = true; B.calm = -4; B.go = false; }
+        if (here > SKIN) { B.tx = B.x; B.tz = B.z; B.home = false; B.held = true; B.calm = -4; B.go = false; if (AP) { AP.stood = false; AP.look = 0; } }
         else B.soft = 1.2;
       }
     }
@@ -640,6 +667,9 @@
     Q.berthNear = near.length > 0;
     if (fresh) Q.sh = false;
     let any = near.length > 0 || !!Q.sh;
+    const AP = D.AirApart || null;
+    apartOn = !!AP && AP.live();
+    if (AP && AP.squad(C, Q, vx, vz, running, fresh)) any = true;
     if (!any) for (let i = 0; i < cnt; i++) if (men[i].b && men[i].b.on) { any = true; break; }
     if (!any) {
       for (let i = 0; i < cnt; i++) { const P = men[i]; P.dx = P.dz = 0; if (P.b) { P.b.turn = 0; P.b.go = false; P.b.ox = P.b.oz = 0; P.b.face = null; } }
@@ -658,6 +688,7 @@
       const P = men[i], M = S ? S.men[i] : null;
       const B = P.b || (P.b = man((P.id || 1) + i * 7));
       B.q = Q;
+      if (AP) { B.ap = P.ap || null; apartB = B; }
       let hx = Q.x + P.ox + (M ? M.ex : 0) + (P.w ? P.w.ox : 0), hz = Q.z + P.oz + (M ? M.ez : 0) + (P.w ? P.w.oz : 0);
       if (spread) { const dx = P.ox - cx, dz = P.oz - cz, l = hyp(dx, dz) || 1; hx += (dx / l) * spread; hz += (dz / l) * spread; }
       if (M || !fresh) B.guess = false;
@@ -682,6 +713,8 @@
           if (!B.home) idle = false;
         }
         if (idle && close && roomIn(near, hx, hz, false, 1) < SKIN) { idle = false; B.wait = 0; }
+        const woke = idle && apartOn && B.ap && (running ? D.AirApart.wake(P, B, hx, hz, vx, vz, true, dt, M) : D.AirApart.stand(P, B, near, hx, hz, dt, F, Q, M));
+        if (woke) idle = false;
         // He sets off from where he stood a frame ago.
         if (!idle) {
           B.x = hx - vx * dt; B.z = hz - vz * dt; B.coast = false; B.rest = false;
@@ -691,7 +724,7 @@
       if (!idle && !held) {
         stats.men++;
         step(B, near, hx, hz, vx, vz, sp, running, dt, fresh, mates, i, F, Q, M);
-        if (!fresh && B.home && !B.go) {
+        if (!fresh && B.home && !B.go && !(B.ap && running && (B.ap.x || B.ap.z || B.ap.want))) {
           const far = hyp(B.ox, B.oz);
           if (far < 0.05) { B.ox = B.oz = 0; B.x = hx; B.z = hz; }
           else if (!running && far < 0.2 && dt > 0) { const k = Math.max(0, 1 - (0.8 * dt) / far); B.ox *= k; B.oz *= k; B.x = hx + B.ox; B.z = hz + B.oz; }
@@ -700,16 +733,17 @@
         }
         if (fresh && B.home && Math.abs(B.ox) + Math.abs(B.oz) < 1e-6) { B.ox = B.oz = 0; B.guess = false; }
       }
+      if (AP && B.ap) { if (idle || held) B.apx = B.apz = 0; D.AirApart.end(P, B, hx, hz, vx, vz, running, dt, M); }
       // Face the way he goes.
       let turn = 0;
       B.face = null;
       if (held) turn = 0;
       else if ((B.sp > 1.2 || (B.go && B.sp > 0.4)) && !idle) {
         if (running) {
-          const yaw = yawOf(B.vx, B.vz);
+          const yaw = AP && B.ap ? yawOf(B.vx + B.apx, B.vz + B.apz) : yawOf(B.vx, B.vz);
           turn = wrap(yaw - way);
           B.face = wrap(yaw + (C.men && C.men[i] ? (C.men[i].yaw || 0) * 0.3 : 0));
-        } else if (B.go || B.sp > 2) { B.face = yawOf(B.vx, B.vz); turn = wrap(B.face - P.yaw); }
+        } else if (B.go || B.sp > 2) { B.face = AP && B.ap ? yawOf(B.vx + B.apx, B.vz + B.apz) : yawOf(B.vx, B.vz); turn = wrap(B.face - P.yaw); }
       } else if (B.go) {
         turn = wrap(yawOf(B.wx, B.wz) - P.yaw);
         B.face = wrap(P.yaw + turn);
@@ -723,11 +757,12 @@
       if (!running && B.go) P.step = 1;
       P.dx = B.ox; P.dz = B.oz;
       if (B.ox || B.oz) adrift = true;
-      const mx = running ? hx - B.fz * B.lane : B.home ? hx : B.tx, mz = running ? hz + B.fx * B.lane : B.home ? hz : B.tz;
+      const mx = running ? hx - B.fz * B.lane + (AP && B.ap ? B.ap.x : 0) : B.home ? hx : B.tx, mz = running ? hz + B.fx * B.lane + (AP && B.ap ? B.ap.z : 0) : B.home ? hz : B.tz;
       if (i < 4) { mates[i * 2] = mx; mates[i * 2 + 1] = mz; }
       note(B, mx, mz);
-      if (!near.length && !held && B.ox === 0 && B.oz === 0 && !B.go && B.turn === 0) B.on = false;
+      if (!near.length && !held && B.ox === 0 && B.oz === 0 && !B.go && B.turn === 0 && !(B.ap && B.ap.want)) B.on = false;
     }
+    apartB = null;
     Q.adrift = adrift;
   }
 
@@ -779,6 +814,7 @@
       frameNo++;
       swapFolk();
       stats.squads = stats.men = 0;
+      if (D.AirApart && !api.off) D.AirApart.frame(g, units, left);
     },
     squad,
     /** A squad first seen waits until this frame's hulls have been set down. True if it was put off. */
@@ -802,6 +838,7 @@
       Q.berth = 0; Q.adrift = false; Q.sh = false;
       for (let i = 0; i < Q.men.length; i++) {
         const P = Q.men[i], B = P.b;
+        if (P.ap) { P.ap.gone = true; P.ap = null; }
         if (!B) continue;
         P.dx -= B.ox; P.dz -= B.oz; P.b = null; P.step = 0;
       }
@@ -868,11 +905,12 @@
     shotAt(mx, my) { const v = squadAt(mx, my); return v ? shiftOf(v) : null; },
     squadAt,
     /** For tests: plain hulls { x, z, h, sp, type, wreck }. */
-    set(list) {
+    set(list, left) {
       game = game || { units: [] }; stale = false; unseen = false; frameNo++; swapFolk(); clearHulls();
+      if (D.AirApart) D.AirApart.frame(game, views, left || remains);
       for (const h of list) add(h.x, h.z, h.h || 0, h.sp || 0, h.type || 'combatTank', h, h.wreck);
     },
-    leave() { later.length = 0; clearHulls(); clearFolk(folk); clearFolk(folkWas); game = views = remains = null; stale = false; frameNo += 10; },
+    leave() { later.length = 0; clearHulls(); clearFolk(folk); clearFolk(folkWas); game = views = remains = null; stale = false; frameNo += 10; apartOn = apartG = false; apartB = null; if (D.AirApart) D.AirApart.clear(); },
     count: () => { if (stale) gather(); return n; },
   };
 

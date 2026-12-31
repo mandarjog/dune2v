@@ -1140,6 +1140,7 @@
               if (Math.hypot(ex - ox, ez - oz) < (lies ? 1.0 : 0.6) * S.k) return false;
             }
             if (hullRoom(ex, ez) < (D.AirBerth && D.AirBerth.live() ? 0.25 : 0.6)) return false;
+            if (D.AirApart && D.AirApart.near(P, ex, ez, 0.6)) return false;
             if (S.F && D.FPDetour.room(S.F.near(ex, ez, 2, rocks), ex, ez, 1) < 0.3) return false;
           }
           return true;
