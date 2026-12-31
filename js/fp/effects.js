@@ -2829,6 +2829,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (!STACK || !WAKE || !plume || !airGuns) return false;
           airBase = host;
           smoke.oldVent = false;
+          if (host) host.redraw = (list) => { if (airBase !== host || !K.air || K.on || !api.airBase()) return; let n = 0; for (const f of smoke.flames) if (!(f.aloft && f.stack && !f.airExhaust)) smoke.flames[n++] = f; smoke.flames.length = n; for (const f of list) if (f.stack) smoke.flames.push(f); smoke.update(0, cam); };
           if (host) { host.wind = windV; host.budget = budget; host.sun = smoke.U.sunCol.value; }
           else { let n = 0; for (const f of smoke.flames) if (!f.stack && !f.dust && !f.airGather) smoke.flames[n++] = f; smoke.flames.length = n; }
           return true;

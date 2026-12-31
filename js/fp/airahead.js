@@ -367,6 +367,7 @@
       if (D.AirAbout) out.push((ms) => D.AirAbout.prepare(B.three, me || 'player', ms));
     }
     if (Si && Si.prepare && Si.probe) out.push(then(Si.probe, () => !Si.prepare || Si.prepare(B.three, g)));
+    if (D.AirChimney && D.AirChimney.prepare) out.push(then(() => of(D.AirChimney.prepare(B.view.fx && B.view.fx.group)), () => true));
     if (Fd && Fd.prepare) out.push((ms) => Fd.prepare(ms));
     const Wk = D.AirWorks, St = D.AirSteady, Ru = D.AirRuts;
     if (Wk && Wk.prepare && Wk.probe) out.push(then(() => {

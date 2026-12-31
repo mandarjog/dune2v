@@ -323,6 +323,11 @@
       if (fade <= 0.003 || !m) return;
       const mid = N[m >> 1], span = Math.hypot(N[0].x - S.x, N[0].y - S.y, N[0].z - S.z) * 0.6 + 20;
       if (unseen(mid.x, mid.y, mid.z, span)) return;
+      if (aloft) {
+        const at = out.length;
+        Object.assign(view, { wx, wz, ws, hx, hz, zoom, grey, fade });
+        try { if (D.AirChimney.plume(S, out, view)) return; } catch (e) { out.length = at; lost(e); }
+      }
       const dim = mix(1, K.dim, grey), deep = mix(1, K.thin, grey), warm = 1 - grey * 0.8;
       for (let i = 0; i < m; i++) {
         const q = N[i], t = q.age / q.life;
@@ -364,6 +369,30 @@
         c.key = dist * dist;
         if (c.a > 0.008) out.push(c);
       }
+    }
+
+    // js/fp/airchimney.js draws the plumes while it can. A failure part way through sends every stack back.
+    const view = { cam, wx: 0, wz: 0, ws: 0, hx: 1, hz: 0, zoom: 1, grey: 0, fade: 0, unseen };
+    let aloft = false, drawing = false, again = false, lastOut = null;
+    function lost(e) { aloft = false; try { D.AirChimney.drop(e); } catch (e2) { /* the old plumes stay */ } }
+    function follow(S) {
+      if (!aloft) return;
+      try { if (!D.AirChimney.step(S, wx, wz, ws)) aloft = false; } catch (e) { lost(e); }
+    }
+    function redraw(send = true) {
+      if (drawing) { again = true; return; }
+      if (!lastOut) return;
+      let n = 0;
+      for (let i = 0; i < lastOut.length; i++) { const c = lastOut[i]; if (!(c.stack && c.aloft && !c.airExhaust)) lastOut[n++] = c; }
+      lastOut.length = n;
+      const mine = [];
+      try { aloft = !!D.AirChimney && D.AirChimney.on(); } catch (e) { lost(e); }
+      drawing = true;
+      for (const S of stacks.values()) { follow(S); drawStack(S, mine); }
+      drawing = false;
+      if (again) { again = false; mine.length = 0; aloft = false; for (const S of stacks.values()) drawStack(S, mine); }
+      for (const c of mine) lastOut.push(c);
+      if (send && host.redraw) host.redraw(mine);
     }
 
     // ---------- harvesters ----------
@@ -602,6 +631,10 @@
       const r = Math.max(0.75, Math.min(1, 6 / Math.max(1, live))) * (0.8 + 0.2 * budget);
       fresh -= dt;
 
+      const from = out.length;
+      try { aloft = !!D.AirChimney && D.AirChimney.on(); } catch (e) { lost(e); }
+      const c0 = aloft ? D.AirChimney.stats.cards : 0;
+      drawing = true; again = false; lastOut = out;
       for (const [key, S] of stacks) {
         if (S.on && (host.buildings.get(S.b.id) !== S.v || S.b.hp <= 0)) { S.on = false; scan = 0; }
         if (S.warm) {
@@ -615,8 +648,12 @@
           step(S, dt, r);
         }
         if (!S.on && (!S.nodes.length || S.show <= 0)) { count -= S.nodes.length; stacks.delete(key); continue; }
+        follow(S);
         drawStack(S, out);
       }
+      drawing = false;
+      if (again) { again = false; aloft = false; out.length = from; for (const S of stacks.values()) drawStack(S, out); }
+      else if (aloft && D.AirChimney.stats.cards > c0) try { D.AirChimney.frame(D.AirChimney.stats.cards - c0); } catch (e) { lost(e); again = false; out.length = from; for (const S of stacks.values()) drawStack(S, out); }
       drawn = 0;
       for (const [id, M] of mills) {
         if (M.want && (phase(game, M.u) !== M.want || (D.AirUnload && D.AirUnload.claims(id)))) { M.want = ''; scan = 0; }
@@ -636,12 +673,12 @@
     }
 
     return {
-      update, stacks, mills,
+      update, stacks, mills, redraw,
       get parcels() { return count; },
       get live() { return live; },
       get working() { return working; },
       get cards() { return drawn; },
-      clear() { stacks.clear(); mills.clear(); born0.clear(); found.length = 0; count = live = working = drawn = 0; scan = 0; fresh = 1.5; share = millShare = 1; },
+      clear() { stacks.clear(); lastOut = null; mills.clear(); born0.clear(); found.length = 0; count = live = working = drawn = 0; scan = 0; fresh = 1.5; share = millShare = 1; },
     };
   }
 
@@ -675,6 +712,7 @@
       const G = ctx.terrain, groundAt = (x, z) => (G && G.heightAt ? G.heightAt(x, z) : 0);
       const S = create({
         game: ctx.game, buildings: ctx.buildings, units: ctx.units, wind: H.wind, budget: H.budget, sun: H.sun, sunDir: ctx.dir || null,
+        redraw: (list) => { if (C && !api.plain && H.redraw) H.redraw(list); },
         dust: fx.dustColor || [0.75, 0.52, 0.32], groundAt,
         seesB: (g, b) => !D.Renderer || !D.Renderer.shouldDrawBuilding || D.Renderer.shouldDrawBuilding(g, b),
         seesU: (g, u) => !D.Renderer || !D.Renderer.shouldDrawUnit || D.Renderer.shouldDrawUnit(g, u),
@@ -691,9 +729,11 @@
         wet: () => { const w = D.Weather && D.Weather.forGame && ctx.game ? D.Weather.forGame(ctx.game) : null; return w && w.rain > 0 ? 1 - 0.5 * clamp01(w.rain) : 1; },
       });
       C = { fx, H, S, out };
+      if (D.AirChimney) try { D.AirChimney.attach(() => { if (C && C.S === S) S.redraw(); }, fx.group); } catch (e) { try { D.AirChimney.drop(e); } catch (e2) { /* the old plumes stay */ } }
     },
     leave() {
       if (!C) return;
+      if (D.AirChimney) try { D.AirChimney.detach(); } catch (e) { /* landing goes on */ }
       C.fx.airBase(null);
       C.S.clear();
       C.out.length = 0;

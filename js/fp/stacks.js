@@ -390,7 +390,7 @@
       if (drawing) { again = true; return; }
       const out = host.out;
       let n = 0;
-      for (let i = 0; i < out.length; i++) if (!out[i].chimney && !out[i].stackOwn) out[n++] = out[i];
+      for (let i = 0; i < out.length; i++) if ((!out[i].chimney || out[i].aloft) && !out[i].stackOwn) out[n++] = out[i];
       out.length = n;
       if (!api.hide && !api.off) for (const S of stacks.values()) draw(S, lastCam, out);
       if (send && host.redraw) host.redraw();
