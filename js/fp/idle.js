@@ -806,7 +806,7 @@
     if (m.rock) D.FPDetour.reset(m.rock);
     if (D.FPCover) D.FPCover.reset(m);
     if (m.shock) D.FPShock.reset(m);
-    m.low = 0; m.rest = null; m.act = null; m.w = 0; m.planted = false; m.tilt = 0;
+    m.low = 0; m.rest = null; m.act = null; m.w = 0; m.planted = false; m.tilt = 0; m.readyUp = false;
     if (m.gait) m.gait.w = 0;
     m.rush = 0;
     dropFight(m);
@@ -858,7 +858,7 @@
     const busy = q.busy || struckBy || !!(g && g.go), alert = q.alert > 0 && !busy;
     const moving = g ? g.go : q.moving;
     if (busy || alert) { m.calm = 0; if (m.act) { m.act = null; m.wait = rr(0.5, 2.5); } m.down = false; m.tx = g ? m.x : m.homeX; m.tz = g ? m.z : m.homeZ;
-      m.tyaw = alert ? clamp(wrap(faceTo(m, q.tx, q.tz)), -1.2, 1.2) : moving ? (g ? g.yaw : 0) : m.cover && m.cover.on ? D.FPCover.face(m, m.homeYaw) : m.homeYaw; }
+      m.tyaw = alert ? clamp(wrap(faceTo(m, q.tx, q.tz)), -1.2, 1.2) : moving ? (g ? g.yaw : 0) : m.cover && m.cover.on ? D.FPCover.face(m, m.homeYaw) : q.trig && D.FPTrigger ? D.FPTrigger.face(m, q, m.homeYaw) : m.homeYaw; }
     else m.calm += dt;
 
     // Small habits.
@@ -1249,7 +1249,7 @@
     if (fired) q.shotAt = q.clock;
     const X = root.position.x, Z = root.position.z, L = battle.log, d = battle.d;
 
-    if (fired) {
+    if (fired && !(D.FPTrigger && D.FPTrigger.fired(ss, q, u, game, root, TRIGGER))) {
       ss.forEach((s, i) => {
         if (!s.holder.visible) return;
         // The flash is at the first man's muzzle; his mate looses a round just after.
@@ -1791,7 +1791,7 @@
     F.since = 0;
     if (F.act) F.cut = Math.min(F.cut, 0.999);
     const q = m.ss[0].squadIdle;
-    const room = (m.i ? (q.gap || 2.4) : q.due) - 0.35 - (m.i ? 0.25 : 0.5);
+    const room = (m.i && !(q.trig && q.trig.shooter === m.i && D.FPIdle.hulls) ? (q.gap || 2.4) : q.due) - 0.35 - (m.i ? 0.25 : 0.5);
     F.next = null;
     if (room < 0.7) return;
     const o = mateOf(m), theirs = o && (o.fight.act || o.fight.next);
@@ -1943,7 +1943,7 @@
     }
     if (F.act) {
       F.t += dt;
-      if (!m.i && q.due > 0 && q.due < 0.3 && F.dur - F.t > q.due) F.cut = Math.min(F.cut, 0.999);
+      if (m.readyUp || (!m.i && q.due > 0 && q.due < 0.3 && F.dur - F.t > q.due)) F.cut = Math.min(F.cut, 0.999);
       if (F.cut < 1) F.cut = Math.max(0, F.cut - dt / 0.2);
       if (F.t >= F.dur || F.cut <= 0) { F.act = null; F.cut = 1; }
     }
@@ -2537,7 +2537,7 @@
     }
     if (G.u >= 0.8 && G.hug > 0) G.hug -= dt;
     // Back on the sights before the next round leaves.
-    const due = !m.i && q.fight && q.due > 0 && q.due < 0.45;
+    const due = !!m.readyUp || (!m.i && q.fight && q.due > 0 && q.due < 0.45);
     if (due) G.hug = 0;
     const hug = G.hug > 0 && G.u > 0.6 && !due ? 1 : 0;
     G.hugK = toward(G.hugK, hug, dt / (hug ? 0.3 : 0.4));
@@ -3204,6 +3204,9 @@
   // What D.FPShock borrows to move and pose a man.
   const SHOCK = { three: () => T, K: () => K, rot, place, solve, gunFrame, keepPose, dodger, tip, reachTo, stride, PARENT };
 
+  // What D.FPTrigger borrows to give the recoil to the man who fires.
+  const TRIGGER = { recoil, later, loosed, rr };
+
   D.FPIdle = {
     three: null,
     prone: true, // men go to ground and run low under fire, where hulls are known
@@ -3291,6 +3294,7 @@
       if (proneOn()) { if (fresh) { q.pseq = undefined; q.heat = 0; } underFire(ss, q, u, q.hurtNow, dt); }
       if (D.FPCover) D.FPCover.squad(ss, q, u, game, hulls, rockL, folk, dt, fresh, dodger, dist);
       if (D.FPShock) D.FPShock.squad(ss, q, u, game, hulls, rockL, folk, dt, fresh, SHOCK, dist);
+      if (D.FPTrigger) D.FPTrigger.squad(ss, q, u, game, root, dt, fresh, TRIGGER);
       q.aside = false;
       let away = false;
       for (const s of ss) {
@@ -3350,6 +3354,7 @@
       }
       if (q.muzzle) flashAt(q, lead);
       if (lead.at && lead.at.x === null) D.FPSoldiers.plant(ss, root, terrain, dist);
+      if (q.trig && D.FPTrigger) D.FPTrigger.posed(ss, q, dt);
     },
 
     /**

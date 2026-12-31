@@ -1134,7 +1134,7 @@
       if (F.act === 'reload' && F.cut >= 1 && F.dur - F.t > 0.4 && (C.loading || !mateDown(m))) { if (!C.loading) stats.ducks++; C.loading = true; want = 1; }
       else C.loading = false;
       // Back on the sights before the next round leaves.
-      if (!m.i && q.due > 0 && q.due < 0.55) { want = 0; if (C.duckIn <= 0 && C.duckFor > 0) { C.duckFor = 0; C.calm = 1; } }
+      if (m.readyUp || (!m.i && q.due > 0 && q.due < 0.55)) { want = 0; if (C.duckIn <= 0 && C.duckFor > 0) { C.duckFor = 0; C.calm = 1; } }
       if (C.shot < 0.25) want = 0;
     } else C.duckFor = C.duckIn = 0;
     if (C.pin !== undefined) want = C.pin;

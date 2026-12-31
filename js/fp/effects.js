@@ -818,7 +818,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
     const { geo, arr, send } = quadGeo(THREE, { iPos: 3, iCol: 4, iA: 4, iStretch: 1 }, max);
     const U = { scale: { value: 600 } };
     meshOf(THREE, group, geo, new THREE.ShaderMaterial({ uniforms: U, vertexShader: SPARK_VERT, fragmentShader: SPARK_FRAG, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, forceSinglePass: true }), 3);
-    const list = [];
+    const list = [], own = []; // own: sparks for the tank view alone, hidden from the inset
     let m = 0;
     const put = (x, y, z, r, g, b, a, s, vx, vy, vz, st) => {
       if (m >= max) return;
@@ -849,17 +849,21 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       lend(fill, k, s) {
         const was = geo.instanceCount;
         m = was;
+        for (let i = 0; i < own.length; i += 2) arr.iA[own[i] * 4] = 0;
         fill((x, y, z, r, g, b, a, w, vx, vy, vz, st) => put(x, y, z, r, g, b, a, w * k, vx, vy, vz, st * s));
         send(m);
         m = 0;
         return was;
       },
-      trim(n) { geo.instanceCount = n; },
+      trim(n) {
+        geo.instanceCount = n;
+        if (own.length) { for (let i = 0; i < own.length; i += 2) arr.iA[own[i] * 4] = own[i + 1]; send(n); }
+      },
       hide: false,
       /** Sparks kept back from the tank view, for the inset. */
       kept(emit) {
         if (!this.hide) return;
-        for (const p of list) if (p.lane) {
+        for (const p of list) if (p.lane && p.lane !== 2) {
           const t = p.age / p.life, c0 = p.c0, c1 = p.c1 || c0;
           emit(p.x, p.y, p.z, c0[0] + (c1[0] - c0[0]) * t, c0[1] + (c1[1] - c0[1]) * t, c0[2] + (c1[2] - c0[2]) * t, p.a * (1 - t), p.s0 + (p.s1 - p.s0) * t, p.vx, p.vy, p.vz, p.st != null ? p.st : 0.03);
         }
@@ -884,6 +888,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       },
       update(dt) {
         let n = 0;
+        own.length = 0;
         for (let i = 0; i < list.length; i++) {
           const p = list[i];
           p.age += dt;
@@ -896,7 +901,8 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
           p.x += p.vx * dt;
           p.y += p.vy * dt;
           p.z += p.vz * dt;
-          if (p.lane && this.hide) continue;
+          if (p.lane && (p.lane === 2) !== this.hide) continue;
+          if (p.lane === 2 && m < max) own.push(m, (p.s0 + (p.s1 - p.s0) * (p.age / p.life)) * (K.on ? K.spark : 1));
           const t = p.age / p.life;
           const c0 = p.c0, c1 = p.c1 || c0;
           if (p.ember != null) {
@@ -917,6 +923,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       },
       clear() {
         list.length = 0;
+        own.length = 0;
         m = 0;
         send(0);
       },
@@ -3012,7 +3019,12 @@ const DUST = [0.75, 0.52, 0.32];
           }
           if (kind === 'bullet' && !lane && armsOn()) {
             forInset(() => plain.muzzle(p, dir, kind, small));
+            if (small && D.FPTrigger && D.FPTrigger.flash(p, dir, kind)) return;
             arms.muzzle(p, dir, small, cam);
+            return;
+          }
+          if (kind === 'rocket' && small && !lane && armsOn() && D.FPTrigger && D.FPTrigger.flash(p, dir, kind)) {
+            forInset(() => plain.muzzle(p, dir, kind, small));
             return;
           }
           if ((kind === 'bullet' || kind === 'rocket') && !lane && airRoundOn()) {
@@ -3073,6 +3085,8 @@ const DUST = [0.75, 0.52, 0.32];
           const dur = Math.max(0.05, dist / ((heavy ? 220 : 320) * (K.on ? 0.7 : 1)));
           const n = heavy ? 1 : 3;
           const lit = heavy || Math.random() < (K.on ? 0.85 : K.air ? 0.65 : 0.45);
+          const trig = D.FPTrigger && !lane && armsOn() ? D.FPTrigger.take(a, b, kind, hit, on) : null;
+          if (trig) { trigTracer(trig, a, b, kind, hit, on, dur, n, heavy, lit); return; }
           for (let i = 0; i < n; i++) {
             const end = { x: b.x + (heavy ? 0 : rnd(0.7)), y: b.y + (heavy ? 0 : Math.abs(rnd(0.6)) - 0.3), z: b.z + (heavy ? 0 : rnd(0.7)) };
             const close = lit && i === 0 && closeUp();
@@ -3476,6 +3490,7 @@ const DUST = [0.75, 0.52, 0.32];
           clock += dt;
           marks.update(dt, 1 + Math.max(0, Math.hypot(windV.x, windV.z) - 4) * 0.08);
           craters.update(dt, cam);
+          if (D.FPTrigger) D.FPTrigger.update(dt, armsOn());
           for (let i = later.length - 1; i >= 0; i--) {
             if ((later[i].t -= dt) <= 0) {
               const f = later[i].f;
@@ -3620,6 +3635,7 @@ const DUST = [0.75, 0.52, 0.32];
         },
 
         clear() {
+          if (D.FPTrigger) D.FPTrigger.clear();
           if (fires) fires.clear();
           smoke.clear();
           glow.clear();
@@ -3659,6 +3675,38 @@ const DUST = [0.75, 0.52, 0.32];
       };
       const shells = new Map();
       const plain = { muzzle: api.muzzle, impact: api.impact };
+      // A squad's round, drawn from the man who can fire it (js/fp/trigger.js). The inset keeps the older one.
+      function trigTracer(trig, a, b, kind, hit, on, dur, n, heavy, lit) {
+        const ends = [];
+        let to = null;
+        for (let i = 0; i < n; i++) {
+          const end = { x: b.x + (heavy ? 0 : rnd(0.7)), y: b.y + (heavy ? 0 : Math.abs(rnd(0.6)) - 0.3), z: b.z + (heavy ? 0 : rnd(0.7)) };
+          const mine = Object.assign({}, end);
+          if (on) { end.on = on; mine.on = trig.on; }
+          if (kind === 'bullet') arms.round(mine, a, b, i, trig.on);
+          if (i === 0) {
+            to = D.FPShotLine ? D.FPShotLine.tracerEnd(mine, kind, hit, groundAt) : null;
+            if (lit) rounds.tracer(a, end, dur, heavy, null, 1);
+          }
+          ends.push(mine);
+          later.push({ t: dur + i * 0.08, f: trig.split ? () => forInset(() => plain.impact(end, kind, false, hit)) : () => api.impact(end, kind, false, hit) });
+        }
+        D.FPTrigger.drew(trig, ends, lit, to, dur);
+      }
+      if (D.FPTrigger) D.FPTrigger.bind({
+        tracer: (a, b, dur, heavy) => rounds.tracer(a, b, dur, heavy, null, 2),
+        flash(p, dir, kind) {
+          if (kind === 'bullet') { arms.muzzle(p, dir, true, cam); return; }
+          spark(p.x + dir.x * 0.2, p.y, p.z + dir.z * 0.2, { lane: 2, vx: dir.x * 10, vy: dir.y * 10, vz: dir.z * 10, life: 0.07, s0: 0.56, s1: 0.24, st: 0.06, c0: HOT, c1: FIRE, drag: 2 });
+          const R = D.FPGunfire.rand;
+          if (R() < budget()) cloud(p.x, p.y, p.z, { lane: 2, vx: dir.x * 2.5, vy: 0.4, vz: dir.z * 2.5, drag: 2.5, life: 0.8 + R() * 0.6, s0: 0.15, s1: 2.2, a: 0.24, c0: CORDITE, g: groundAt(p.x, p.z, p.y - 2) });
+        },
+        strike: (p, kind, hit, t) => later.push({ t, f: () => {
+          if (!armsOn()) return;
+          if (kind === 'bullet') arms.hit(p, hit, cam);
+          else gunfire.hit(p.on, 0.5, cam);
+        } }),
+      });
       plain.wallHit = api.wallHit; plain.burn = api.burn; plain.fume = api.fume; plain.wake = api.wake; plain.tread = api.tread; plain.sandKick = api.sandKick; plain.dirt = api.dirt;
       if (D.FPSmokeShade) D.FPSmokeShade.lend({ columns, on: closeUp });
       if (D.AirSmokeShade) D.AirSmokeShade.lend(smoke, windV, () => !!K.air && !K.on);

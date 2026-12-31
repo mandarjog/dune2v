@@ -298,10 +298,11 @@
           shells.delete(id);
         }
       },
-      tracer(a, b, dur, heavy, was) {
+      /** `side` 1: for the inset alone, 2: for the tank view alone. */
+      tracer(a, b, dur, heavy, was, side) {
         const L = heavy ? LOOK.rocket : LOOK.bullet;
-        const w = wake(L, a.x, a.y, a.z, budget);
-        shots.push({ a: { x: a.x, y: a.y, z: a.z }, b: { x: b.x, y: b.y, z: b.z }, dur, t: 0, L, w, heavy, was: was ? { a, b: was } : null });
+        const w = side === 1 ? null : wake(L, a.x, a.y, a.z, budget);
+        shots.push({ a: { x: a.x, y: a.y, z: a.z }, b: { x: b.x, y: b.y, z: b.z }, dur, t: 0, L, w, heavy, was: was ? { a, b: was } : null, side: side || 0 });
       },
       update(dt, b) {
         budget = b == null ? 1 : b;
@@ -332,6 +333,7 @@
         }
         wakes.length = m;
         for (const r of shots) {
+          if (r.side === 1) continue;
           const head = r.t / r.dur, span = r.L.tail / r.dur;
           const k1 = Math.min(1, head), k0 = Math.max(0, head - span);
           if (k0 >= 1) continue;
@@ -354,7 +356,7 @@
       legacy(emit) {
         for (const r of shots) {
           const k = r.t / r.dur;
-          if (k >= 1.2) continue;
+          if (k >= 1.2 || r.side === 2) continue;
           const q = r.was || r;
           lerp(q, Math.min(1, Math.max(0.15, k)), P);
           emit(P.x, P.y, P.z, 5, 1.7, 0.5, 0.9, r.heavy ? 0.14 : 0.07, (q.b.x - q.a.x) / r.dur, (q.b.y - q.a.y) / r.dur, (q.b.z - q.a.z) / r.dur, 0.018);

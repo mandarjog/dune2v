@@ -295,6 +295,7 @@
     if (!on || !live()) return on;
     const mine = own && own.src === f.src ? own : null;
     if (hit === 'armor') {
+      if (v && on.light) on.hull = v;
       if (mine && v && v.u.id === mine.id && on.spots && !on.wall) {
         const spots = sighted(v, mine.ray, mine.at, 3);
         if (spots) on.spots = spots;

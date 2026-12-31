@@ -251,6 +251,6 @@ describe('soldiers seen from afar', () => {
     assert.equal(uses.length, 2);
     for (const l of uses) assert.match(l, /!cmd && !st\.flight/);
     const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-    assert.match(html, /idle\.js"><\/script>\s*(<script src="js\/fp\/shock\.js"><\/script>\s*)?<script src="js\/fp\/farfolk\.js">/);
+    assert.match(html, /idle\.js"><\/script>\s*(<script src="js\/fp\/shock\.js"><\/script>\s*)?(<script src="js\/fp\/trigger\.js"><\/script>\s*)?<script src="js\/fp\/farfolk\.js">/);
   });
 });

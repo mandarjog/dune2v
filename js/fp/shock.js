@@ -483,7 +483,7 @@
       } else {
         S.t += dt;
         // Back on the sights before the next round leaves.
-        if (!m.i && q.fight && q.due > 0 && q.due < 0.3 && S.t > S.fall + 0.15 && S.t < S.fall + S.lie) { S.lie = S.t - S.fall; S.dur = S.fall + S.lie + S.rise; }
+        if ((m.readyUp || (!m.i && q.fight && q.due > 0 && q.due < 0.3)) && S.t > S.fall + 0.15 && S.t < S.fall + S.lie) { S.lie = S.t - S.fall; S.dur = S.fall + S.lie + S.rise; }
       }
       if (S.t >= S.dur) { finish(m, q, S); return S.held; }
       return S.held;
