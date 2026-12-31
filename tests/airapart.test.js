@@ -73,6 +73,17 @@ describe('soldiers keeping apart seen from the ornithopter', () => {
     assert.equal(D.AirApart.off, false);
   });
 
+  it('keeps a facing when first seen running beside a hull', () => {
+    hulls = [{ x: 305, z: 300, h: 0, sp: 0, type: 'combatTank' }];
+    const a = squad(300, 300);
+    a.vx = 6;
+    run([a], 1, () => {
+      const B = a.Q.men[0].b;
+      assert.ok(B && Number.isFinite(B.turn) && (B.face === null || Number.isFinite(B.face)), 'facing ' + (B && B.face));
+      assert.ok(Number.isFinite(B.x + B.z));
+    });
+  });
+
   it('bears aside early, keeps to one side and comes back', () => {
     const a = squad(300, 300), b = squad(320, 300);
     run([a, b], 0.1);

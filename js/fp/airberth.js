@@ -218,7 +218,7 @@
     return {
       on: false, x: 0, z: 0, vx: 0, vz: 0, ox: 0, oz: 0, tx: 0, tz: 0, nx: 0, nz: 0, noted: 0, keep: 0, esc: 0, escH: null, escT: 0, q: null,
       lane: 0, fx: 0, fz: 0, running: false, held: false, home: true, wait: h(1) * 0.1, stuck: 0, soft: 0, calm: 0,
-      go: false, sp: 0, wx: 0, wz: 0, turn: 0, face: null, side: 0, sideT: 0, hurry: false, rise: 0,
+      go: false, sp: 0, wx: 0, wz: 0, apx: 0, apz: 0, turn: 0, face: null, side: 0, sideT: 0, hurry: false, rise: 0,
       seen: false, guess: false, gx: 0, gz: 0, rest: false, coast: false, lean: h(2) < 0.5 ? 1 : -1, pep: 0.9 + h(3) * 0.2, berth: h(4) * 0.5,
     };
   }
@@ -438,7 +438,7 @@
   function step(B, L, hx, hz, vx, vz, sp, running, dt, fresh, mates, nm, F, Q, M) {
     if (fresh) {
       if (B.wy) D.AirWay.forget(B);
-      B.x = hx; B.z = hz; B.ox = B.oz = B.vx = B.vz = 0; B.held = false; B.running = false; B.go = false; B.turn = 0; B.soft = 0; B.stuck = 0; B.lane = 0; B.keep = 0; B.sp = sp; B.seen = false; B.rest = false; B.coast = false;
+      B.x = hx; B.z = hz; B.ox = B.oz = B.vx = B.vz = B.apx = B.apz = 0; B.held = false; B.running = false; B.go = false; B.turn = 0; B.soft = 0; B.stuck = 0; B.lane = 0; B.keep = 0; B.sp = sp; B.seen = false; B.rest = false; B.coast = false;
       plan(B, L, hx, hz, vx, vz, sp, running, mates, nm, F, Q);
       B.seen = true;
       if (running) { B.x = hx - B.fz * B.lane; B.z = hz + B.fx * B.lane; }
