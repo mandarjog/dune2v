@@ -66,6 +66,7 @@
       add(n, 1.2, { kind, dx, dz, go, land: 0.6, hip: 0.15, head: 0.15, lie: 1, cx: dx * go, cz: dz * go, hip0: kind === 'slump' ? 0.16 : 0.87 });
     }
     if (D.AirShock) D.AirShock.nominal(clips);
+    if (D.AirAbout) D.AirAbout.nominal(clips);
     return clips;
   }
 
@@ -174,7 +175,7 @@
           const g = A.s.rifle.geometry; if (g) { if (!g.boundingBox) g.computeBoundingBox(); gunLen = clamp(g.boundingBox.max.z - 0.26, 0.6, 1.1); }
         }
         I.drill(A.s, st); yield* A.run(1.4);
-        const base = yield* aim(A, st);
+        const base = yield* aim(A, st); if (D.AirAbout) D.AirAbout.note(st, A, base);
         if (st === 'stand') standJ = joints(A);
         for (const a of ACTS) yield* act(A, st + ':' + a, a, base);
         if (st === 'heel') {
@@ -243,7 +244,7 @@
           for (let i = 0; i < 12; i++) { m.lookTo = m.look = look; m.lookIn = 9; m.shiftTo = m.shift = shift; m.shiftIn = 9; m.tyaw = 0; A.step(0.05, false); if (i === 5) yield; }
           return grab(A);
         };
-        for (const h of IDLES) keep('idle:' + h, [(yield* pose(h, -0.8, -1)), (yield* pose(h, 0.8, 1))], { dur: 1 });
+        for (const h of IDLES) { const l = yield* pose(h, -0.8, -1); if (D.AirAbout) D.AirAbout.note('idle:' + h, A, l); keep('idle:' + h, [l, (yield* pose(h, 0.8, 1))], { dur: 1 }); }
         for (const h of HABITS) { I.force(A.s, 'low'); keep('habit:' + h, [(yield* pose(h, 0, 0))], { dur: 1 }); }
         for (const [n, what] of [['sit', 'sit'], ['restKneel', 'kneel']]) {
           (yield* pose('low', 0, 0));
@@ -310,6 +311,7 @@
         }
         if (D.AirShock) yield* D.AirShock.bake({ actor, calm: calmF, grab, keep, joints, mix: mixRow, drop: () => { if (posing) posing.done(); },
           slump: function* (name, src) { fallOf(0, [name, 'slump', 0, 0], src, true); yield; } });
+        if (D.AirAbout) yield* D.AirAbout.bake({ grab, keep });
       }
     } finally { if (posing) posing.done(); }
 
@@ -515,6 +517,7 @@
     spread(S, Q, dt, fresh);
     S.calm = mode === 'idle' && S.hot <= 0 ? S.calm + dt : 0;
     const trig = D.AirTrigger; if (trig) trig.squad(S, Q, u, dt, fresh, cd);
+    const ab = D.AirAbout;
 
     for (let i = 0; i < S.men.length; i++) {
       const M = S.men[i], P = Q.men[i];
@@ -526,7 +529,8 @@
         else if (mode === 'run') { M.rest = null; M.turnTo = 0; if (M.lie || M.u > 0) { getUp(M); M.cool = rr(0.5, 2); } M.runIn = fresh ? 0 : M.lag * 0.12; M.stance = null; }
         else { if (M.keepLie) { getUp(M); M.cool = 2; } M.stance = null; M.wait = fresh ? 0 : 0.2 + M.lag * 1.2; M.restIn = 4 + M.lag * 12; }
       }
-      if (S.shOn && M.sh && D.AirShock && D.AirShock.man(S, Q, M, P, dt, run, T, moves, pace)) continue;
+      const was = M.yaw;
+      if (S.shOn && M.sh && D.AirShock && D.AirShock.man(S, Q, M, P, dt, run, T, moves, pace)) { if (ab && !(M.sh.runner && M.sh.kind === 'shield' && ab.shield(M, P, dt, run, was))) ab.lost(M); continue; }
       // Shots.
       if (M.shotIn >= 0 && !(trig && trig.later(S, M, dt)) && (M.shotIn -= dt) <= 0) {
         M.shotIn = -1; M.kick = 1;
@@ -554,7 +558,7 @@
         M.lain = (M.lain || 0) + dt;
         if (!M.keepLie && (M.lieFor -= dt) <= 0 && M.u >= 1) getUp(M);
         else if (M.keepLie && mode === 'fight' && (M.stay -= dt) < 0 && M.u >= 1) { M.stay = rr(10, 20); if (rnd() < 0.3) { getUp(M); M.stance = 'kneel'; } }
-        if (M.lie && M.u > 0 && Math.abs(wrap(P.yaw - M.yaw)) > 0.7) { M.turnUp = true; }
+        if (M.lie && M.u > 0 && Math.abs(wrap(P.yaw - (ab ? ab.paced(M) : M.yaw))) > 0.7) { M.turnUp = true; }
       }
       if (M.turnUp && M.u <= 0) { M.turnUp = false; M.wait = rr(0.3, 0.8); M.dive = false; }
       const down = M.lie && !M.turnUp;
@@ -566,8 +570,9 @@
 
       // Facing: a man on the ground swings slowly.
       let want = P.b && P.b.face != null ? P.b.face : P.yaw + M.turn;
+      if (ab) want = ab.stride(S, M, P, want, dt, run, aside, fresh);
       if (trig) want = trig.face(S, M, P, want, dt, aside);
-      if (fresh) M.yaw = want;
+      if (ab && ab.turn(S, M, P, want, dt, run, aside, fresh, due, trig)) { /* eased round */ } else if (fresh) M.yaw = want;
       else {
         const d = wrap(want - M.yaw), l0 = (M.u > 0.3 && !aside ? 0.9 : 14) * dt, lim = trig ? trig.limit(S, M, l0, d, dt) : l0;
         M.yaw = wrap(M.yaw + clamp(d, -lim, lim));
@@ -613,7 +618,7 @@
         }
         const st = M.stance || 'stand', base = T[st];
         if (!M.acting) {
-          if (M.actIn >= 0 && (M.actIn -= dt) < 0 && !M.want && !M.lie && due > 1.4 && M.k >= 1) {
+          if (M.actIn >= 0 && (M.actIn -= dt) < 0 && !M.want && !M.lie && due > 1.4 && M.k >= 1 && !(M.c && M.c.step)) {
             let a = rnd() < 0.35 ? 'bolt' : 'peer';
             if (S.men.some((o) => o.acting && o.c.name.endsWith(a))) a = a === 'bolt' ? 'peer' : 'bolt';
             if (M.rounds <= 0 && due > 2.1) { a = 'reload'; M.rounds = 4 + Math.floor(rnd() * 4); }
@@ -641,6 +646,7 @@
         else { c = T['idle:' + M.idle]; t = M.sway; fade = M.c && !M.c.once ? 0.35 : M.c && M.c.seat ? 0.4 : 0.7; }
       }
       if (M.seat > 0 && M.seat < 1 && M.u <= 0) { c = T[M.seatOf + ':way']; t = M.seat; fade = 0.4; M.acting = false; }
+      if (ab) { if (c && c.step) { c = T[c.base]; t = 0; } const st = ab.steps(M, c, T, dt); if (st) { c = st; t = M.ab.phase; fade = 0.12; } else if (M.c && M.c.step) fade = Math.min(fade, 0.15); }
       if (c !== M.c) go(M, c, t, fresh ? 0 : fade); else M.t = t;
       blend(M, dt);
     }
@@ -1086,6 +1092,7 @@
       near = 0;
       if (D.AirShock) D.AirShock.begin(0);
       if (D.AirTrigger) D.AirTrigger.begin();
+      if (D.AirAbout) D.AirAbout.begin();
       if (lib && !unheard) listen(game(), clock);
     },
     /** Meshes made ahead so their shaders compile before they are needed. */
@@ -1093,7 +1100,7 @@
       if (!API.on || !eye || !ready(owner)) return [];
       return [fullSet({ owner, heavy: false }).mesh, lightSet(owner).mesh];
     },
-    leave() { if (D.AirShock) D.AirShock.leave(); if (D.AirTrigger) D.AirTrigger.leave(); eye = null; open = false; log = []; field = null; hullN = 0; hullsAt = -1; for (const k in sets) { sets[k].n = 0; sets[k].mesh.count = 0; sets[k].mesh.visible = false; } },
+    leave() { if (D.AirShock) D.AirShock.leave(); if (D.AirTrigger) D.AirTrigger.leave(); if (D.AirAbout) D.AirAbout.leave(); eye = null; open = false; log = []; field = null; hullN = 0; hullsAt = -1; for (const k in sets) { sets[k].n = 0; sets[k].mesh.count = 0; sets[k].mesh.visible = false; } },
     stats: () => ({ ready: !!lib, bakeMs: Math.round(bakeMs), rows: lib ? lib.rows : 0, full: count.full, light: count.light, lightTris: light ? light.idx.length / 3 : 0 }),
     table: () => lib && lib.clips,
     /** Where a man's head and hips are drawn, in his own frame. For inspection. */

@@ -284,7 +284,7 @@
       if (sc < bs) { bs = sc; best = i; }
     }
     R.spare = best;
-    R.helper = R.shot || (Q.run && cd < 0.5) ? best : -1;
+    R.helper = R.shot || (Q.run && cd < (D.AirAbout && D.AirAbout.live() ? 0.7 : 0.5)) ? best : -1;
     for (let i = 0; i < S.men.length; i++) {
       const M = S.men[i];
       if ((i && i !== best) || (M.sh && M.sh.on)) continue;
@@ -523,7 +523,7 @@
       if (i < 0 && loose) i = another(W, true);
       if (i >= 0 && picked === 2) {
         const j = another(W, loose);
-        if (j >= 0) i = j; else if (W.t < (W.B.mine ? HOLD_LINE : 0.3)) i = -1; else i = choose(R, W.to.x, W.to.z, loose);
+        if (j >= 0) i = j; else if (W.t < (W.B.mine || (D.AirAbout && D.AirAbout.live()) ? HOLD_LINE : 0.3)) i = -1; else i = choose(R, W.to.x, W.to.z, loose);
       }
       if (i >= 0 && now < 2) { release(W, i, false); continue; }
       if (i >= 0 && W.t >= HOLD && W.t < HOLD + 0.2) { waiting[n++] = W; continue; }

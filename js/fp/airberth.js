@@ -524,7 +524,7 @@
         const most = (B.hurry ? 6.8 : e > 3 ? 4.6 : 3.2) * K * B.pep;
         let v = Math.min(most, e * 3.5 + 0.6);
         // Turn before setting off.
-        if (M && here > 0) v *= clamp(0.2 + Math.cos(wrap(yawOf(dx, dz) - M.yaw)), 0.25, 1);
+        if (M && here > 0) v *= D.AirAbout && D.AirAbout.live() ? D.AirAbout.pace(M, yawOf(dx, dz), here, danger, v, dt) : clamp(0.2 + Math.cos(wrap(yawOf(dx, dz) - M.yaw)), 0.25, 1);
         wx = dx * v; wz = dz * v;
       }
       // A man lying down gets to his feet first.
