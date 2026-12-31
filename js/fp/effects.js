@@ -1922,7 +1922,7 @@ const DUST = [0.75, 0.52, 0.32];
         s.l.position.set(x, Math.max(y, groundAt(x, z, y) + 3), z);
         s.life = s.max = life;
         s.peak = peak * K.light;
-        s.hold = false;
+        s.hold = false; s.tslugN = (s.tslugN || 0) + 1;
         if (tankCook) tankCook.lamp(s);
         return s;
       }
@@ -1957,7 +1957,7 @@ const DUST = [0.75, 0.52, 0.32];
         s.l.position.set(x, s.up, z);
         s.life = s.max = life;
         s.peak = peak * K.light;
-        s.hold = false;
+        s.hold = false; s.tslugN = (s.tslugN || 0) + 1;
         s.glow = s.span = span;
         // Blasts on top of one another share the light instead of washing out.
         s.power = (power * (0.8 + 0.3 * marks.U.sunK.value)) / (1 + 0.45 * crowd);
@@ -2042,6 +2042,7 @@ const DUST = [0.75, 0.52, 0.32];
       const tracers = [];
       const later = [];
       const trails = [];
+      const tankSlug = D.FPTankSlug && gunfire && ejecta && D.FPTankSlug.create({ smoke, glow, guns: gunfire, ejecta, wind: windV, budget, groundAt, bed: (x, z) => (under ? under(x, z) : 'sand'), tint: groundCol, lights, bits, bitMesh, craters, group, trails, Puff, eye: () => cam, shown: () => !lane && breachOn() && !D.FPEjecta.off && !D.FPEjecta.plain, zoom: () => (engineEye && engineEye.projectionMatrix ? engineEye.projectionMatrix.elements[5] * Math.tan((35 * Math.PI) / 180) : 1), bitAt: (i, on) => { const b = bits[i], sc = on && !(b.thrown && !D.FPEjecta.plain && !D.FPEjecta.off && closeUp()) ? b.s * Math.min(1, b.life * 4) : 0; pq.setFromEuler(pe.set(b.rot, b.rot * 0.7, 0)); bitMesh.setMatrixAt(i, pm.compose(pp.set(b.x, b.y, b.z), pq, ps.set(sc, sc * b.flat, sc))); } }); // js/fp/tankslug.js
       let smog = 0;
       let clock = 0;
 
@@ -2246,6 +2247,7 @@ const DUST = [0.75, 0.52, 0.32];
         smog = Math.min(1, smog + 0.015 * s);
       }
 
+      function tankSlugTrail(t, q) { if (t.tslugOld && tankSlug) tankSlug.hideTrail(q); }
       /** Dirt and earth thrown into the air by a shell. */
       function burst(x, g, z, s, onHull) {
         if (under && !onHull && !K.on && !K.air) return groundBurst(x, g, z, s, under(x, z));
@@ -3144,7 +3146,7 @@ const DUST = [0.75, 0.52, 0.32];
             if (heavy && hit === 'armor' && airGunOn()) airGuns.round(end, a);
             if (kind === 'bullet' && armsOn()) arms.round(end, a, b, i, on);
             if (airRoundOn()) airRounds.round(end, a, b, kind, hit, i, dur, lit, cam);
-            if (close) { const to = D.FPShotLine && gunOn() ? D.FPShotLine.tracerEnd(end, kind, hit, groundAt) : null; rounds.tracer(a, to || end, dur, heavy, to ? end : null); }
+            if (close) { const to = D.FPShotLine && gunOn() ? D.FPShotLine.tracerEnd(end, kind, hit, groundAt) : null; rounds.tracer(a, to || end, dur, heavy, to ? end : null); if (tankSlug) tankSlug.note(end, a, kind, hit, null, null, to); } else if (tankSlug && !lane) tankSlug.note(end, a, kind, hit);
             later.push({ t: dur + i * 0.08, f: () => api.impact(end, kind, false, hit) });
           }
         },
@@ -3153,7 +3155,7 @@ const DUST = [0.75, 0.52, 0.32];
         impact(p, kind, heavy, hit, on) {
           on = on || p.on;
           if (on && !lane && hit === 'armor' && (kind === 'shell' || kind === 'rocket') && gunOn()) {
-            forInset(() => plain.impact(p, kind, heavy, hit));
+            if (tankSlug && kind === 'rocket') tankSlug.hullLamp(() => forInset(() => plain.impact(p, kind, heavy, hit))); else forInset(() => plain.impact(p, kind, heavy, hit));
             gunfire.hit(on, kind === 'rocket' ? 0.5 : heavy ? 1.35 : 1, cam);
             return;
           }
@@ -3193,12 +3195,15 @@ const DUST = [0.75, 0.52, 0.32];
           if (kind === 'rocket') {
             // An anti-tank round striking plate.
             if (hit === 'armor') {
+              const struck = () => {
               api.sparks(p.x, p.y, p.z, 16, 10);
               for (let i = 0; i < 3; i++) cloud(p.x, p.y, p.z, { vx: rnd(1.5), vy: rr(1, 3), vz: rnd(1.5), drag: 2, life: rr(1.2, 2), s0: 0.6, s1: 2.6, a: 0.6, c0: SOOT2, c1: GREY, heat: 1.7, burn: 0.35, fin: 0.02, g });
               flash(p.x, p.y, p.z, 40, 0.15);
+              };
+              if (tankSlug && !lane) tankSlug.bare(p, struck); else struck();
               return;
             }
-            burst(p.x, g, p.z, 0.55, false);
+            if (tankSlug && !lane) tankSlug.inGround(p, g, () => burst(p.x, g, p.z, 0.55, false)); else burst(p.x, g, p.z, 0.55, false);
             return;
           }
           burst(p.x, g, p.z, heavy ? 1.5 : 1, hit === 'armor');
@@ -3566,9 +3571,9 @@ const DUST = [0.75, 0.52, 0.32];
             while (t.acc > every) {
               t.acc -= every;
               if (t.fire) cloud(t.x, t.y, t.z, { life: 1.1, s0: 0.3, s1: 1.3, a: 0.25, c0: SOOT2, c1: SOOT2, heat: 0.9, burn: 0.2, o: [0, 0.3, 0], g: t.g, fin: 0.02 });
-              else cloud(t.x - t.vx * t.acc + rnd(0.25), t.y - t.vy * t.acc, t.z - t.vz * t.acc + rnd(0.25), {
+              else tankSlugTrail(t, cloud(t.x - t.vx * t.acc + rnd(0.25), t.y - t.vy * t.acc, t.z - t.vz * t.acc + rnd(0.25), {
                 vx: t.vx * 0.25, vy: t.vy * 0.25, vz: t.vz * 0.25, drag: 2.5, grav: 2, life: rr(0.7, 1.3), s0: rr(0.7, 1.1) * t.s, s1: rr(1.6, 2.6) * t.s, a: 0.5 * Math.min(1, t.life * 3), tall: t.c0 ? 1.4 : 1.6, c0: t.c0 || (K.on ? C.dark : C.earth), c1: t.c1 || C.burnt, o: [t.vx * 0.08, 0.2, t.vz * 0.08], solid: true, fin: 0.03, g: t.g, lane: t.lane || 0,
-              });
+              }));
             }
             if (t.fire) glow.put(t.x, t.y, t.z, 5, 2, 0.5, 1, 0.25, t.vx, t.vy, t.vz, 0.04);
             if (t.life <= 0 || t.y < t.g) trails.splice(i, 1);
@@ -3665,7 +3670,7 @@ const DUST = [0.75, 0.52, 0.32];
               }
             }
             pq.setFromEuler(pe.set(b.rot, b.rot * 0.7, 0));
-            const sc = b.airWall || b.airSlug || (b.thrown && !D.FPEjecta.plain && !D.FPEjecta.off && closeUp()) ? 0 : b.s * Math.min(1, b.life * 4);
+            const sc = b.airWall || b.airSlug || b.tslugOld || (b.thrown && !D.FPEjecta.plain && !D.FPEjecta.off && closeUp()) ? 0 : b.s * Math.min(1, b.life * 4);
             pm.compose(pp.set(b.x, b.y, b.z), pq, ps.set(sc, sc * b.flat, sc));
             bitMesh.setMatrixAt(pn, pm);
             bitMesh.setColorAt(pn, pc.setRGB(b.r, b.gg, b.b));
@@ -3747,6 +3752,7 @@ const DUST = [0.75, 0.52, 0.32];
       const shells = new Map();
       const plain = { muzzle: api.muzzle, impact: api.impact };
       if (airSlug) airSlug.watch(api);
+      if (tankSlug) tankSlug.watch(api);
       // A squad's round, drawn from the man who can fire it (js/fp/trigger.js). The inset keeps the older one.
       function trigTracer(trig, a, b, kind, hit, on, dur, n, heavy, lit) {
         const ends = [];
@@ -3761,7 +3767,8 @@ const DUST = [0.75, 0.52, 0.32];
             if (lit) rounds.tracer(a, end, dur, heavy, null, 1);
           }
           ends.push(mine);
-          later.push({ t: dur + i * 0.08, f: trig.split ? () => forInset(() => plain.impact(end, kind, false, hit)) : () => api.impact(end, kind, false, hit) });
+          if (tankSlug) tankSlug.note(end, a, kind, hit, trig, mine, to);
+          later.push({ t: dur + i * 0.08, f: trig.split ? (tankSlug && kind === 'rocket' ? () => tankSlug.hullLamp(() => forInset(() => plain.impact(end, kind, false, hit))) : () => forInset(() => plain.impact(end, kind, false, hit))) : () => api.impact(end, kind, false, hit) });
         }
         D.FPTrigger.drew(trig, ends, lit, to, dur);
       }
