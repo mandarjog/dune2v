@@ -289,7 +289,8 @@
     }
     if (s.lost > HOLD) (s.on = null), (s.held = false), (s.fixed = null), (want = null);
     s.hurry = Math.max(0, s.hurry - dt);
-    const laid = want != null;
+    const stow = !!v.airRoll && v.airRoll.stow;
+    const laid = want != null && !stow;
     if (!laid) want = v.hull;
     if (s.fresh) {
       // Coming into view already laid.
@@ -375,7 +376,7 @@
     const mounts = v.parts.mounts, n = mounts.length;
     if (!n) return;
     const rel = wrap(v.hull - s.aim);
-    const laid = s.held;
+    const laid = s.held && !(v.airRoll && v.airRoll.stow);
     // The mount that will fire: the one that bears best, keeping the one in use on a near tie.
     let best = 0, least = 1e9;
     for (let i = 0; i < n; i++) {
@@ -439,7 +440,7 @@
     }
     if (guns) v.aim = s.aim;
     const jumped = !S.fresh && (x - S.x) * (x - S.x) + (z - S.z) * (z - S.z) > 64;
-    D.FPRide.carry(S, dt, x, z, v.hull, heightAt);
+    D.FPRide.carry(S, dt, x, z, v.hull, v.apron || heightAt);
     const sag = D.Combat && D.Combat.isImmobile && D.Combat.isImmobile(u) ? (u.id % 2 ? 0.06 : -0.06) : 0;
     v.tilt = S.pitch; v.roll = S.roll; v.still = false;
     if (jumped) {

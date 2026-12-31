@@ -1614,7 +1614,7 @@
     const s = v.drive;
     v.driveOpts.top = D.Orders.speedOf(game, u) * F().TILE;
     const firm = !!(me && !cmd && st.firm && D.Crash.bind(game, me, u, s, v.driveOpts, st.firm));
-    if (D.Combat.isImmobile(u)) {
+    if (D.Combat.isImmobile(u) && s.transit !== 'air') {
       v.sx = F().toWorldX(u.x);
       v.sz = F().toWorldZ(u.y);
       if (D.FPDrive.halt(s, dt, x, z)) {
@@ -1931,7 +1931,8 @@
     if (!cmd && !st.flight && D.FPFarFolk) D.FPFarFolk.frame(THREE, camera, units, st.zoom, dt);
     for (const u of game.units) {
       live.add(u.id);
-      if (cmd && !cmd.inView(F().toWorldX(u.x), F().toWorldZ(u.y), 40)) {
+      const held = cmd && cmd.air && D.AirRollout && D.AirRollout.keeps(u, F().toWorldX(u.x), F().toWorldZ(u.y)) ? D.AirRollout.drawn(u) : null;
+      if (cmd && !held && !cmd.inView(F().toWorldX(u.x), F().toWorldZ(u.y), 40)) {
         const o = units.get(u.id);
         if (o) (o.obj.visible = false), (o.drive = null), o.mark && fx.endTracks(o.mark.run), (o.mark = null), (o.still = false);
         continue;
@@ -1940,7 +1941,7 @@
       const p = interp(u, alpha);
       let x = F().toWorldX(p.x);
       let z = F().toWorldZ(p.y);
-      let dist = cmd ? (cmd.inView(x, z, 30) ? (cmd.air ? cmd.detail(x, z, v.info.infantry) : v.info.infantry ? 50 : 62) : 1e5) : Math.hypot(x - cx, z - cz);
+      let dist = held ? cmd.detail(held.x, held.z, false) : cmd ? (cmd.inView(x, z, 30) ? (cmd.air ? cmd.detail(x, z, v.info.infantry) : v.info.infantry ? 50 : 62) : 1e5) : Math.hypot(x - cx, z - cz);
       const air = !!st.flight;
       const limit = v.info.infantry ? (air ? 200 : 150) : air ? 600 : VIEW_DIST;
       const def = D.config.units[u.type];

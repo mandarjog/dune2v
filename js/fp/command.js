@@ -606,7 +606,9 @@
       // Follow the hull as the other view moves it.
       const o = src.get(u.id), tracked = o && (o.obj.visible || o.drive);
       let hull = u.facing || 0, aim = hull;
-      if (tracked) {
+      const gh = tracked && o.drive && D.AirRollout ? D.AirRollout.inset(u) : null;
+      if (gh) { if (!gh.away) { x = gh.drive.x; z = gh.drive.z; hull = gh.hull; aim = gh.aim; } }
+      else if (tracked) {
         x = o.drive ? o.drive.x : o.obj.position.x;
         z = o.drive ? o.drive.z : o.obj.position.z;
         hull = o.hull; aim = o.aim;
@@ -626,7 +628,7 @@
         ob.rotation.x = Math.atan2(at(x + dir.x * l, z + dir.z * l) - at(x - dir.x * l, z - dir.z * l), 2 * l);
         ob.rotation.z = Math.atan2(at(x - dir.z * w, z + dir.x * w) - at(x + dir.z * w, z - dir.x * w), 2 * w) + (D.Combat.isImmobile(u) ? (u.id % 2 ? 0.06 : -0.06) : 0);
         if (v.parts.mounts) D.FPWW1.aim(v.parts.mounts, F.angleDiff(ob.rotation.y, F.yaw(aim)), (o && o.kick) || 0, null);
-        v.flag = o && o.flag != null ? o.flag : F.facingFromDir(S.breeze.x, S.breeze.z);
+        v.flag = gh && gh.flag != null ? gh.flag : o && o.flag != null ? o.flag : F.facingFromDir(S.breeze.x, S.breeze.z);
       }
       D.CmdUnits.draw(v, d);
     }
@@ -635,8 +637,8 @@
       M.delete(id);
     }
     const left = new Set();
-    for (const r of S.src.remains) {
-      const p = r.v.obj.position;
+    for (const r of D.AirRollout ? D.AirRollout.insetLeft(S.src.remains) : S.src.remains) {
+      const gw = D.AirRollout ? D.AirRollout.insetWreck(r) : null, p = gw || r.v.obj.position;
       if (!r.v.u || !api.inView(p.x, p.z, 20)) continue;
       left.add(r);
       let v = inset.wrecks.get(r);
@@ -648,6 +650,7 @@
         inset.wrecks.set(r, v);
       }
       v.obj.rotation.copy(r.v.obj.rotation);
+      if (gw) v.obj.rotation.y = F.yaw(gw.hull);
       v.obj.position.set(p.x, at(p.x, p.z) - r.sink * (r.man ? 3 : v.info.height * 1.2) - (r.man ? 0 : v.info.height * 0.12), p.z);
       D.CmdUnits.follow(v, r);
       D.CmdUnits.draw(v, d);

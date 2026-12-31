@@ -97,7 +97,8 @@
     let job = cutting.get(key);
     if (!job) cutting.set(key, (job = start()));
     for (;;) {
-      const r = job.next();
+      let r;
+      try { r = job.next(); } catch (e) { cutting.delete(key); throw e; }
       if (r.done) { cutting.delete(key); return r; }
       if (performance.now() >= end) return r;
     }
@@ -122,11 +123,13 @@
     const off = A.map((a) => { const o = stride; stride += a.itemSize; return o; });
     const vert = (i) => { const v = new Float32Array(stride); A.forEach((a, j) => { for (let k = 0; k < a.itemSize; k++) v[off[j] + k] = a.array[i * a.itemSize + k]; }); return v; };
     const far = src.userData.far && src.userData.far.attributes.position === src.attributes.position ? src.userData.far.drawRange.count : Infinity;
-    let farAt = -1, count = 0;
+    let farAt = -1, count = 0, addedAt = -1;
+    const addedFrom = src.userData.added > 0 ? n - src.userData.added * 3 : -1;
     const flush = (end) => { if (end > run) { keep.push([run, end]); count += end - run; } run = end; };
     for (let i = 0; i < n; i += 3) {
       if (i % 1500 === 0) yield;
       if (i === far) { flush(i); farAt = count; }
+      if (i === addedFrom) { flush(i); addedAt = count; }
       const q = i * 3;
       const x0 = Math.min(P[q], P[q + 3], P[q + 6]), x1 = Math.max(P[q], P[q + 3], P[q + 6]);
       if (x1 <= X0 || x0 >= X1) continue;
@@ -164,6 +167,7 @@
       }
     });
     C = { g, door: null };
+    if (addedAt >= 0) C.added = (count - addedAt) / 3;
     if (door.length) C.door = yield* make(door.length * 3, (o, arr, w) => { door.forEach((i, j) => o.set(arr.subarray(i * w, (i + 3) * w), j * 3 * w)); });
     cuts.set(src, C);
     if (farAt >= 0) {
@@ -899,8 +903,22 @@
     fx.exhaust(x, R.ground(x, z) + e[1], z, c * m.speed, n * m.speed, hard ? 0.9 : 0.5);
   }
 
+  const kit = {
+    /** Borrowed by js/fp/airrollout.js, which may need it before the tank view has run. */
+    init(three) { if (!THREE) THREE = three; return THREE; },
+    hallOf, goalOf, steer, fresh,
+    cut(src, H, steel, end = Infinity) { return cuts.has(src) ? cuts.get(src) : slice(src, () => cutSteps(src, H, steel), end).done ? cuts.get(src) : undefined; },
+    hall(H, grey, end = Infinity) {
+      const key = (H.heavy ? 'h' : 'l') + grey;
+      return halls.has(key) ? halls.get(key) : slice(key, () => hallSteps(H, grey, key), end).done ? halls.get(key) : undefined;
+    },
+    /** Hulls on their way out, as they are drawn now. */
+    trips() { return [...trips.values()].map((R) => ({ u: R.u, b: R.b, m: Object.assign({}, R.m), go: R.go, open: R.gate ? R.gate.open : 0, t: R.t })); },
+    seen: () => (W ? W.seen : -1),
+  };
+
   const api = {
-    stats, off: false, SIZE, hallOf, cut, due, prepare,
+    stats, off: false, SIZE, hallOf, cut, due, prepare, kit,
 
     /**
      * Once a frame before hulls move. `env` carries { game, units, buildings, terrain, fx, eye, me, free }.
@@ -988,6 +1006,7 @@
     shut(id) { const G = gates.get(id); if (G) closeGate(G); },
 
     clear() {
+      if (D.AirRollout && D.AirRollout.note && W) D.AirRollout.note(W.game);
       for (const R of [...trips.values()]) { forget(R); R.v.apron = null; R.v.drive = null; }
       for (const G of [...gates.values()]) closeGate(G);
       if (W) for (const v of W.units.values()) if (v.apron) v.apron = null;

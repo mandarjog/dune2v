@@ -2850,6 +2850,15 @@ const DUST = [0.75, 0.52, 0.32];
           });
         },
 
+        /** The same, seen in flight alone. */
+        airExhaust(x, y, z, vx, vz, k) {
+          if (smoke.list.length > 2300) return;
+          cloud(x, y, z, {
+            vx: vx * 0.3 + rnd(0.3), vy: rr(1.2, 2), vz: vz * 0.3 + rnd(0.3), drag: 1.2, rise: 0.5,
+            life: rr(1.2, 2.2), s0: 0.6, s1: rr(2, 3) * (0.7 + k * 0.6), a: 0.25 + 0.2 * k, c0: FUME, c1: FUME2, fin: 0.1, g: y - 3, lane: 2,
+          });
+        },
+
         /** Thin works smoke from a chimney. */
         vent(x, y, z, k) {
           if (airBase && !lane && api.airBase()) { const n0 = smoke.list.length; forInset(() => api.vent(x, y, z, k)); for (let i = n0; i < smoke.list.length; i++) smoke.list[i].vented = true; return; }

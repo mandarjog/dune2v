@@ -34,7 +34,7 @@
   const later = [];
   const cell = (i, j) => ((i & 63) << 6) | (j & 63);
 
-  function add(x, z, h, sp, type, v, wreck) {
+  function add(x, z, h, sp, type, v, wreck, fore) {
     const H = hulls[n] || (hulls[n] = { x: 0, z: 0, c: 1, s: 0, l: 1, w: 1, r: 1, sp: 0, vx: 0, vz: 0, fore: 0, aft: 0, v: null, wreck: false, mark: 0, x0: 0, x1: 0, z0: 0, z1: 0, bx: 0, bz: 0 });
     n++;
     const C = v && v.obj && v.obj.crowd, I = C && C.K && C.K.info;
@@ -55,7 +55,7 @@
     H.sp = sp; H.vx = H.c * sp * pace; H.vz = H.s * sp * pace;
     // The stretch of ground a moving hull is about to cover.
     const reach = Math.abs(sp) > 0.8 ? Math.min(16, Math.abs(sp) * 1.3 + 1) : 0;
-    H.fore = sp > 0 ? reach : 0; H.aft = sp < 0 ? reach : 0;
+    H.fore = fore > reach ? fore : sp > 0 ? reach : 0; H.aft = sp < 0 ? reach : 0;
     const ac = Math.abs(H.c), as = Math.abs(H.s), ex = H.l * ac + H.w * as, ez = H.l * as + H.w * ac;
     const mx = H.c * (H.fore - H.aft), mz = H.s * (H.fore - H.aft);
     H.x0 = x - ex + Math.min(0, mx); H.x1 = x + ex + Math.max(0, mx);
@@ -91,20 +91,22 @@
       if (!d || d.kind !== 'vehicle' || u.hp <= 0) continue;
       const v = views && views.get(u.id), s = v && v.drive;
       if (v && v.aloft) continue;
+      if (s && s.airHide) continue;
       if (s) {
         // Not yet driven this frame: where it will be by the end of it.
         const k = s.berth === frameNo ? 0 : (s.speed || 0) * pace * lag;
-        add(s.x + Math.cos(s.heading) * k, s.z + Math.sin(s.heading) * k, s.heading, s.speed || 0, u.type, v, false);
+        add(s.x + Math.cos(s.heading) * k, s.z + Math.sin(s.heading) * k, s.heading, s.speed || 0, u.type, v, false, s.airFore);
       } else if (!v || !v.drive) {
         if (v && v.obj && v.obj.visible === false) continue;
         unseen = true;
+        if (D.AirRollout && D.AirRollout.coming(u)) continue;
         add(u.x * 10, u.y * 10, v && v.hull != null ? v.hull : u.facing || 0, 0, u.type, v, false);
       }
     }
     const R = remains || [];
     for (let i = 0; i < R.length; i++) {
       const r = R[i], v = r.v;
-      if (r.man || r.sink > 0.35 || !v || !v.u || !v.obj) continue;
+      if (r.man || r.sink > 0.35 || !v || !v.u || !v.obj || r.airClear) continue;
       const W = v.obj.crowd && v.obj.crowd.airHulk, t = clamp(((r.age || 0) - 0.1) / 1.2, 0, 1);
       add(v.obj.position.x, v.obj.position.z, (v.hull || 0) - (W && W.yaw ? W.yaw * t * t * (3 - 2 * t) : 0), 0, v.u.type, v, true);
     }
@@ -884,6 +886,7 @@
       const out = drove.apply(this, arguments);
       s.berth = frameNo;
       if (isNew && unseen && s.lane) stale = true;
+      else if (s.airFore > 0) stale = true;
       return out;
     };
   }

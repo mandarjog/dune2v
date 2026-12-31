@@ -20,6 +20,7 @@
   const ROLL = 1.8; // m/s at which a hull left inside another rolls clear
   const CELL = 20;
 
+  function traffic(ghost) {
   const cells = new Map(), used = [], list = [], hulks = [];
   let crowd = null, wrecks = new WeakMap(), owner = null;
   const P = { c: 1, s: 0, l: 1, w: 1, r: 1 };
@@ -157,6 +158,7 @@
     /** Gather this frame's hulls and wrecks before any of them moves. */
     frame(game, units, remains) {
       if (!D.Crash) return;
+      if (!ghost && D.AirRollout) D.AirRollout.frame(game, units, remains);
       if (!crowd || owner !== game) {
         owner = game;
         crowd = D.FPDrive.crowd({ hit: () => 0, air: rules });
@@ -167,18 +169,18 @@
       for (const a of used) a.length = 0;
       used.length = list.length = hulks.length = 0;
       for (const v of units.values()) {
-        if (!v.drive || !v.u) continue;
+        if (!v.drive || !v.u || (!ghost && v.drive.airHide)) continue;
         fit(v.drive, v.u.type);
         list.push(v.drive);
         index(v.drive);
       }
       for (const r of remains || []) {
         const v = r.v;
-        if (r.man || r.sink > 0.35 || !v || !v.u) continue;
+        if (r.man || r.sink > 0.35 || !v || !v.u || (!ghost && r.airClear)) continue;
         let h = wrecks.get(r);
         if (!h) {
-          const p = v.obj.position;
-          h = { x: p.x, z: p.z, lx: p.x, lz: p.z, heading: v.hull || 0, speed: 0, mode: 0, fixed: false, wreck: r };
+          const g = ghost && D.AirRollout ? D.AirRollout.insetWreck(r) : null, p = g || v.obj.position;
+          h = { x: p.x, z: p.z, lx: p.x, lz: p.z, heading: (g ? g.hull : v.hull) || 0, speed: 0, mode: 0, fixed: false, wreck: r };
           fit(h, v.u.type);
           h.c = h.box.c; h.n = h.box.s;
           wrecks.set(r, h);
@@ -192,6 +194,26 @@
 
     /** Advance hull s after its simulated unit at (tx, tz), in place of D.FPDrive.step. */
     step(u, s, tx, tz, dt, o) {
+      if (!ghost && D.AirRollout && crowd && !api.off) {
+        const fresh = !s.lane;
+        if (D.AirRollout.step(u, s, tx, tz, dt, o)) {
+          if (fresh && !s.airHide) { fit(s, o.type); index(s); }
+          return s;
+        }
+        if (s.airAside > 0 && dt > 0) {
+          if (o.travel || Math.hypot(tx - s.airFrom, tz - s.airFromZ) > 2) s.airAside = 0;
+          else {
+            s.airAside -= dt; tx = s.airX; tz = s.airZ; s.airJoin = 1;
+            if (s.airGo) {
+              s.airGo = false;
+              s.gx = s.tx = s.lx = tx; s.gz = s.tz = s.lz = tz;
+              s.mode = 1; s.gear = Math.cos(Math.atan2(tz - s.z, tx - s.x) - s.heading) < -0.3 ? -1 : 1;
+              s.hold = 0; s.turning = s.passed = s.straight = s.clearing = s.spot = false;
+              s.out = 4; s.way = null;
+            }
+          }
+        }
+      }
       if (!crowd || api.off || !(dt > 0)) return D.FPDrive.step(s, tx, tz, dt, o);
       let A = s.lane;
       if (!A) {
@@ -233,7 +255,7 @@
       // Left too far behind: go on through for a moment rather than lose the unit.
       if (s.squeeze > 0) {
         if (s.squeeze < 0.2 && lag > LEASH * 0.6) s.squeeze = 0.3;
-      } else if (lag > LEASH && (o.travel || s.jam > 0.5 || lag > LEASH + 1)) {
+      } else if (lag > LEASH && !(s.airJoin > 0) && (o.travel || s.jam > 0.5 || lag > LEASH + 1)) {
         s.squeeze = PASS;
         s.way = s.by = null;
         s.jam = s.held = 0;
@@ -245,5 +267,9 @@
       return s;
     },
   };
-  D.AirTraffic = api;
+  return api;
+  }
+  const api = (D.AirTraffic = traffic(false));
+  /** A separate traffic of its own, for js/fp/airrollout.js. */
+  api.twin = () => traffic(true);
 })(typeof window !== 'undefined' ? window : globalThis);

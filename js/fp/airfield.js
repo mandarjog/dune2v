@@ -680,7 +680,7 @@
   /** Where a point in the hull's frame lies on the ground, as height above the hull's own plane. */
   function rest(W, x, z) {
     const c = Math.cos(W.ry), s = Math.sin(W.ry), wx = W.x + (x * c + z * s) * W.s, wz = W.z + (-x * s + z * c) * W.s;
-    return (C.ground(wx, wz) - W.y) / W.s;
+    return ((W.apron || C.ground)(wx, wz) - W.y) / W.s;
   }
 
   function breakUp(v, K, r) {
@@ -692,6 +692,7 @@
     const W = { B, K, r, id, side, end, x: o.position.x, z: o.position.z, s: o.crowd.s || 1, t: r ? r.age : 0, born: C.time - (r ? r.age : 0),
       y0: r ? r.y : o.position.y, rx: o.rotation.x, ry: o.rotation.y, rz: o.rotation.z, flat: 0, seed: h(3) };
     W.y = W.y0 + v.info.height * 0.12;
+    if (v.apron) W.apron = v.apron;
     // The main breach opens over the engine, where the fire comes out.
     const R = Math.max(0.7, Math.min(1.6, Math.min(half, (I.tread || half) + 0.4) * 0.9));
     let hz = L * (0.08 + h(4) * 0.12), hx = side * half * 0.12 * h(5);
@@ -741,7 +742,8 @@
 
     // Scorched sand round the hull and a crater blown out beside it.
     const c = Math.cos(W.ry), s = Math.sin(W.ry), world = (x, z) => [W.x + (x * c + z * s) * W.s, W.z + (-x * s + z * c) * W.s];
-    if (!(C.churnAt && Math.abs(C.churnAt(W.x, W.z)) > 0.05)) {
+    if (v.airRoll && D.AirRollout) D.AirRollout.hulk(v.airRoll, W, rest);
+    if (!(v.airRoll && v.airRoll.under) && !(C.churnAt && Math.abs(C.churnAt(W.x, W.z)) > 0.05)) {
       const [mx, mz] = world(Math.cos(blow) * 0.8, hz * 0.3 + Math.sin(blow) * 0.8);
       W.mark = addMark(mx, mz, (L * 0.9 + 3) * W.s);
       const [cx, cz] = world(-side * (half + 2.5), -end * (L * 0.5 + 2.5 + h(23) * 2));

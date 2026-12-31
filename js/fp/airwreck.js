@@ -803,6 +803,7 @@
     if (!C || api.off || !D.FPRuins || !D.FPRuins.prepare || !D.FPRuins.claim) return true;
     const obj = v.obj, p = obj.position, cam = C.camera.position, A = v.airWreck;
     if (!v.airRoof || !v.airRoof.on || v.airRoof.fit || v.airSite || !obj.visible || (A && !A.on)) return true;
+    if (v.airRoof.open) return true;
     const dx = cam.x - p.x, dz = cam.z - p.z, d = Math.hypot(dx, dz);
     if (d > REACH) return true;
     const s = Math.min(1, 150 / Math.max(d, 1));

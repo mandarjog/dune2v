@@ -1278,6 +1278,7 @@
       }
     }
     if (air && C.K && !v.fallen) o.scale.setScalar(C.s * reach(o.position, 400, 1.45));
+    if (air && C.K && v.airRoll && D.AirRollout) { if (v.airRoll.hidden) return; o.scale.setScalar(D.AirRollout.scale(v.airRoll, o.scale.x)); }
     o.updateMatrixWorld(true);
     if (air && C.K && D.AirForm && !C.K.airForm) D.AirForm.bake(C.K, THREE);
     if (air && D.AirField) { if (!C.wreck) D.AirField.alive(v, o, C); else if (D.AirField.draw(v, o, C, dt, nearKind, D.AirShade ? D.AirShade.wreck(C.K, drawn.blob.add) : drawn.blob.add)) return; }
@@ -1311,10 +1312,10 @@
       tmp.makeScale(own[0], 1, own[1]).setPosition(0, 0.25, own[2]).premultiply(o.matrixWorld);
       if (!v.aloft && !(air && D.AirShade && D.AirShade.hull(C.K, (v.airRide && D.AirRide.ground(v, o)) || o.matrixWorld))) drawn.blob.add(tmp);
       if (air) {
-        if (!C.wreck && v.flag != null) {
+        if (!C.wreck && v.flag != null && !(v.airRoll && v.airRoll.grow <= 0)) {
           const s = v.info.staff || [0, C.K.info.height, 0];
           const e = V3(0).set(s[0], s[1], s[2]).applyMatrix4(o.matrixWorld);
-          const k = 0.42 * o.scale.x;
+          const k = 0.42 * o.scale.x * (v.airRoll ? v.airRoll.grow : 1);
           tmp.makeRotationY(D.FPFrame.yaw(v.flag)).scale(V3(0).set(k, k, k)).setPosition(e);
           drawn.flag.add(tmp, C.K.col, 0.8);
         }

@@ -639,7 +639,7 @@
     d[o + 4] = ax; d[o + 5] = az; d[o + 6] = h.half * s; d[o + 7] = 0;
     d[o + 8] = h.u; d[o + 9] = h.v; d[o + 10] = h.fx; d[o + 11] = h.fz;
     const ny = Math.max(e[5] / s, 0.5);
-    d[o + 12] = off > 0.1 && cur.slabs.size && cur.slabs.has(Math.floor(x / 10) * 4096 + Math.floor(z / 10)) ? 1 : 0; d[o + 13] = -e[4] / s / ny; d[o + 14] = -e[6] / s / ny; d[o + 15] = 0;
+    d[o + 12] = off > 0.1 && ((cur.slabs.size && cur.slabs.has(Math.floor(x / 10) * 4096 + Math.floor(z / 10))) || (D.AirRollout && D.AirRollout.slab(x, z))) ? 1 : 0; d[o + 13] = -e[4] / s / ny; d[o + 14] = -e[6] / s / ny; d[o + 15] = 0;
     return true;
   }
 
