@@ -1070,6 +1070,7 @@
       if (D.AirDust) D.AirDust.enter(THREE, { game, camera: S.camera, terrain: W.ground, fx: S.fx, dir });
       if (D.AirBase) D.AirBase.enter(THREE, { game, camera: S.camera, terrain: W.ground, fx: S.fx, dir, units: S.units, buildings: S.buildings });
       if (D.AirSteady) D.AirSteady.enter(THREE, { scene: S.scene, camera: S.camera, renderer: S.renderer, composer: S.composer, units: D.CmdUnits.group() });
+      if (D.AirGather) D.AirGather.enter(THREE, { game, camera: S.camera, scene: S.scene, renderer: S.renderer, composer: S.composer, units: S.units });
       if (D.AirRuts) D.AirRuts.enter(THREE, { game, scene: S.scene, camera: S.camera, renderer: S.renderer, terrain: W.ground, fx: S.fx, sun: S.sun, units: S.units, breeze: S.breeze });
       if (D.AirSink) D.AirSink.enter(THREE, { scene: S.scene, camera: S.camera, ground: W.ground, U: W.U, sun: S.sun, hemi: S.hemi, dir, units: S.units, breeze: S.breeze });
       if (D.AirYard) D.AirYard.enter(THREE, { game, views: S.buildings, world: W, renderer: S.renderer, camera: S.camera, scene: S.scene, composer: S.composer });
@@ -1164,6 +1165,7 @@
       if (D.AirHurt) D.AirHurt.leave();
       if (D.AirDust) D.AirDust.leave();
       if (D.AirBase) D.AirBase.leave();
+      if (D.AirGather) D.AirGather.leave();
       if (D.AirRuts) D.AirRuts.leave();
       if (D.AirYard) D.AirYard.leave();
       if (D.AirField) D.AirField.leave();

@@ -776,6 +776,7 @@
   function draw(v, o, crowd, dt, near, shade) {
     if (!C || api.off || api.broken || !crowd.K) return false;
     let W = crowd.airHulk;
+    if (W && W.K !== crowd.K && (W.K.airGather || crowd.K.airGather)) { const B2 = kindOf(crowd.K); W.K = crowd.K; W.B = B2; }
     if (!W) {
       try { W = breakUp(v, crowd.K, find(v)); } catch (e) { warn(e); api.broken = true; return false; }
     }
@@ -919,7 +920,8 @@
   function prepare() {
     if (!C.units) return;
     for (const v of C.units.values()) {
-      const K = v.obj && v.obj.crowd && v.obj.crowd.K;
+      let K = v.obj && v.obj.crowd && v.obj.crowd.K;
+      if (K && D.AirGather) K = D.AirGather.ready(K, true) || K;
       if (K && !kit.kinds.has(K)) { kindOf(K); return; }
     }
   }

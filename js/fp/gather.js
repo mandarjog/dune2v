@@ -195,6 +195,7 @@
   }
   /** Cutter drum with picks set in a helix that gathers toward the middle. */
   function drum(k, N, M, z, y, R, W, o) {
+    if (k.watch && k.watch.drum(k, N, M, z, y, R, W, o)) return;
     o = o || {};
     const core = R * 0.55, rows = (o.rows || 7) - 1, cols = o.cols || 8, pitch = (W * 2) / cols;
     spin(k, z, y, 1, () => {
@@ -220,6 +221,7 @@
    * edge. b: { x0, x1, z0, z1, y0, y1, flare }.
    */
   function hold(k, N, M, b, o) {
+    if (k.watch) k.watch.hold(k, N, M, b, o);
     o = o || {};
     const f = b.flare || 0, th = 0.05, cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
     const lo = [[b.x0, b.z0], [b.x1, b.z0], [b.x1, b.z1], [b.x0, b.z1]];
@@ -255,6 +257,7 @@
 
   /** Heaped spice in a hold, built full. `peaks` are [x, z, height, spread]. */
   function heap(k, M, b, level, peaks, seed) {
+    if (k.watch) k.watch.heap(k, M, b, level, peaks, seed);
     const e = 0.04, x0 = b.x0 + e, x1 = b.x1 - e, z0 = b.z0 + e, z1 = b.z1 - e;
     const cellS = k.low ? 0.45 : 0.2, ni = Math.max(4, Math.round((z1 - z0) / cellS)), nj = Math.max(4, Math.round((x1 - x0) / cellS));
     const H = (x, z) => {
@@ -275,6 +278,7 @@
       const q = at(i, j), n = H(q[0], q[2])[1];
       return 0.92 + n * 2.2 + (hash(i * 57 + j * 13 + seed) - 0.5) * 0.12;
     });
+    if (k.watch) k.watch.heaped(k, H, ni, nj);
     // Clods lying on the heap.
     if (k.low) return;
     const clods = Math.round((x1 - x0) * (z1 - z0) * 3);
@@ -1029,4 +1033,5 @@
     init: (three) => { THREE = three; },
     stats: () => ({ rigs: stats.rigs, cards: used, ms: stats.ms, plans: made.map((B) => ({ id: B.id, tris: B.tris, ms: Math.round(B.ms), slices: B.slices, worst: Math.round(B.worst * 10) / 10 })) }),
   });
+  api.kit = { coded, finishes, drum, spin }; // js/fp/airgather.js
 })(typeof window !== 'undefined' ? window : globalThis);

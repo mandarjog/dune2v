@@ -71,6 +71,7 @@
         return true;
       } });
     }
+    if (D.AirGather && D.AirGather.chores && C.units) D.AirGather.chores(C.units, cam, out);
     return out.sort((a, b) => a.rank - b.rank);
   }
 
@@ -255,6 +256,7 @@
         out.push((ms) => { if (!F.prepare(K, ms)) return false; before.hulls++; return true; });
       }
     }
+    if (D.AirGather && D.AirGather.chores && B.units) D.AirGather.chores(B.units, null, out, (list, fn) => then(list, fn));
     if (R && R.prepare && B.buildings && walled < WALLS) {
       const me = D.Game && D.Game.me ? D.Game.me(B.game) : null, list = [];
       for (const b of B.game.buildings || []) {

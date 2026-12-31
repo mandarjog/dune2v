@@ -186,6 +186,7 @@
   /** The full model of a vehicle, in the same paint, for close looks from the ornithopter. */
   function nearKind(K) {
     if (K.near !== undefined) return K.near;
+    if (K.airNear) return K.airNear();
     const job = K.making || makingNear(K);
     K.making = null;
     K.near = null;
@@ -1103,6 +1104,7 @@
     group: () => group,
     /** Work on a vehicle's close-up model ahead of need (js/fp/airahead.js). */
     nearAhead,
+    kit: { batch, withLite, liteShadow, nearKind, burnt: () => wreckMat || (wreckMat = D.FPArmor.material({ burnt: true })), three: () => THREE }, // js/fp/airgather.js
     /** Let go of close-up models left half built. */
     dropAhead() { for (const K of kinds.values()) K.making = null; },
     /** Run fn with units drawn in the command view's style even during a flight. */
@@ -1195,6 +1197,7 @@
       else if (air && dt > 0) airFrame++;
       drawn.U.uT.value = (drawn.U.uT.value + dt) % 1000;
       for (const b of batches) b.end();
+      if (air && D.AirGather) D.AirGather.end(dt);
       if (D.AirMen) D.AirMen.end(dt);
       numbers.end();
     },
@@ -1262,6 +1265,17 @@
   };
   let _v, ID;
   function place(v, o, C, dt) {
+    if (air && C.K && C.K.type === 'harvester' && !C.K.airGather && D.AirGather) {
+      const was = C.K, burnt = C.burnt, nearBurnt = C.nearBurnt;
+      if (D.AirGather.swap(v, o, C, dt)) {
+        const K = C.K;
+        try { place(v, o, C, dt); } finally {
+          if (C.wreck && C.nearBurnt) K.fallbackNear = C.nearBurnt;
+          C.K = was; C.burnt = burnt; C.nearBurnt = nearBurnt;
+        }
+        return;
+      }
+    }
     if (air && C.K && !v.fallen) o.scale.setScalar(C.s * reach(o.position, 400, 1.45));
     o.updateMatrixWorld(true);
     if (air && C.K && D.AirForm && !C.K.airForm) D.AirForm.bake(C.K, THREE);

@@ -518,6 +518,7 @@
       const afar = smooth(50, 160, d0), grow = (1 + 0.15 * afar + 0.25 * smooth(120, 300, d0)) * T.size * M.sc, lift = mix(1, T.afar, afar);
       const close = 1 - smooth(110, 170, d0);
       const k = smooth(0, 1, M.work) * (0.5 + 0.5 * wet);
+      const calm = D.AirGather ? D.AirGather.calm(M.id, d0) : 0;
       if (k > 0.005) {
         const surgeK = 0.85 + 0.3 * wander(M.t * 1.2, M.ph);
         for (let i = 0; i < M.churn.length; i++) {
@@ -530,7 +531,7 @@
           face(x, M.g + 1.2, z, M.dx, 0, M.dz);
           const hw = half * 1.35 * flat();
           const less = 1 - q.k / 1.25;
-          show(q.c, out, x, M.g, 0.9 + half * 0.25, z, hw, hw * 1.3, T.churn * q.k * lee * k * surgeK * (0.9 + 0.4 * w1) * lift, 0.4 + 0.35 * less, 0.2 + 0.6 * less, M.t * 0.6, 0.4, 0);
+          show(q.c, out, x, M.g, 0.9 + half * 0.25, z, hw, hw * 1.3, T.churn * q.k * lee * k * surgeK * (0.9 + 0.4 * w1) * lift * (1 - calm * (i < 3 ? 0.85 : 0.6)), 0.4 + 0.35 * less, 0.2 + 0.6 * less, M.t * 0.6, 0.4, 0);
         }
         if (close > 0.01) {
           for (const h of M.heaves) {
@@ -540,7 +541,7 @@
             face(x, M.g + 1.2, z, M.dx, 0, M.dz);
             const hw = mix(1.3, 2.8, Math.sqrt(t)) * h.big * grow * 1.3 * flat();
             const up = 0.6 + h.up * Math.sin(Math.PI * (t * 0.85 + 0.05));
-            show(h.c, out, x, M.g, up, z, hw, hw * 1.2, T.heave * h.k * surgeK * k * close * smooth(0, 0.2, t) * (1 - smooth(0.4, 1, t)), 0.35 + 0.55 * t, 0.2 + 0.7 * t, t * 4, 0.5, 0.02);
+            show(h.c, out, x, M.g, up, z, hw, hw * 1.2, T.heave * h.k * surgeK * k * close * smooth(0, 0.2, t) * (1 - smooth(0.4, 1, t)) * (1 - calm * 0.85), 0.35 + 0.55 * t, 0.2 + 0.7 * t, t * 4, 0.5, 0.02);
           }
         }
       }
@@ -570,7 +571,7 @@
             out.push(c); drawn++;
           }
         }
-        show(q.c, out, q.x - tz * off, q.g, q.h, q.z + tx * off, half, L, q.spill ? a * 0.8 : a * lift * keep, 0.3 + smooth(0.05, 0.8, t) * 0.65, q.spill ? 0.1 + 0.4 * t : 0.4 + 0.6 * t, q.age, 0.5 + 0.6 * smooth(0.05, 0.3, t), 0);
+        show(q.c, out, q.x - tz * off, q.g, q.h, q.z + tx * off, half, L, q.spill ? a * 0.8 : a * lift * keep * (1 - calm * 0.6 * (1 - smooth(0.1, 0.5, t))), 0.3 + smooth(0.05, 0.8, t) * 0.65, q.spill ? 0.1 + 0.4 * t : 0.4 + 0.6 * t, q.age, 0.5 + 0.6 * smooth(0.05, 0.3, t), 0);
       }
     }
 
@@ -631,6 +632,7 @@
         if ((!M.want && M.work <= 0 && M.spill <= 0 && !M.nodes.length) || (M.gone && M.show <= 0)) { mills.delete(id); continue; }
         drawMill(M, out);
       }
+      if (D.AirGather) D.AirGather.streams(dt, cam, out, host, zoom, mills, colours, deep, pale, unseen, millShare);
     }
 
     return {

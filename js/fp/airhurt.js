@@ -232,7 +232,7 @@
         .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += ahGlow;')
         .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.directSpecular *= 1.0 - ahIn; reflectedLight.directDiffuse *= 1.0 - ahIn * 0.6;');
     };
-    m.customProgramCacheKey = () => 'air-hurt';
+    m.customProgramCacheKey = live.userData && live.userData.airGather ? () => 'air-hurt-gather' : () => 'air-hurt';
     return m;
   }
 
@@ -334,14 +334,14 @@
   }
 
   function batches(parts, mats, cap) {
-    return parts.map((p, i) => { const b = batch(p.geo, mats[i], cap); b.row = i ? 1 : 0; return b; });
+    return parts.map((p, i) => { const b = batch(p.geo, mats[i], cap); b.row = i ? 1 : 0; if (p.gear) p.gear(b, cap); return b; });
   }
 
   function kindOf(K) {
     let B = kit.kinds.get(K);
     if (B) return B;
     const I = K.info, L = I.len || 6, H = I.height || 2.8, half = I.half || 1.5;
-    const S = survey(K.parts[0].geo);
+    const S = survey(K.parts[0].gear ? K.parts[0].gear.survey : K.parts[0].geo);
     const tur = K.parts[1] ? K.tree.children[K.parts[1].path[0]].position : null;
     let marks = [];
     try { marks = K.marks ? K.marks().map((s) => ({ p: [s.m.elements[12], s.m.elements[13], s.m.elements[14]], r: Math.max(s.w, s.h) * 0.5, host: s.host })) : []; } catch (e) { marks = []; }
@@ -442,7 +442,7 @@
   function record(v, o, crowd) {
     const u = v.u;
     let R = C.tanks.get(u.id);
-    if (R && R.o !== o) { drop(R); R = null; }
+    if (R && (R.o !== o || R.K !== crowd.K)) { if (R.slot >= 0) release(R); drop(R); R = null; }
     if (!R) {
       R = { id: u.id, v, o, K: crowd.K, B: null, lay: null, slot: -1, lvl: hurtOf(u), fade: 0, far: 1, heat: 0, d: 0, seen: -9, want: false, smoke: false, W: null };
       C.tanks.set(u.id, R);
@@ -632,7 +632,8 @@
     if (!C.units) return;
     C.seeking = false;
     for (const v of C.units.values()) {
-      const K = v.obj && v.obj.crowd && v.obj.crowd.K;
+      let K = v.obj && v.obj.crowd && v.obj.crowd.K;
+      if (K && D.AirGather) K = D.AirGather.ready(K) || K;
       if (K && !kit.kinds.has(K)) {
         // Finding where its numbers go is most of the work, so that is spread over several frames.
         if (K.marksAhead && !K.marksAhead(1.5)) { C.seeking = true; return; }
@@ -699,6 +700,7 @@
       return N ? B.near : B.parts;
     },
     probe: () => (C && kit ? kit.probe : null),
+    sample: (K) => (C && kit ? kindOf(K).parts[0].m : null),
     /** For comparison: `plain` draws the older look while both kinds of smoke go on. */
     plain: false,
     toggle(on) {

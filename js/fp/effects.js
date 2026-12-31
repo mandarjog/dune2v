@@ -213,7 +213,7 @@
     varying vec4 vCol; varying vec2 vUv; varying vec3 vSun; varying float vUp; varying float vH;
     varying vec4 vK; varying float vAhead; varying vec2 vQ; varying vec4 vC; varying vec4 vT;
     varying vec4 vD; varying vec2 vR;${D.FPBlastFire ? D.FPBlastFire.DECL_V : ''}
-    void main() {${GUNSMOKE ? GUNSMOKE.VERT : ''}${BURST ? BURST.VERT : ''}${SPICE ? SPICE.VERT : ''}${COLUMN ? COLUMN.VERT : ''}${STACK ? STACK.VERT : ''}${TRAIL ? TRAIL.VERT : ''}${WAKE ? WAKE.VERT : ''}${PLUME ? PLUME.VERT : ''}${AIR ? AIR.VERT : ''}${FUEL ? FUEL.VERT : ''}${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
+    void main() {${SPICE && D.AirGather ? D.AirGather.VERT : ''}${GUNSMOKE ? GUNSMOKE.VERT : ''}${BURST ? BURST.VERT : ''}${SPICE ? SPICE.VERT : ''}${COLUMN ? COLUMN.VERT : ''}${STACK ? STACK.VERT : ''}${TRAIL ? TRAIL.VERT : ''}${WAKE ? WAKE.VERT : ''}${PLUME ? PLUME.VERT : ''}${AIR ? AIR.VERT : ''}${FUEL ? FUEL.VERT : ''}${D.FPWreckFire ? D.FPWreckFire.VERT : ''}${D.FPBlastFire ? D.FPBlastFire.VERT + EARTH_VERT : ''}
       vCol = iCol;
       float size = iA.x, c = cos(iA.y), s = sin(iA.y);
       vec4 mv = viewMatrix * vec4(iPos.x, iPos.y + lift, iPos.z, 1.0);
@@ -311,7 +311,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
       if (vK.y > 0.0) col += vec3(0.9, 0.16, 0.02) * smoothstep(0.15, 0.6, vK.y * (0.4 + den)) * 0.7;
       return vec4(col, min(a, 1.0));
     }
-    void main() {${GUNSMOKE ? GUNSMOKE.FRAG : ''}${BURST ? BURST.FRAG : ''}${SPICE ? SPICE.FRAG : ''}${COLUMN ? COLUMN.FRAG : ''}${STACK ? STACK.FRAG : ''}${TRAIL ? TRAIL.FRAG : ''}${WAKE ? WAKE.FRAG : ''}${PLUME ? PLUME.FRAG : ''}${AIR ? AIR.FRAG : ''}${FUEL ? FUEL.FRAG : ''}${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
+    void main() {${SPICE && D.AirGather ? D.AirGather.FRAG : ''}${GUNSMOKE ? GUNSMOKE.FRAG : ''}${BURST ? BURST.FRAG : ''}${SPICE ? SPICE.FRAG : ''}${COLUMN ? COLUMN.FRAG : ''}${STACK ? STACK.FRAG : ''}${TRAIL ? TRAIL.FRAG : ''}${WAKE ? WAKE.FRAG : ''}${PLUME ? PLUME.FRAG : ''}${AIR ? AIR.FRAG : ''}${FUEL ? FUEL.FRAG : ''}${D.FPWreckFire ? D.FPWreckFire.FRAG : ''}${D.FPBlastFire ? EARTH_FRAG + D.FPBlastFire.FRAG : ''}
       if (vC.w < 0.0) {
         float r2 = dot(vQ, vQ);
         if (r2 >= 1.0) discard;
@@ -679,7 +679,7 @@ ${D.FPWreckFire ? D.FPWreckFire.PARS : ''}${D.FPBlastFire ? D.FPBlastFire.PARS :
             if (p.gunSmoke) { GUNSMOKE.put(p, m++, arr); continue; }
             if (p.airBurst) { BURST.put(p, m++, arr); continue; }
             if (p.column) { COLUMN.put(p, m++, arr); continue; }
-            if (p.spice) { SPICE.put(p, m++, arr); continue; }
+            if (p.spice) { (p.airGather ? D.AirGather : SPICE).put(p, m++, arr); continue; }
             if (p.stack) { STACK.put(p, m++, arr); continue; }
             if (p.trail) { TRAIL.put(p, m++, arr); continue; }
             if (p.dust) { WAKE.put(p, m++, arr); continue; }
@@ -2814,7 +2814,7 @@ const DUST = [0.75, 0.52, 0.32];
           airBase = host;
           smoke.oldVent = false;
           if (host) { host.wind = windV; host.budget = budget; host.sun = smoke.U.sunCol.value; }
-          else { let n = 0; for (const f of smoke.flames) if (!f.stack && !f.dust) smoke.flames[n++] = f; smoke.flames.length = n; }
+          else { let n = 0; for (const f of smoke.flames) if (!f.stack && !f.dust && !f.airGather) smoke.flames[n++] = f; smoke.flames.length = n; }
           return true;
         },
         /** js/fp/airhurt.js: plumes seen from the ornithopter, drawn among the smoke. */
@@ -3558,7 +3558,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (columns && columns.busy) { if (columnOn()) columns.update(dt, cam); else columns.clear(); }
           if (stacks && stacks.busy) { if (plumeOn() && !D.FPStacks.off) stacks.update(dt, cam); else stacks.clear(); }
           if (airPlume && K.air && !K.on && api.airPlume()) { smoke.U.plumeTex.value = PLUME.tex; smoke.U.plumeFire.value = PLUME.fireTex; smoke.oldTank = !!airPlume.old; airPlume.update(dt, cam, smoke.flames); }
-          if (airBase && K.air && !K.on && api.airBase()) { smoke.U.dustTex.value = WAKE.tex; airBase.update(dt, cam, smoke.flames); smoke.oldVent = !!airBase.old; }
+          if (airBase && K.air && !K.on && api.airBase()) { smoke.U.dustTex.value = WAKE.tex; if (SPICE && D.AirGather && TRAIL.tex) smoke.U.trailTex.value = TRAIL.tex; airBase.update(dt, cam, smoke.flames); smoke.oldVent = !!airBase.old; }
           if (airDust && K.air && !K.on && api.airDust()) { smoke.U.dustTex.value = WAKE.tex; airDust.update(dt, cam, smoke.flames); smoke.oldWake = !!airDust.old; }
           if (airBurst && airBurst.busy && smoke.gun && K.air && !K.on) { smoke.U.dustTex.value = WAKE.tex; airBurst.update(dt, cam, smoke.flames); }
           if (gunSmoke && gunSmoke.on) { smoke.U.dustTex.value = WAKE.tex; gunSmoke.update(dt, cam, smoke.flames); }

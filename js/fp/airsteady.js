@@ -169,7 +169,7 @@ float lodCell(vec2 p) {
   function seek() {
     const g = C.units;
     if (!g) return;
-    for (const o of g.children) if (o.isInstancedMesh && o.instanceColor && o.material.userData && o.material.userData.sideBand) { prepare(o); C.sought = true; return; }
+    for (const o of g.children) if (o.isInstancedMesh && o.instanceColor && o.material.userData && o.material.userData.sideBand && !o.material.userData.airGather) { prepare(o); C.sought = true; return; }
   }
 
   const ready = (b) => { const W = warm[kindOf(meshOf(b).material)]; return !!W && W.ok; };
@@ -355,6 +355,7 @@ float lodCell(vec2 p) {
       if (D.AirField && D.AirField.probe) prepare(D.AirField.probe());
       if (D.AirWorks && D.AirWorks.probe) prepareBuilt(D.AirWorks.probe());
     },
+    prepare: (src) => { if (C) prepare(src); },
     /** For a living vehicle of cmdunits.js. */
     hull(crowd, N, hurt, dt) {
       if (!C || api.off) return null;
