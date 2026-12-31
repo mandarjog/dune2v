@@ -588,6 +588,7 @@
     };
     if (D.FPDetail) D.FPDetail.occlusion(ao);
     if (D.FPFarFolk) D.FPFarFolk.occlusion(ao);
+    if (D.FPCraterRide) D.FPCraterRide.occlusion(ao);
     composer.addPass(ao);
     const bloom = new A.UnrealBloomPass(new THREE.Vector2(256, 256), 0.4, 0.45, 2.2), output = new A.OutputPass();
     foldBloomIntoOutput(bloom, output);
@@ -1572,6 +1573,7 @@
     v.obj.position.y = y + r.hull.y;
     v.obj.rotation.x = v.tilt + r.hull.pitch;
     v.obj.rotation.z += r.hull.roll;
+    if (D.FPCraterRide) D.FPCraterRide.hull(v, dt, x, z);
     if (D.FPJolt) D.FPJolt.frame(game, v, u, dt, st.look);
   }
 
@@ -1693,6 +1695,7 @@
 
   function clearRemains() {
     if (D.FPAftermath) D.FPAftermath.leave(game, remains);
+    if (D.FPCraterRide && D.FPCraterRide.on) D.FPCraterRide.frame(false);
     for (const r of remains) scene.remove(r.v.obj);
     remains.length = 0;
     if (D.FPWrecks) D.FPWrecks.clear();
@@ -1736,12 +1739,13 @@
       v.obj.rotation.x -= Math.random() * 0.05;
       r.y -= v.info.height * 0.12;
       pos.y = r.y;
+      if (D.FPCraterRide) D.FPCraterRide.wreck(r);
       // Flames come out over the engine and along the deck.
       v.obj.updateMatrixWorld(true);
       const sc = v.obj.scale.x;
       r.spots = [[0, v.info.height * 0.72, v.info.len * 0.15], [v.info.half * 0.4, v.info.height * 0.6, -v.info.len * 0.15]].map((s) => new THREE.Vector3(...s).divideScalar(sc).applyMatrix4(v.obj.matrixWorld));
       r.bang = 1.5 + Math.random() * 4;
-      if (!cmd && D.FPHulk) try { D.FPHulk.make(THREE, v.obj, (x, z) => terrain.heightAt(x, z), u.id); } catch (e) { console.warn('wreck damage skipped', e); }
+      if (!cmd && D.FPHulk) try { D.FPHulk.make(THREE, v.obj, r.craterRide && D.FPCraterRide && D.FPCraterRide.on ? D.FPCraterRide.ground : (x, z) => terrain.heightAt(x, z), u.id); } catch (e) { console.warn('wreck damage skipped', e); }
       if (!cmd && !st.flight && D.FPBurnGround) D.FPBurnGround.wreck(r);
     }
     remains.push(r);
@@ -1930,6 +1934,7 @@
     const cx = camera.position.x;
     const cz = camera.position.z;
     const squadIds = new Set(st.squad);
+    if (D.FPCraterRide) D.FPCraterRide.frame(!!me && !cmd && !st.flight, game, dt, terrain, camera.position, remains);
     if (!cmd && !st.flight && D.FPWounds) D.FPWounds.watch(game, dt);
     if (!cmd && !st.flight && D.FPFarFolk) D.FPFarFolk.frame(THREE, camera, units, st.zoom, dt);
     for (const u of game.units) {
@@ -1993,7 +1998,7 @@
       if (!v.info.infantry && !cmd && !isMe && speed01 > 0.05) bob = Math.sin(v.walk * 1.7) * 0.03 * speed01;
       v.obj.position.set(x, y + bob, z);
       v.obj.rotation.y = F().yaw(v.hull);
-      if (drive && me && !cmd && D.FPRide.seatHull) D.FPRide.seatHull(v, dt, x, z, v.apron || terrain.heightAt, D.Combat.isImmobile(u) ? (u.id % 2 ? 0.06 : -0.06) : 0);
+      if (drive && me && !cmd && D.FPRide.seatHull) { D.FPRide.seatHull(v, dt, x, z, v.apron || terrain.heightAt, D.Combat.isImmobile(u) ? (u.id % 2 ? 0.06 : -0.06) : 0); if (D.FPCraterRide) D.FPCraterRide.hull(v, dt, x, z); }
       else if (drive && cmd && cmd.air && D.AirRide && D.AirRide.pose(game, v, dt, x, z, terrain.heightAt, units, buildings, dist)) {}
       else if (!v.info.infantry && (dist < 160 || (cmd && cmd.air && dist < 1e5)) && !(cmd && v.still && speed01 < 0.01)) {
         const t = groundTilt(x, z, v.hull, v.info.len);
@@ -2108,6 +2113,7 @@
       }
     }
     if (D.FPAftermath && me && !cmd && !st.flight) D.FPAftermath.frame(game, me, dt);
+    if (D.FPCraterRide) D.FPCraterRide.end(remains, dt);
     updateRemains(dt);
     if (D.FPWrecks) D.FPWrecks.sync(game, !cmd && st.active && !st.flight ? me : null, remains);
   }
@@ -2490,6 +2496,7 @@
     camera.position.set(x + (Math.random() - 0.5) * sh, y + (Math.random() - 0.5) * sh, z);
     camera.rotation.set(st.pitch + st.recoil * 0.01, F().yaw(st.look), 0);
     camera.updateMatrixWorld();
+    if (D.FPCraterRide) D.FPCraterRide.camera(v, camera, 'chase', st.zoom, st.look);
     if (v.jolt) D.FPJolt.camera(v, camera, 'chase', 1, st.look);
     st.rayFrom = c.dist * k * Math.cos(st.pitch);
   }
@@ -2551,13 +2558,14 @@
     camera.rotation.x = pitch + (st.recoil * 0.025) / st.zoom + v.tilt * 0.25 * Math.cos(F().angleDiff(v.hull, st.look)) + ride.cam.pitch / st.zoom;
     camera.rotation.z = v.roll * 0.2 + ride.cam.roll;
     camera.updateMatrixWorld();
+    const cr = D.FPCraterRide && D.FPCraterRide.on ? D.FPCraterRide.camera(v, camera, inside ? 'cabin' : 'seat', st.zoom, look) : null;
     const jolt = v.jolt ? D.FPJolt.camera(v, camera, inside ? 'cabin' : 'seat', st.zoom, look) : { pitch: 0, kick: 0, nod: 0, lean: 0 };
     if (inside) {
       // Daylight through the port lends the steel a little of its color.
       const c = mood.sun, grey = (c[0] + c[1] + c[2]) / 3, wx = D.Weather.forGame(game), dim = 1 - wx.storm * 0.25 - wx.rain * 0.3 + wx.flash * 0.4 - st.hurt * 0.3;
       cabin.update(camera, {
-        hull: v.hull - st.steady, look, pitch: camera.rotation.x - (st.recoil * 0.025) / st.zoom - ride.cam.pitch / st.zoom - jolt.pitch, roll: v.roll * 0.8 + ride.cam.roll,
-        nod: ride.cab.pitch + jolt.nod, lean: ride.cab.roll + jolt.lean, kick: st.recoil + st.shake * 0.4 + jolt.kick,
+        hull: v.hull - st.steady, look, pitch: camera.rotation.x - (st.recoil * 0.025) / st.zoom - ride.cam.pitch / st.zoom - jolt.pitch - (cr ? cr.pitch : 0), roll: v.roll * 0.8 + ride.cam.roll,
+        nod: ride.cab.pitch + jolt.nod + (cr ? cr.nod : 0), lean: ride.cab.roll + jolt.lean + (cr ? cr.lean : 0), kick: st.recoil + st.shake * 0.4 + jolt.kick,
         light: c.map((k) => (0.7 + 0.3 * (k / grey)) * dim), exposure: renderer.toneMappingExposure,
       }, dt);
     }

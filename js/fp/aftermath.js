@@ -906,6 +906,7 @@
         const still = !(r.scorch && r.scorch.moving);
         w.pose = { x: o.position.x, z: o.position.z, y: r.y, rx: rest ? rest.x : o.rotation.x, rz: rest ? rest.z : o.rotation.z,
           mounts: still && o.broken ? r.v.parts.mounts.map((m) => ({ order: m.t.rotation.order, tp: m.t.position.toArray(), tr: [m.t.rotation.x, m.t.rotation.y, m.t.rotation.z], gr: [m.gun.rotation.x, m.gun.rotation.y, m.gun.rotation.z] })) : null };
+        if (r.craterRide && D.FPCraterRide) D.FPCraterRide.forget(r, w.pose);
       }
     }
     // One that has gone from the view stays gone.

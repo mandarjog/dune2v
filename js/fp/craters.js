@@ -600,7 +600,7 @@
           form[v * 4] = st; form[v * 4 + 1] = mir; form[v * 4 + 2] = n; form[v * 4 + 3] = r;
         }
         for (const at of attrs) { at.addUpdateRange(n * V * at.itemSize, V * at.itemSize); at.needsUpdate = true; }
-        const me = { x, z, r, st, mir, c, s, kind, t: born, n: laid, k: 0, d: 0, over: [] };
+        const me = { x, z, r, st, mir, c, s, kind, t: born, n: laid, k: 0, d: 0, over: [], w1, w2, wa };
         const rim = r * (kind >= KINDS.length ? D.FPBlastMark.rim(kind) : KINDS[kind].R * (KINDS[kind].rock ? 1.6 : 1));
         for (let o = 0; o < MAX; o++) {
           const old = spots[o];
@@ -646,6 +646,7 @@
         wipe(null);
       },
     };
+    Object.defineProperty(api, 'live', { value: { spots, turn, cutData, U, mesh, MAX, LIFE, V, CUTS } });
     return api;
   }
 
