@@ -291,14 +291,16 @@
         sh.uniforms.tCast = { value: X.bldgcast.nor };
         sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 aRoof; varying vec3 vRoof;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvRoof = aRoof;');
         sh.fragmentShader = s;
+        if (D.AirUsed) D.AirUsed.patch(sh, U.kind, key === 'surf-slab', m);
         if (D.AirSlabs) D.AirSlabs.patch(sh, key, m);
         if (D.AirFacade) D.AirFacade.patch(sh, U.kind, key === 'surf-slab');
         if (D.AirWreck) sh.fragmentShader = D.AirWreck.patch(sh.fragmentShader, U.kind, sh);
         if (D.AirShade) sh.fragmentShader = D.AirShade.building(sh.fragmentShader, sh);
       };
-      m.customProgramCacheKey = () => key + '-air' + (D.AirSlabs ? D.AirSlabs.key() : '');
+      m.customProgramCacheKey = () => key + '-air' + (D.AirSlabs ? D.AirSlabs.key() : '') + (D.AirUsed ? D.AirUsed.key() : '');
       D.FPScars.guard(m);
       if (D.AirSlabs) D.AirSlabs.guard(m, key);
+      if (D.AirUsed) D.AirUsed.guard(m);
     }
     skins.set(src, m);
     skins.set(m, m); // already a flight copy, as on a site (js/fp/airsite.js)
@@ -890,7 +892,8 @@
       stats.built++; stats.ms += ms; stats.worst = Math.max(stats.worst, ms); stats.tris += V.tris;
       return V;
     }
-    const C = paints(L), K = new Kit(L), M = L.mats;
+    const C = paints(L), K = new Kit(L), M = L.mats, own = variant >= VARIANTS && D.AirUsed ? D.AirUsed.kit(L, variant) : null;
+    if (own) own.paint(C);
     let hsh = 11; for (const ch of L.type) hsh = (hsh * 31 + ch.charCodeAt(0)) % 9973;
     const R = rng(hsh * 7 + variant * 131 + 3);
     const V = { swap: [], gear: [], cut: null };
@@ -907,7 +910,7 @@
       const g = body.children[0].geometry;
       if (!g.boundingBox) g.computeBoundingBox();
       const bb = g.boundingBox, J = new Kit(L, u.y);
-      if (L.funnels.length) rotor(J, C, 2.45, 6, 0.6);
+      if (L.funnels.length) rotor(J, C, 2.45, own ? own.blades : 6, 0.6);
       else {
         const r = Math.max(bb.max.x, bb.max.z);
         rotor(J, C, r, 6, 0.12);
@@ -930,9 +933,11 @@
     for (const B of L.blocks) {
       coping(K, C, B);
       if (factory) continue;
+      if (own && B === L.blocks[0]) own.room(blocks);
       // Only what rises from the deck itself is in the way.
       const y = BASE + B.bh + 0.2;
-      yield* furnish(K, C, L, B, yield* raising(L, src, y + 0.12, y + 2.2), R, blocks, variant);
+      if (own) yield* own.furnish({ floorOf, frame, ITEMS }, K, C, B, yield* raising(L, src, y + 0.12, y + 2.2), R, blocks);
+      else yield* furnish(K, C, L, B, yield* raising(L, src, y + 0.12, y + 2.2), R, blocks, variant);
     }
     yield;
 
@@ -943,7 +948,7 @@
       for (const { x, y, z } of L.funnels) {
         const trim = { m: M.barmor || M.armor, c: L.P.trim.c };
         K.lathe(trim, x, y + 6.6, z, [[3.27, 0.4], [3.2, 0.5], [2.95, 0.5], [2.9, 0.3]], 28);
-        const lining = { m: M.bsteel, c: L.P.clad.c.clone().lerp(C.steel.c, 0.5), shade: (q) => 0.15 + 0.55 * Math.max(0, Math.min(1, (q[1] - y - 2) / 5)) };
+        const lining = { m: M.bsteel, c: L.P.clad.c.clone().lerp(C.steel.c, own && own.lining ? own.lining : 0.5), shade: (q) => 0.15 + 0.55 * Math.max(0, Math.min(1, (q[1] - y - 2) / 5)) };
         K.lathe(lining, x, y, z, [[2.97, 6.95], [1.97, 4.5], [1.47, 2.0]], 28);
         K.post(C.iron, x, y + 2, z, 4.0, 0.3, 0.3, 10);
         for (let i = 0; i < 3; i++) {
@@ -992,7 +997,9 @@
     }
 
     // Domes: raised seams, a crown walkway and catwalks between neighbours.
-    for (const S of L.silos) {
+    const fitted = own && own.fit(K, C, R);
+    if (own) yield;
+    for (const S of fitted ? [] : L.silos) {
       const { r, h, x, z } = S, top = BASE + h;
       const dome = (a, t, lift = 0.04) => [x + Math.cos(a) * Math.cos(t) * (r + lift), top + Math.sin(t) * (r * 0.5 + lift), z + Math.sin(a) * Math.cos(t) * (r + lift)];
       K.lathe(C.steel, x, top, z, [[r + 0.14, -0.12], [r + 0.14, 0.02], [r - 0.05, 0.1]], 28);
@@ -1055,7 +1062,7 @@
     yield;
     const roof = yield* baking(L, yield* raising(L, lists));
     yield;
-    const face = D.AirFacade ? D.AirFacade.add(L, variant, K) : null;
+    const face = D.AirFacade ? D.AirFacade.add(L, own ? own.face : variant, K) : null;
     yield;
     for (const o of L.body.children) {
       const B = K.out.get(o.material), crude = L.crane && o.geometry.userData.crude;
@@ -1063,6 +1070,7 @@
       V.swap.push(B || cut || (roof && o.geometry.attributes.bPart) ? merge(o.geometry, B, cut, roof) : null);
       yield;
     }
+    if (own) { V.tris = K.n / 3; own.tag(THREE, V, merge); }
     if (face) D.AirFacade.finish(L, V, face);
     V.tris = K.n / 3;
     const ms = took();
@@ -1101,11 +1109,26 @@
     return S;
   }
 
-  const variantOf = (b) => (D.AirWorks && D.AirWorks.has(b.type) ? (b.id * 7 + 1) % D.AirWorks.VARIANTS : (b.id * 5 + 1) % VARIANTS);
+  const oldOf = (b) => (D.AirWorks && D.AirWorks.has(b.type) ? (b.id * 7 + 1) % D.AirWorks.VARIANTS : (b.id * 5 + 1) % VARIANTS);
+  const usedOf = (b) => (D.AirUsed ? D.AirUsed.variant(b) : -1);
+  const variantOf = (b, L) => {
+    const k = usedOf(b);
+    if (k < 0) return oldOf(b);
+    // The last places in the roof atlas are kept for the looks every building had.
+    if (slots < COLS * COLS - 12) return k;
+    const list = listOf(L), half = begun.get(L);
+    if (list[k] !== undefined || (half && half[k])) return k;
+    const had = [];
+    for (let i = VARIANTS; i < list.length; i++) if (list[i]) had.push(i);
+    return had.length ? had[k % had.length] : oldOf(b);
+  };
+  const faceOf = (k) => (k >= VARIANTS && D.AirUsed ? (k - VARIANTS) % VARIANTS : k);
+  let seed = 7;
+  const ownRandom = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
   const listOf = (L) => { let list = made.get(L); if (!list) made.set(L, (list = [])); return list; };
   // Elevations of the walls lie in rows of their own past the roofs (js/fp/airfacade.js).
   const walls = { atlas: roofAtlas, cell: CELL, reserve: (n) => (COLS * COLS + spare + n > COLS * rows ? -1 : (spare += n, COLS * COLS + spare - n)) };
-  const ready = (L, k) => !D.AirFacade || works(L) || (D.AirFacade.host(THREE, walls), D.AirFacade.prepare(L, k, 1.5));
+  const ready = (L, k) => !D.AirFacade || works(L) || (D.AirFacade.host(THREE, walls), D.AirFacade.prepare(L, works(L) ? k : faceOf(k), 1.5));
   // Layouts under way, begun ahead of a flight or wanted at once.
   const begun = new WeakMap();
   /** Carry on with a layout for about `ms`. True once it is finished. */
@@ -1117,17 +1140,50 @@
     if (!J) { J = list[k] = { ms: 0, t0: 0, v: null }; J.job = build(L, obj, k, () => J.ms + performance.now() - J.t0); }
     if (!J.job) return true;
     J.t0 = performance.now();
+    const own = k >= VARIANTS && D.AirUsed && !works(L), rnd = Math.random;
+    if (own) Math.random = ownRandom;
     try {
       for (;;) {
         const s = J.job.next();
         if (s.done) { J.v = s.value; break; }
         if (performance.now() - J.t0 > ms) { J.ms += performance.now() - J.t0; return false; }
       }
-    } catch (e) { console.warn('roofs skipped', e); J.v = null; }
+    } catch (e) { console.warn('roofs skipped', e); J.v = null; if (own) D.AirUsed.fail(e); }
+    finally { if (own) Math.random = rnd; }
     J.job = null;
     return true;
   }
   const make = (L, obj, k) => { carry(L, obj, k, Infinity); const list = begun.get(L), V = list[k].v; list[k] = null; return V; };
+  /** The layout b wears. The old one is laid out first, as it was, and stands in for a look that failed. */
+  function lay(L, b, obj) {
+    const list = listOf(L), k = variantOf(b, L), o = oldOf(b);
+    if (list[o] === undefined) list[o] = make(L, obj, o);
+    if (list[k] === undefined) list[k] = make(L, obj, k);
+    return list[k] || list[o];
+  }
+  const old = (S) => { const list = listOf(S.L), o = oldOf(S.b); if (list[o] === undefined) list[o] = make(S.L, S.obj, o); return list[o]; };
+  function redress(v, S, V) {
+    const body = S.obj.children.find((c) => c.name === 'body'), swap = new Map();
+    if ('V' in S) S.V = V;
+    if (V) {
+      body.children.forEach((o, i) => { if (V.swap[i]) swap.set(o, V.swap[i]); });
+      for (const G of V.gear) { let o = S.obj; for (const i of G.path) o = o && o.children[i]; if (o) swap.set(o, G.g); }
+    }
+    for (const e of S.list) {
+      if (e.extra) continue;
+      e.g1 = swap.get(e.o) || e.g0;
+      delete e.g3; delete e.g4;
+      if (S.on) e.o.geometry = e.g1;
+    }
+    const A = v.airWreck;
+    if (A && A.fit) {
+      for (const F of A.fit) if (F.own) F.own.dispose();
+      A.fit = A.holes.length ? S.list.filter((e) => e.o.parent === body && e.g1.userData.added && !e.g1.index).map((e) => ({ e, g: null, own: null })) : [];
+      A.mask = -1; A.rev = -1;
+      if (D.AirWreck && D.AirWreck.sync) D.AirWreck.sync(THREE, S.b, v);
+    }
+  }
+  const host = { old, redress, lay };
 
   const api = {
     stats, off: false, ungate,
@@ -1141,7 +1197,8 @@
       if (b.buildProgress < 1 || v.site || (D.FPScars && !v.worn)) return;
       const L = D.FPModels.layout && D.FPModels.layout(v.obj);
       if (!L) { v.airRoof = null; return; }
-      const list = listOf(L), k = variantOf(b);
+      if (D.AirUsed) D.AirUsed.know(game, true);
+      const list = listOf(L), k = variantOf(b, L);
       if (list[k] === undefined) {
         // Freely as the flight opens, a little each frame after.
         const now = performance.now();
@@ -1149,14 +1206,19 @@
         if (now - frameAt > 12) (frameAt = now), (spent = 0);
         if (spent > (now - opened < 1500 ? 60 : 4)) return;
         if (now - opened >= 1500 && !ready(L, k)) { spent += performance.now() - now; return; }
-        list[k] = make(L, v.obj, k);
+        lay(L, b, v.obj);
         spent += performance.now() - now;
       }
-      attach(v, list[k]);
+      const V = lay(L, b, v.obj), S = attach(v, V);
+      if (D.AirUsed && D.AirUsed.has(b.type)) {
+        S.L = L; S.b = b; S.obj = v.obj; S.used = V && V.used !== undefined ? V : null; S.usedOn = !!S.used;
+        D.AirUsed.host(host); D.AirUsed.wore(v);
+      }
     },
     /** Prepare what buildings still out of sight will wear, one model a frame, so none changes as it comes into view. */
     tend(three, game, views) {
       THREE = three;
+      if (D.AirUsed) D.AirUsed.tend(game);
       if (D.AirSlabs) D.AirSlabs.tend();
       if (game !== lastGame) (lastGame = game), (opened = performance.now()), (next = 0);
       const now = performance.now();
@@ -1167,10 +1229,10 @@
         if (!v || v.airRoof !== undefined || b.type === 'concrete' || b.buildProgress < 1) continue;
         const L = D.FPModels.layout && D.FPModels.layout(v.obj);
         if (!L) continue;
-        const list = listOf(L), k = variantOf(b);
+        const list = listOf(L), k = variantOf(b, L);
         if (list[k] !== undefined) continue;
         if (!ready(L, k)) { next = 0; return; }
-        list[k] = make(L, v.obj, k);
+        lay(L, b, v.obj);
         next = 0;
         return;
       }
@@ -1180,17 +1242,16 @@
       THREE = three;
       const L = D.FPModels.layout && D.FPModels.layout(obj);
       if (!L) return null;
-      const list = listOf(L), k = variantOf(b);
-      if (list[k] === undefined) list[k] = make(L, obj, k);
-      return list[k];
+      return lay(L, b, obj);
     },
     /** Work ahead of a flight on the walls and roofs a building will wear (js/fp/airahead.js). True once nothing is left to do. */
     prepare(three, b, obj, ms) {
       THREE = three;
       const L = obj && D.FPModels.layout && D.FPModels.layout(obj);
       if (!L) return true;
-      const k = variantOf(b);
+      let k = variantOf(b, L);
       if (listOf(L)[k] !== undefined) return true;
+      if (k !== oldOf(b) && listOf(L)[oldOf(b)] === undefined) k = oldOf(b);
       const t0 = performance.now(), half = begun.get(L);
       if (!(half && half[k])) {
         if (works(L)) {
@@ -1198,7 +1259,7 @@
           if (D.FPModels.prepareNumbers && D.FPNumbers && !D.FPModels.prepareNumbers(L.type, 'player', Math.round(L.w / T), Math.round(L.d / T), ms)) return false;
         } else if (D.AirFacade && !D.AirFacade.off && D.AirFacade.has(L.type)) {
           D.AirFacade.host(THREE, walls);
-          if (!D.AirFacade.prepare(L, k, ms)) return false;
+          if (!D.AirFacade.prepare(L, works(L) ? k : faceOf(k), ms)) return false;
         }
         if (api.off) return true;
       }
@@ -1206,7 +1267,8 @@
       if (left <= 0 && ms > 0) return false;
       if (!carry(L, obj, k, left)) return false;
       listOf(L)[k] = make(L, obj, k);
-      return true;
+      if (listOf(L)[variantOf(b, L)] !== undefined) return true;
+      return ms === Infinity && api.prepare(three, b, obj, ms);
     },
     /** Give every building back its shared look. */
     leave() {
@@ -1214,6 +1276,7 @@
       live = new Set();
       lastGame = null, next = 0;
       if (D.AirSlabs) D.AirSlabs.leave();
+      if (D.AirUsed) D.AirUsed.leave();
     },
     /** For comparison. */
     toggle(on) { api.off = !on; for (const v of live) wear(v.airRoof, on && v.obj.parent === v.airRoof.home); },

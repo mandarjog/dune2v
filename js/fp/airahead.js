@@ -140,7 +140,7 @@
 
   // ---------- before takeoff ----------
   const IDLE = 2; // ms of work per frame of the command view
-  const WALLS = 24; // most layouts prepared ahead per session
+  const WALLS = 32; // most layouts prepared ahead per session
   const FAILS = 8; // failed steps after which preparing before takeoff stops
   let B = null, walled = 0;
   const before = { ms: 0, worst: 0, slices: 0, hulls: 0, walls: 0, maps: 0, links: 0, depths: 0, looked: 0, failed: 0 };
@@ -351,6 +351,7 @@
     const W = B.world, Sh = D.AirShade, Fi = D.AirFight, Si = D.AirSite, Fd = D.AirField, g = B.game;
     askMaps();
     const Wr = D.AirWreck;
+    if (D.AirUsed && !D.AirUsed.ready()) out.push(() => D.AirUsed.prepare());
     if (D.AirSlabs && !D.AirSlabs.ready()) out.push((ms) => { const end = performance.now() + Math.min(ms, 1); return D.AirSlabs.prepare(end); });
     if (Wr && Wr.probe) out.push(() => { B.todo.splice(1, 0, ...links(Wr.probe(B.three))); return true; });
     if (Sh && Sh.prepare) out.push(then(() => (Sh.probe ? Sh.probe(W) : []), (ms) => !Sh.prepare || Sh.prepare(B.three, W, g, B.units, ms)));
@@ -376,6 +377,7 @@
 
   function waiting() {
     const out = [], F = D.AirForm, R = D.AirRoofs;
+    if (D.AirUsed) D.AirUsed.know(B.game);
     const kits = () => {
     if (D.AirGather && D.AirGather.chores && B.units) D.AirGather.chores(B.units, null, out, (list, fn) => then(list, fn));
     if (D.AirUnload && D.AirUnload.chores && B.buildings) D.AirUnload.chores(B.three, B.game, B.buildings, null, out, (list, fn) => then(list, fn));
