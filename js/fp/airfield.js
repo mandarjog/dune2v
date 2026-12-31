@@ -563,7 +563,7 @@
     if (!D.FPCraters) return null;
     const L = kit.light;
     const shared = Object.assign({ overhead: { value: 1 }, shade0: { value: null }, shade1: { value: null }, shadeM0: { value: new THREE.Matrix4() }, shadeM1: { value: new THREE.Matrix4() }, shadeK: { value: new THREE.Vector4() } }, L);
-    const pits = D.FPCraters.create(THREE, root, shared);
+    const pits = (D.AirBlast || D.FPCraters).create(THREE, root, shared);
     if (!pits) return null;
     const mesh = root.getObjectByName('craters');
     mesh.name = 'air-craters';
@@ -591,6 +591,7 @@
         shared.shade0.value = sun.shadow.map.texture; shared.shadeM0.value = sun.shadow.matrix; K4.x = 1; K4.z = sun.shadow.bias;
       } else K4.x = 0;
     };
+    if (pits.airBlast) pits.airBlast.dress();
     pits.prepare();
     return { pits, mesh, shared, U: mat.uniforms };
   }
@@ -606,7 +607,7 @@
     // A shell landing in a fresh crater adds nothing and would only use up the stock.
     for (const c of C.dug) if (C.time - c[3] < 20 && Math.hypot(c[0] - x, c[1] - z) < r * 0.4) return true;
     const under = C.surfaceAt ? C.surfaceAt(x, z) : 'sand';
-    own(() => P.pits.add(x, z, r, under === 'bedrock' ? 3 : under === 'pebbles' ? 2 : 0, C.ground));
+    own(() => (P.pits.airBlast && P.pits.airBlast.dig(x, z, r, under, C.ground)) || P.pits.add(x, z, r, under === 'bedrock' ? 3 : under === 'pebbles' ? 2 : 0, C.ground));
     C.dug.push([x, z, r, C.time]);
     if (C.dug.length > 48) C.dug.shift();
     stats.craters++;
@@ -934,6 +935,7 @@
         const G = ctx.terrain;
         C = Object.assign({ ground: G.heightAt, surfaceAt: G.surfaceAt, churnAt: G.churnAt, remains: [], time: 0, frame: 0, live: new Set(), fresh: [], alive: [], aliveN: 0, dug: [], wait: [], spare: 32, spareAt: 0, hooks: [], smudges: new Set() }, ctx);
         api.broken = false;
+        if (kit.craters && kit.craters.pits.airBlast) kit.craters.pits.airBlast.enter(C);
         for (const m of kit.probes) m.visible = true;
         root.visible = !api.off;
         C.scene.add(root);
@@ -976,7 +978,7 @@
       const M = kit.marks;
       M.list.fill(null); M.used = 0; M.geo.setDrawRange(0, 0); M.mesh.visible = false;
       for (const s of M.state) s.x = 0;
-      if (kit.craters) { kit.craters.pits.clear(); kit.craters.shared.shade0.value = null; }
+      if (kit.craters) { kit.craters.pits.clear(); kit.craters.shared.shade0.value = null; if (kit.craters.pits.airBlast) kit.craters.pits.airBlast.leave(); }
       root.removeFromParent();
       C = null;
     },

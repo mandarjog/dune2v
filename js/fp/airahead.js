@@ -234,6 +234,7 @@
     }
     if (Si && Si.prepare && Si.probe) out.push(then(Si.probe, () => !Si.prepare || Si.prepare(B.three, g)));
     if (Fd && Fd.prepare) out.push((ms) => Fd.prepare(ms));
+    if (D.AirBlast) out.push((ms) => D.AirBlast.prepare(B.three, ms, B.view && B.view.renderer));
     const Wk = D.AirWorks, St = D.AirSteady, Ru = D.AirRuts;
     if (Wk && Wk.prepare && Wk.probe) out.push(then(() => {
       const list = Wk.probe().map((o) => [o.geometry, o.material]);
