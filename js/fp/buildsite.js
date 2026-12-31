@@ -49,7 +49,15 @@
   };
 
   /** Sawn timber, tiling: r grain, g broad figure, b checks and knots. Grain runs along x. */
+  let woodJob = null;
   function woodTexture() {
+    if (!woodJob) woodJob = wooding();
+    let s;
+    do s = woodJob.next(); while (!s.done);
+    woodJob = null;
+    return s.value;
+  }
+  function* wooding() {
     const N = 256, data = new Uint8Array(N * N * 4);
     let s = 12345; const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
     const lattice = (nx, ny) => { const L = new Float32Array(nx * ny); for (let i = 0; i < L.length; i++) L[i] = rnd(); return (x, y) => {
@@ -60,6 +68,7 @@
     const warp = lattice(3, 4), warp2 = lattice(6, 8), fine = lattice(8, 128), fine2 = lattice(16, 64), broad = lattice(2, 6), check = lattice(5, 96), gate = lattice(4, 16);
     const knots = [[0.2, 0.3], [0.65, 0.75], [0.85, 0.15], [0.42, 0.9]];
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      if (i === 0 && !(j & 15)) yield;
       const x = i / N, y = j / N;
       let w = (warp(x, y) - 0.5) * 0.12 + (warp2(x, y) - 0.5) * 0.03, knot = 0;
       for (const [kx, ky] of knots) {
@@ -1969,6 +1978,20 @@
     },
     /** A stand-in whose shader js/fp/prelink.js compiles ahead. */
     probe(three) { THREE = three; try { return makeKit().probe; } catch (e) { return null; } },
+    /** Work towards probe() about `ms` at a time. True once it is ready. */
+    prepareProbe(three, ms) {
+      if (kit) return true;
+      THREE = three;
+      if (!woodJob) woodJob = wooding();
+      const end = performance.now() + ms;
+      let s;
+      do s = woodJob.next(); while (!s.done && performance.now() < end);
+      if (!s.done) return false;
+      const made = s.value;
+      woodJob = (function* () { return made; })();
+      try { makeKit(); } catch (e) { /* probe() reports it */ }
+      return true;
+    },
     clear() { for (const A of Array.from(sites)) A.free(); C = null; },
     count: () => sites.size,
     list: () => Array.from(sites),

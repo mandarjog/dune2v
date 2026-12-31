@@ -156,5 +156,5 @@
     }
   }
 
-  D.FPForesee = { stats, chores, prepareBakes, SPEC, forget() { models.clear(); } };
+  D.FPForesee = { stats, chores, prepareBakes, vehicle, site, SPEC, forget() { models.clear(); } };
 })(typeof window !== 'undefined' ? window : globalThis);

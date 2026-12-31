@@ -558,7 +558,13 @@
     /** Show the scatter for one ground-view frame. */
     show(THREE, scene, camera, sun, terrain, game) {
       if (!live || live.scene !== scene) { live = create(THREE, scene, camera, sun); live.scene = scene; }
+      if (!live.group.parent) scene.add(live.group);
       live.show(terrain, game);
+    },
+    /** The hidden meshes, made now if need be. */
+    probe(THREE, scene, camera, sun) {
+      if (!live || live.scene !== scene) { live = create(THREE, scene, camera, sun); live.scene = scene; live.group.removeFromParent(); }
+      return live.group;
     },
     hide() { if (live) live.hide(); },
     stonesNear(x, z, range, minR) { return live ? live.near(x, z, range, minR) : []; },

@@ -351,10 +351,13 @@
     survey();
     S.grade.uniforms.time.value = 0;
     S.grade.uniforms.hurt.value = 0;
+    if (D.FPTankAhead) D.FPTankAhead.prepareLookups(S, game);
     S.composer.render(d);
     frames++;
+    const fly0 = frames > 2 && D.FPTankAhead ? performance.now() : 0;
     if (frames === 2 && D.Flyover) D.Flyover.warm(S, game);
     else if (frames > 2 && D.Flyover && D.Flyover.tend) D.Flyover.tend(S, game);
+    if (fly0) D.FPTankAhead.tend(S, game, frames, performance.now() - fly0);
     if (frames === 3 && D.FP.command.later) D.FP.command.later({ over: ground, extra: rings });
     if (!loadMs) loadMs = performance.now() - started;
     // Trade resolution for frame rate if the machine struggles.

@@ -522,5 +522,5 @@
     };
   }
 
-  D.FPPlume = { VERT, PARS, FRAG, create, put, load, look, T, MOST, off: false, get tex() { return maps.smoke && maps.fire ? maps.smoke : null; }, get fireTex() { return maps.fire || null; }, reseed: (n) => { dice = n || 4139; } };
+  D.FPPlume = { VERT, PARS, FRAG, create, put, load, look, T, MOST, off: false, get asked() { return asked; }, get tex() { return maps.smoke && maps.fire ? maps.smoke : null; }, get fireTex() { return maps.fire || null; }, reseed: (n) => { dice = n || 4139; } };
 })(typeof window !== 'undefined' ? window : globalThis);

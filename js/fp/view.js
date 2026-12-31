@@ -3256,6 +3256,7 @@
       if (!D.Pilot.canPilot(game, u) || game.phase !== 'playing') return Promise.resolve(false);
       const wait = prepare(id, () => D.FP.enter(id));
       if (wait) return wait;
+      if (D.FPTankAhead) D.FPTankAhead.enter(game);
       if (!D.Pilot.enter(game, u)) return Promise.resolve(false);
       st.cockpit = false;
       st.chasing = D.FPControls.prefs.chase;
@@ -3704,6 +3705,7 @@
         return { THREE, scene, camera, renderer, composer, ao, sun, hemi, grade, backdrop, weather, fx, units, buildings, breeze, state: st, canvas: els.canvas, pass: composer.passes[0] };
       },
       mood: () => ({ mood, sunDir, k: moodK }),
+      ahead: () => (cmd && prelink.ahead ? { link: prelink.ahead, near: nearShadows.light, cabin, ring: els.targetRing, ringMat: els.ringMat, ringGeo: els.ringGeo } : null),
       later(S) {
         if (cmd && prelink.later) prelink.later(scene, Object.assign({ fx, game, weather: weather.group }, S));
       },

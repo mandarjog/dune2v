@@ -2635,6 +2635,7 @@
     run,
     release,
     numberSpots,
+    prepareNumbers: (obj, ms) => D.FPNumbers.prepare(obj.userData.key, obj.userData, spotSource(obj), ms),
     livery,
     init(three) {
       THREE = three;

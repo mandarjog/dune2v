@@ -145,5 +145,5 @@
     }
   }
 
-  D.FPBlastFire = { DECL_V, VERT, PARS, FRAG, load, cast, get tex() { return tex; } };
+  D.FPBlastFire = { DECL_V, VERT, PARS, FRAG, load, cast, get asked() { return asked; }, get tex() { return tex; } };
 })(typeof window !== 'undefined' ? window : globalThis);

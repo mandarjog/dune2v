@@ -632,6 +632,7 @@
     const burnt = () => (C.burnt && D.FPBurnGround && !D.FPBurnGround.off ? D.FPBurnGround.sys : null);
     kit = {
       THREE: o.THREE, fx,
+      bakes: { craters: C, ruts: o.marks && o.marks.deep },
       ahead() {
         if (asked0 || api.noAhead) return;
         asked0 = true;
@@ -951,6 +952,7 @@
     off: false, noAhead: false, noRuts: false, RUT_MOST, timing: false, T, stats, LIFE, KEEP, PITS, PIT_LIFE, LOG_WRECKS, LOG_PITS,
     watch, enter, frame, leave, lend, share, choose, choosePits, chooseTrails, erase, reset, heatAt,
     log: () => L,
+    bakes: () => (kit ? kit.bakes : null),
     count: () => ({ wrecks: L ? L.wrecks.length : 0, pits: L ? L.pits.length : 0, trail: L ? Math.min(TRAIL, L.laid) : 0 }),
   });
 })(typeof window !== 'undefined' ? window : globalThis);

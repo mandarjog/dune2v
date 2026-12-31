@@ -582,6 +582,7 @@
   D.FPDustTrail = {
     VERT, PARS, FRAG, put, load, create, crowd, T, GROUNDS, TRAILS, MOST, FAR,
     off: false,
+    get asked() { return asked; },
     /** For comparison: `plain` draws the older puffs while both kinds of dust go on. */
     plain: false,
     get tex() { return tex; },

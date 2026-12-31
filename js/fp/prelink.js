@@ -170,6 +170,21 @@
       const copies = new Map(); // decoded copies of queued pictures
       const lone = new WeakSet(); // pictures whose users are known
       let half = null; // such a picture part way up
+      const apartMaps = [], apartSeen = new WeakSet(); // pictures queued by js/fp/tankahead.js
+      let apartComing = 0, apartGen = 0, apartLinks = [];
+      const apartSentList = [];
+      /** Leave pictures not sent yet to the usual path, which must not wait for them. */
+      function apartDrop() {
+        apartGen++;
+        apartComing = 0;
+        for (const t of apartSentList.splice(0)) {
+          const bm = copies.get(t);
+          if (bm) { copies.delete(t); bm.close(); }
+          if (!renderer.properties.get(t).__webglTexture) seen.delete(t);
+          apartSeen.delete(t);
+        }
+        apartMaps.length = 0;
+      }
       // In three r170, asking a program for its uniforms is the first step of a draw
       // that waits for the link, and no GL state has been touched before it.
       function hook(p) {
@@ -316,19 +331,24 @@
           do {
             const [y, n] = H.list[H.i++];
             gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y);
-            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, H.bm.width, n, gl.RGBA, gl.UNSIGNED_BYTE, H.bm);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, H.bm.width, n, gl.RGBA, gl.UNSIGNED_BYTE, H.bm.data || H.bm);
           } while (all && H.i < H.list.length);
           gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
           if (H.i >= H.list.length && H.t.generateMipmaps) gl.generateMipmap(gl.TEXTURE_2D);
           renderer.state.unbindTexture();
           if (H.i < H.list.length) return;
         }
-        H.bm.close();
+        if (H.bm.close && !H.own) H.bm.close();
         half = null;
       }
 
       /** Should anything draw with a picture part way up, finish it first. */
       function guardDraw(camera, scene, geometry, material, object, group) {
+        if (half && half.apart) {
+          const U = renderer.properties.get(material).uniforms || {}, t = half.t;
+          if (material.map === t || material.normalMap === t || material.roughnessMap === t || material.aoMap === t || material.alphaMap === t) fill(true);
+          else for (const k in U) if (U[k] && U[k].value === t) { fill(true); break; }
+        }
         if (half && material.uniforms) {
           const U = material.uniforms;
           for (const k in U) if (U[k] && U[k].value === half.t) { fill(true); break; }
@@ -466,8 +486,10 @@
         // Unlit materials keep the program of the view they were first drawn in unless told.
         kept.scorch.material.needsUpdate = true;
         first.add(kept.scorch);
+        if (S.ahead) yield null;
         if (S.ground && S.buildings && D.FPBuildSite) { const s = D.FPBuildSite.probe(THREE); if (s) first.add(s); }
-        const flags = S.ground && jobScene.children.find((o) => o.name === 'pennants');
+        if (S.ahead) yield null;
+        const flags = S.ground && (S.scene || jobScene).children.find((o) => o.name === 'pennants');
         if (flags && flags.isInstancedMesh && !flags.visible) first.add(kept.flag || (kept.flag = one(flags)));
         if (S.ground) {
           // Lights of buildings out of sight: one of each kind, before any comes into view.
@@ -488,6 +510,7 @@
         }
         const v = S.unit;
         // A tank dropped into mid-battle is often under way already.
+        if (S.ahead) yield null;
         if (v && v.userData.nation && (!v.running || S.ground) && D.FPWW1.run) {
           const lod = v.children[0], hull = lod && lod.levels && lod.levels[0] && lod.levels[0].object;
           if (hull) {
@@ -504,14 +527,17 @@
                 first.add(stand(hull, kept.run));
               } else if (ran) v.running = ran;
             }
+            if (S.ahead) yield null;
             if (D.FPScorch && D.FPWreckFire) first.add(stand(hull, kept.hulk || (kept.hulk = D.FPArmor.material({ char: true }))));
           }
         }
+        if (S.ahead) yield null;
         if (v && S.ground && D.FPDetail) for (const s of D.FPDetail.warm(THREE, v, kept.run)) first.add(s);
         yield first;
         if (S.weather) yield S.weather;
         if (S.extra) yield S.extra;
         if (S.ground) {
+          if (S.ahead) yield null;
           const foot = footOf(game);
           if (foot) yield* men(foot);
           else menDue = !!(D.FPSoldiers && D.FPSoldiers.rig);
@@ -623,8 +649,11 @@
         later = [];
         if (wait > 0) return void wait--;
         // Look up uniforms of finished programs now, one a frame, rather than at first sight.
-        if (pending.length && (!pending[0].program || pending[0].isReady())) {
+        if (pending.length && (!pending[0].program || pending[0].isReady()) && !(D.FPTankAhead && D.FPTankAhead.linking())) {
           const p = pending.shift();
+          if (p.program) p.getUniforms();
+        } else if (!pending.length && apartLinks.length && (!apartLinks[0].program || apartLinks[0].isReady())) {
+          const p = apartLinks.shift();
           if (p.program) p.getUniforms();
         }
         if (half) return void fill(false);
@@ -682,7 +711,7 @@
           } catch (e) {
             job = null; // only an early start; the real thing still draws as before
             queue = []; later = []; pending = []; maps = []; trials = []; again = null;
-            if (half) { half.t.needsUpdate = true; half.bm.close(); half = null; }
+            if (half) { half.t.needsUpdate = true; if (half.bm.close && !half.own) half.bm.close(); half = null; }
           }
         }
         else if (side && scene !== jobScene && scene.isScene && D.CmdUnits.group() && D.CmdUnits.group().parent === scene) {
@@ -693,6 +722,7 @@
           }
         }
         else if (watchFor && scene === jobScene && !scene.overrideMaterial) {
+          if (apartLinks.length && (!apartLinks[0].program || apartLinks[0].isReady())) { const p = apartLinks.shift(); if (p.program) p.getUniforms(); }
           try {
             buildAhead(camera);
           } catch (e) {
@@ -712,11 +742,13 @@
       };
       const begin = (group) => {
         if (D.AirAhead && D.AirAhead.settle) D.AirAhead.settle();
+        if (D.FPTankAhead) D.FPTankAhead.settle();
         left = WALKS;
         ahead = group || null;
         job = jobScene = watchFor = side = null;
         drop(); menDue = false;
         if (half) fill(true);
+        apartDrop();
         later = []; trials = []; again = null;
       };
       /**
@@ -736,6 +768,91 @@
         idle = CHORE_LOOK;
         baking = !!(tending && D.FPForesee);
         bakeWait = 8;
+      };
+      /** What js/fp/tankahead.js needs to prepare the ground view from another view. */
+      const apart = (fn) => {
+        const held = pending;
+        pending = [];
+        try { return fn(); } finally { pending = held; }
+      };
+      begin.ahead = {
+        stand, one, kept,
+        warm: (scene, camera, roots) => apart(() => warm(scene, camera, roots)),
+        rehearse: (scene, camera, root) => apart(() => rehearse(scene, camera, root)),
+        /** Queue the links of `obj` drawn on its own, as a pass does. */
+        pass(obj, camera, target) {
+          const made = (linked = []);
+          const was = renderer.getRenderTarget(), auto = renderer.autoClear, sh = renderer.shadowMap.autoUpdate;
+          watch();
+          renderer.setRenderTarget(target);
+          renderer.autoClear = false;
+          renderer.shadowMap.autoUpdate = false;
+          walking = D.FPPrelink.walking = true;
+          renderer.renderBufferDirect = walkDraw;
+          try { render.call(renderer, obj, camera); } finally {
+            walking = D.FPPrelink.walking = false;
+            renderer.renderBufferDirect = draw;
+            linked = null;
+            renderer.autoClear = auto;
+            renderer.shadowMap.autoUpdate = sh;
+            renderer.setRenderTarget(was);
+          }
+          return made;
+        },
+        later: (S) => prepare(S),
+        fetch(t) {
+          if (!fresh(t) || apartSeen.has(t)) return;
+          apartSeen.add(t);
+          apartSentList.push(t);
+          seen.add(t);
+          const gen = apartGen;
+          const put = () => { if (gen !== apartGen) return; apartComing--; apartMaps.push(t); };
+          apartComing++;
+          const copy = bitmapOf(THREE, t);
+          if (copy) copy.then((bm) => { if (gen !== apartGen) { if (bm) bm.close(); return; } if (bm) copies.set(t, bm); put(); });
+          else if (t.image.decode) t.image.decode().catch(() => {}).then(put);
+          else put();
+        },
+        sending: () => apartMaps.length > 0 || !!(half && half.apart),
+        coming: () => apartComing > 0,
+        send() {
+          if (half) return fill(false);
+          while (apartMaps.length) {
+            const t = apartMaps.shift(), bm = copies.get(t);
+            const at = apartSentList.indexOf(t);
+            if (at >= 0) apartSentList.splice(at, 1);
+            if (renderer.properties.get(t).__webglTexture) { if (bm) { copies.delete(t); bm.close(); } continue; }
+            if (!bm) {
+              const i = t.image;
+              if (typeof ImageBitmap !== 'undefined' && i instanceof ImageBitmap && t.format === THREE.RGBAFormat && t.type === THREE.UnsignedByteType && !t.mipmaps.length &&
+                i.width * i.height >= LARGE && Math.max(i.width, i.height) <= renderer.capabilities.maxTextureSize &&
+                (t.colorSpace === THREE.NoColorSpace || t.colorSpace === THREE.SRGBColorSpace)) {
+                t.source.dataReady = false;
+                try { renderer.initTexture(t); } finally { t.source.dataReady = true; }
+                half = { t, bm: i, list: bands(i.width, i.height, LARGE >> 2), i: 0, apart: true, own: true };
+                return;
+              }
+              if (!t.isDataTexture || t.isData3DTexture || t.isDataArrayTexture || t.isCompressedTexture || t.flipY || t.premultiplyAlpha || t.mipmaps.length ||
+                t.format !== THREE.RGBAFormat || t.type !== THREE.UnsignedByteType || !(i.data instanceof Uint8Array) || i.width * i.height < LARGE >> 1 || i.data.length !== i.width * i.height * 4) return renderer.initTexture(t);
+              t.source.dataReady = false;
+              try { renderer.initTexture(t); } finally { t.source.dataReady = true; }
+              half = { t, bm: i, list: bands(i.width, i.height, LARGE >> 2), i: 0, apart: true };
+              return;
+            }
+            copies.delete(t);
+            if (Math.max(bm.width, bm.height) > renderer.capabilities.maxTextureSize) return (bm.close(), renderer.initTexture(t));
+            t.source.dataReady = false;
+            try { renderer.initTexture(t); } finally { t.source.dataReady = true; }
+            half = { t, bm, list: bands(bm.width, bm.height, LARGE >> 2), i: 0, apart: true };
+            return;
+          }
+        },
+        settle() { if (half) fill(true); },
+        hand(links) {
+          if (half) fill(true);
+          if (links) apartLinks = links.slice();
+          apartDrop();
+        },
       };
       return begin;
     },

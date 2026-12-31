@@ -505,21 +505,35 @@
             #endif
           }`;
   /** What terrain.js needs to press its ripples flat under ruts, or null. */
+  let groundJob = null;
   function ground(THREE, sand) {
-    if (groundKit !== undefined) return groundKit;
-    groundKit = null;
+    prepareGround(THREE, sand, Infinity);
+    return groundKit;
+  }
+  function prepareGround(THREE, sand, ms) {
+    if (groundKit !== undefined) return true;
+    if (!groundJob) groundJob = grounding(THREE, sand);
+    const end = performance.now() + ms;
+    while (!groundJob.next().done) if (performance.now() >= end) return false;
+    groundJob = null;
+    return true;
+  }
+  function* grounding(THREE, sand) {
     try {
       const a = sand && sand.diff && sand.diff.image, b = sand && sand.nor && sand.nor.image;
-      if (!a || !b || !a.width || typeof document === 'undefined' || !THREE.WebGLRenderTarget) return null;
+      if (!a || !b || !a.width || typeof document === 'undefined' || !THREE.WebGLRenderTarget) return (groundKit = null);
       const n = Math.min(1024, b.width), cv = document.createElement('canvas');
       cv.width = cv.height = n;
       const g = cv.getContext('2d', { willReadFrequently: true });
       g.drawImage(a, 0, 0, n, n); const A = g.getImageData(0, 0, n, n).data;
+      yield;
       g.drawImage(b, 0, 0, n, n); const B = g.getImageData(0, 0, n, n).data;
+      yield;
       const lin = new Float32Array(256);
       for (let i = 0; i < 256; i++) { const c = i / 255; lin[i] = c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }
       const out = new Uint8Array(n * n * 4);
       for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+        if (x === 0 && !(y & 31)) yield;
         const i = (y * n + x) * 4, o = ((n - 1 - y) * n + x) * 4;
         out[o] = B[i]; out[o + 1] = B[i + 1];
         out[o + 2] = byte(((lin[A[i]] + lin[A[i + 1]] + lin[A[i + 2]]) * 0.333) / 0.213 / 2); out[o + 3] = 255;
@@ -601,6 +615,7 @@
       if (live) { B[0] = x; B[1] = z; B[2] = 1 / span; B[3] = lens ? 1 + lens.k : 1; owner = true; }
     }
     return {
+      probe() { if (!flat) build(); return { flat, eye }; },
       hook() {
         let s = group; while (s.parent) s = s.parent;
         if (!groundKit || !s.isScene || s === scene) return;
@@ -660,15 +675,24 @@
     let next = null, asked = false; // what the stretch about to be laid carries
     const mask = masker(THREE, group, mesh, U, MAX);
     U.rMask = { value: 0 }; U.rLens = { value: 1 };
+    let timed = false;
     const api = {
       U,
       mask,
       tick() { mask.hook(); U.rMask.value = groundKit ? 1 : 0; },
       /** Bake ahead of the first rut. */
+      prepareAhead(ms) {
+        if (U.rA.value) return true;
+        if (!asked) asked2.push(api);
+        asked = true;
+        return api.prepareSlice(ms);
+      },
       prepare() {
         if (U.rA.value) return;
         if (!asked) asked2.push(api);
         asked = true;
+        if (timed) return;
+        timed = true;
         const step = () => {
           if (U.rA.value) return;
           if (!baked) {
@@ -765,7 +789,7 @@
     return api;
   }
 
-  D.FPRuts = { attach, bake, ground, groundU, prepareSlice(ms) {
+  D.FPRuts = { attach, bake, ground, prepareGround, groundU, prepareSlice(ms) {
       const end = performance.now() + ms;
       while (asked2.length) {
         if (!asked2[0].prepareSlice(Math.max(0, end - performance.now()))) return false;

@@ -661,7 +661,7 @@
       get ready() { return !!U.bgRelief.value; },
       count() { let n = 0; for (const c of marks) if (c && c.k * c.keep > 0) n++; return n; },
       prepare() { if (!begun) { begun = true; setTimeout(run, 150); } },
-      prepareSlice(ms) { if (!begun) return true; run(performance.now() + ms); return !!U.bgRelief.value; },
+      prepareSlice(ms, quiet) { if (!begun && !quiet) return true; run(performance.now() + ms); return !!U.bgRelief.value; },
       wait(r) { if (waiting.length < 32) waiting.push({ r, t: clock }); },
       /** A blast at (x, z) of size s. True if its mark on the ground is drawn here. */
       blast(x, z, s, ground, under) {
@@ -777,7 +777,7 @@
     MAX, KEEP, LIFE, T, U: groundU, off: false, plain: false, sys: null,
     host, create, bake, patch, fit, spreadAt, showAt,
     ready: () => !api.sys || api.sys.ready,
-    prepareSlice: (ms) => !api.sys || api.sys.prepareSlice(ms),
+    prepareSlice: (ms, quiet) => !api.sys || api.sys.prepareSlice(ms, quiet),
     /** A vehicle has just been left as a wreck; its blast follows in the same frame. */
     wreck(r) { if (api.sys && !api.off) api.sys.wait(r); },
   });

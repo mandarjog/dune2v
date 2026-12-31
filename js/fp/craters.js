@@ -88,7 +88,7 @@
       for (let i = 0; i < K.lumps; i++) {
         let a = r() * TAU;
         if (r() < push * 0.6) a = (r() - 0.5) * 3.2;
-        if (i % 30 === 29) yield 1;
+        if (i % 10 === 9) yield 1;
         const inside = i % 5 === 0;
         const e = inside ? r() * 0.75 : 0.92 + r() * r() * 1.15;
         const d = Math.min(0.88, R * e);
@@ -121,7 +121,7 @@
       }
       for (let y = 0; y < S; y++) {
         if (y % 48 === 47) yield;
-        else if (y % 8 === 7) yield 1;
+        else if (y % 4 === 3) yield 1;
         for (let x = 0; x < S; x++) {
           const i = y * S + x, px = ((x + 0.5) / S) * 2 - 1, py = ((y + 0.5) / S) * 2 - 1;
           const d0 = Math.sqrt(px * px + py * py), j = at0(x, y);
@@ -187,6 +187,7 @@
           const ca = Math.cos((dir / 8) * TAU), sa = Math.sin((dir / 8) * TAU), out = hor[dir >> 2];
           const off = STEPS.map((t) => [Math.round(ca * t), Math.round(sa * t), HS / 2 / Math.hypot(Math.round(ca * t), Math.round(sa * t))]);
           for (let y = 8; y < HS - 8; y++) for (let x = 8; x < HS - 8; x++) {
+            if (x === 8 && !(y & 15)) yield 1;
             const h0 = low[y * HS + x];
             let best = 0;
             for (let n = 0; n < 8; n++) {
@@ -203,12 +204,12 @@
       }
       for (let i = 0; i < S * S; i++) Hs[i] = H[i] - Hs[i];
       const Hc = Hs;
-      for (let y = 0; y < S; y++) { let s = 0; for (let x = -B; x <= B; x++) s += Hc[y * S + Math.max(0, x)]; for (let x = 0; x < S; x++) { tmp[y * S + x] = s / (2 * B + 1); s += Hc[y * S + Math.min(S - 1, x + B + 1)] - Hc[y * S + Math.max(0, x - B)]; } }
+      for (let y = 0; y < S; y++) { if (!(y & 31)) yield 1; let s = 0; for (let x = -B; x <= B; x++) s += Hc[y * S + Math.max(0, x)]; for (let x = 0; x < S; x++) { tmp[y * S + x] = s / (2 * B + 1); s += Hc[y * S + Math.min(S - 1, x + B + 1)] - Hc[y * S + Math.max(0, x - B)]; } }
       yield 1;
-      for (let x = 0; x < S; x++) { let s = 0; for (let y = -B; y <= B; y++) s += tmp[Math.max(0, y) * S + x]; for (let y = 0; y < S; y++) { blur[y * S + x] = s / (2 * B + 1); s += tmp[Math.min(S - 1, y + B + 1) * S + x] - tmp[Math.max(0, y - B) * S + x]; } }
+      for (let x = 0; x < S; x++) { if (!(x & 31)) yield 1; let s = 0; for (let y = -B; y <= B; y++) s += tmp[Math.max(0, y) * S + x]; for (let y = 0; y < S; y++) { blur[y * S + x] = s / (2 * B + 1); s += tmp[Math.min(S - 1, y + B + 1) * S + x] - tmp[Math.max(0, y - B) * S + x]; } }
       yield 1;
       for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
-        if (x === 0 && y % 64 === 63) yield 1;
+        if (x === 0 && y % 32 === 31) yield 1;
         const i = y * S + x, j = at0(x, y);
         const inb = x > 0 && y > 0 && x < S - 1 && y < S - 1;
         map[j] = enc(inb ? ((H[i + 1] - H[i - 1]) * S) / 4 : 0); map[j + 1] = enc(inb ? ((H[i + S] - H[i - S]) * S) / 4 : 0);
@@ -475,7 +476,7 @@
 
     let seed = 977;
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    let laid = 0, last = -1e9, begun = false, lastKind = -1;
+    let laid = 0, last = -1e9, begun = false, quiet = false, lastKind = -1;
     const spots = [], pits = D.FPTerrain && D.FPTerrain.pits;
     const ageOf = (c) => Math.max((U.time.value - c.t) / LIFE, 1 - (MAX - (laid - c.n)) / 12);
     const strength = (c) => turn[(c.n % MAX) * V * 4 + 3];
@@ -554,13 +555,20 @@
           else if (keep < turn[t + 3]) going.push([n, turn[t + 2], keep]);
         }
       },
-      prepare() { if (!begun) { begun = true; baking2.push(api); setTimeout(run, 100); if (blast) blast.prepare(); } },
+      prepare() { if (!begun) { begun = true; if (!quiet) baking2.push(api); setTimeout(run, 100); if (blast) blast.prepare(); } },
+      /** Bake without timers. True once done. */
+      prepareAhead(ms) {
+        if (!begun && !quiet) { quiet = true; baking2.push(api); }
+        return api.prepareSlice(ms);
+      },
       /** Carry on with that bake for about `ms`. True once it is done. */
       prepareSlice(ms) {
-        if (!begun) return true;
+        if (!begun && !quiet) return true;
         const end = performance.now() + ms;
-        while (!U.relief.value) { if (run(0) && performance.now() >= end) return false; }
-        return !blast || !blast.prepareSlice || blast.prepareSlice(Math.max(0, end - performance.now()));
+        let worked = false;
+        while (!U.relief.value) { worked = true; if (run(0) && performance.now() >= end) return false; }
+        if (worked && quiet && blast && !blast.ready) return false;
+        return !blast || !blast.prepareSlice || blast.prepareSlice(Math.max(0, end - performance.now()), quiet);
       },
       get ready() { return !!U.relief.value && (!blast || blast.ready); },
       /** `age`: seconds since it was dug, for one laid down again (js/fp/aftermath.js). */

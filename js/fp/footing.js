@@ -306,6 +306,18 @@
         dispose() { mesh.removeFromParent(); geo.dispose(); },
       };
     },
+    /** A stand-in for the banks of `terrain`. */
+    probe(THREE, terrain) {
+      let F = live.get(terrain);
+      if (F === undefined) live.set(terrain, (F = create(THREE, terrain)));
+      if (!F) return null;
+      const geo = new THREE.BufferGeometry();
+      for (const [name, , size] of ATTRS) geo.setAttribute(name, new THREE.BufferAttribute(new Float32Array(3 * size), size));
+      geo.setIndex([0, 1, 2]);
+      const s = new THREE.Mesh(geo, F.mesh.material);
+      s.receiveShadow = true;
+      return s;
+    },
     /** Keep the banks in step with the buildings standing on this ground. */
     sync(THREE, game, terrain, views) {
       let F = live.get(terrain);

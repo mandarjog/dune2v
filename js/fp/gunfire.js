@@ -508,5 +508,5 @@
     return { mesh, muzzle, hit, update, list, clear() { list.length = 0; geo.instanceCount = 0; } };
   }
 
-  D.FPGunfire = { create, load, rand, get tex() { return tex; }, strike, shellStrike, roundStrike, reseed: (n) => { dice = n || 4242; } };
+  D.FPGunfire = { create, load, rand, get asked() { return asked; }, get tex() { return tex; }, strike, shellStrike, roundStrike, reseed: (n) => { dice = n || 4242; } };
 })(typeof window !== 'undefined' ? window : globalThis);

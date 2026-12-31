@@ -184,7 +184,7 @@
       yield;
 
       for (let y = 0; y < S; y++) {
-        if (y % 12 === 11) yield;
+        if (y % 6 === 5) yield;
         for (let x = 0; x < S; x++) {
           const i = y * S + x, X = ((x + 0.5) / S) * 2 - 1, Y = ((y + 0.5) / S) * 2 - 1;
           const d0 = Math.sqrt(X * X + Y * Y);
@@ -266,13 +266,13 @@
       }
       // Contact shade where the surface lies below its surroundings.
       const R = 5;
-      for (let y = 0; y < S; y++) { let s = 0; for (let x = -R; x <= R; x++) s += H[y * S + Math.max(0, x)]; for (let x = 0; x < S; x++) { tmp[y * S + x] = s / (2 * R + 1); s += H[y * S + Math.min(S - 1, x + R + 1)] - H[y * S + Math.max(0, x - R)]; } }
+      for (let y = 0; y < S; y++) { if (!(y & 31)) yield; let s = 0; for (let x = -R; x <= R; x++) s += H[y * S + Math.max(0, x)]; for (let x = 0; x < S; x++) { tmp[y * S + x] = s / (2 * R + 1); s += H[y * S + Math.min(S - 1, x + R + 1)] - H[y * S + Math.max(0, x - R)]; } }
       yield;
-      for (let x = 0; x < S; x++) { let s = 0; for (let y = -R; y <= R; y++) s += tmp[Math.max(0, y) * S + x]; for (let y = 0; y < S; y++) { blur[y * S + x] = s / (2 * R + 1); s += tmp[Math.min(S - 1, y + R + 1) * S + x] - tmp[Math.max(0, y - R) * S + x]; } }
+      for (let x = 0; x < S; x++) { if (!(x & 31)) yield; let s = 0; for (let y = -R; y <= R; y++) s += tmp[Math.max(0, y) * S + x]; for (let y = 0; y < S; y++) { blur[y * S + x] = s / (2 * R + 1); s += tmp[Math.min(S - 1, y + R + 1) * S + x] - tmp[Math.max(0, y - R) * S + x]; } }
       yield;
       const cx0 = (k % N) * S, cy0 = Math.floor(k / N) * S;
       for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
-        if (x === 0 && y % 64 === 63) yield;
+        if (x === 0 && y % 32 === 31) yield;
         const i = y * S + x, j = ((cy0 + y) * W + cx0 + x) * 4;
         const inb = x > 0 && y > 0 && x < S - 1 && y < S - 1;
         A[j] = enc(inb ? ((H[i + 1] - H[i - 1]) * S) / 4 : 0); A[j + 1] = enc(inb ? ((H[i + S] - H[i - S]) * S) / 4 : 0);
@@ -408,7 +408,7 @@
     return {
       get ready() { return !!U.bmA.value; },
       prepare() { if (baked) run(THREE, true); else if (!begun) { begun = true; setTimeout(step, 100); } },
-      prepareSlice(ms) { return !begun || run(THREE, performance.now() + ms); },
+      prepareSlice(ms, quiet) { return (!begun && !quiet) || run(THREE, performance.now() + ms); },
       /** Shape, turn and footing of a mark at (x, z), the same each time it is laid there. */
       lay(x, z, r, ground) {
         run(THREE, true);

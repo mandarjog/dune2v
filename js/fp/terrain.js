@@ -103,6 +103,17 @@
   // loaded, or if it cannot, the plain normal map serves and the height counts as level.
   const bedRelief = { map: { value: null }, on: { value: 0 } };
   let bedAsked = false;
+  let bedHeld = false, bedLater = null, bedDue = false;
+  function showBed() {
+    if (!bedHeld || bedDue) return;
+    bedDue = true;
+    setTimeout(() => {
+      bedHeld = false;
+      if (!bedLater) return;
+      bedRelief.map.value = bedLater;
+      bedRelief.on.value = 1;
+    }, 0);
+  }
   function loadBedRelief(THREE, plain) {
     if (!bedRelief.map.value) bedRelief.map.value = plain;
     if (bedAsked || typeof document === 'undefined' || !document.baseURI || !THREE.TextureLoader) return;
@@ -111,6 +122,7 @@
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
       t.anisotropy = 8;
       t.colorSpace = THREE.NoColorSpace;
+      if (bedHeld) { bedLater = t; return; }
       bedRelief.map.value = t;
       bedRelief.on.value = 1;
     }, undefined, () => { bedAsked = false; });
@@ -1114,7 +1126,7 @@
 
   // The ground view's terrain waits here while another view has the scene.
   const renewers = new WeakMap(); // terrain -> { map, renew }
-  let parked = null;
+  let parked = null, making = null;
 
   function free(t) {
     t.group.traverse((o) => {
@@ -1152,8 +1164,31 @@
       return true;
     },
 
+    /** Fetch the bed relief ahead, to be shown as usual once the terrain is taken up. */
+    prepareBed(THREE) {
+      if (!bedAsked) bedHeld = true;
+      loadBedRelief(THREE, D.FPAssets.tex.rock.nor);
+    },
+    bedAhead: () => bedLater,
+    /** Build the terrain of `map` about `ms` at a time and park it. The terrain once ready, else null. */
+    prepare(THREE, map, ms) {
+      if (parked && renewers.get(parked).map === map) return parked;
+      if (!making || making.map !== map || making.THREE !== THREE) making = { THREE, map, job: building(THREE, map) };
+      const end = performance.now() + ms;
+      for (;;) {
+        const s = making.job.next();
+        if (s.done) { making = null; D.FPTerrain.park(s.value, map); return s.value; }
+        if (performance.now() >= end) return null;
+      }
+    },
+
     /** The terrain parked for `map`, brought to the state a new build would have, or a new one. */
     reuse(THREE, map) {
+      showBed();
+      if (making) {
+        if (making.map === map && !parked) D.FPTerrain.prepare(THREE, map, Infinity);
+        making = null;
+      }
       const t = parked;
       parked = null;
       if (t) {
@@ -1164,7 +1199,17 @@
     },
 
     build(THREE, map) {
+      showBed();
+      const job = building(THREE, map);
+      let s;
+      do s = job.next(); while (!s.done);
+      return s.value;
+    },
+  };
+
+  function* building(THREE, map) {
       const T = D.config.terrain;
+      const built = map.tiles.slice();
       const F = D.FPFrame;
       const w = map.width;
       const h = map.height;
@@ -1179,6 +1224,7 @@
       const rise = new Float32Array(nx * ny);
 
       for (let j = 0; j < ny; j++) {
+        yield;
         for (let i = 0; i < nx; i++) {
           const mx = i / SUB;
           const my = j / SUB;
@@ -1205,15 +1251,26 @@
         }
       }
 
+      yield;
       const geo = new THREE.PlaneGeometry(w * F.TILE, h * F.TILE, nx - 1, ny - 1);
+      yield;
       geo.rotateX(-Math.PI / 2);
+      yield;
       geo.translate((w * F.TILE) / 2, 0, (h * F.TILE) / 2);
       const pos = geo.attributes.position;
       for (let k = 0; k < pos.count; k++) pos.setY(k, heights[k]);
+      yield;
       geo.computeVertexNormals();
+      yield;
       geo.setAttribute('layers', new THREE.BufferAttribute(layers, 4));
       geo.setAttribute('apron', new THREE.BufferAttribute(apronOf(rise, nx, ny, F.TILE / SUB), 3));
+      yield;
+      if (D.FPRuts && D.FPRuts.prepareGround) {
+        while (!D.FPRuts.prepareGround(THREE, D.FPAssets.tex.sand, 0)) yield;
+        yield;
+      }
       const mat = terrainMaterial(THREE);
+      yield;
       const mesh = new THREE.Mesh(geo, mat);
       mesh.receiveShadow = true;
       mesh.name = 'terrain';
@@ -1228,6 +1285,7 @@
         geo.attributes.layers.needsUpdate = true;
       }
       paint();
+      yield;
 
       function heightAt(wx, wz) {
         const fx = Math.max(0, Math.min(nx - 1.001, (wx / F.TILE) * SUB));
@@ -1271,11 +1329,13 @@
       const H = h * F.TILE;
       const span = Math.max(W, H);
       const outer = new THREE.PlaneGeometry(span * 4, span * 4, 160, 160);
+      yield;
       outer.rotateX(-Math.PI / 2);
       outer.translate(W / 2, 0, H / 2);
       const op = outer.attributes.position;
       const ol = new Float32Array(op.count * 4);
       for (let k = 0; k < op.count; k++) {
+        if (!(k & 1023)) yield;
         const x = op.getX(k);
         const z = op.getZ(k);
         const out = Math.hypot(Math.max(-x, 0, x - W), Math.max(-z, 0, z - H));
@@ -1287,6 +1347,7 @@
         op.setY(k, out <= 0 ? edge - 8 : edge + (far - edge) * smooth(0, reach, out));
         ol[k * 4 + 3] = 0.5;
       }
+      yield;
       outer.computeVertexNormals();
       outer.setAttribute('layers', new THREE.BufferAttribute(ol, 4));
       outer.setAttribute('apron', new THREE.BufferAttribute(new Float32Array(op.count * 3), 3));
@@ -1296,7 +1357,9 @@
       const group = new THREE.Group();
       group.add(mesh, backdrop);
 
+      yield;
       const rockMat = rockMaterial(THREE);
+      yield;
       // Boulders along cliffs and scattered stones on rock.
       const spots = [];
       const findSpots = () => {
@@ -1316,7 +1379,10 @@
           }
         }
       };
+      yield;
+      for (let i = 0; i < built.length; i++) built[i] = shapeOf(built[i]) === shapeOf(map.tiles[i]) ? map.tiles[i] : built[i];
       findSpots();
+      yield;
       const m4 = new THREE.Matrix4();
       const q = new THREE.Quaternion();
       const e = new THREE.Euler();
@@ -1358,13 +1424,15 @@
       if (big.length) {
         const BIG = 6;
         const shapes = [];
-        for (let v = 0; v < BIG; v++) shapes.push(rockGeometry(THREE, v * 17 + 3, big.length > 150 ? 4 : 7, false));
+        for (let v = 0; v < BIG; v++) { shapes.push(rockGeometry(THREE, v * 17 + 3, big.length > 150 ? 4 : 7, false)); yield; }
         const n = shapes[0].attributes.position.count;
         const total = n * big.length;
         const P = new Float32Array(total * 3), N = new Float32Array(total * 3), C = new Float32Array(total * 3);
         const S1 = new Float32Array(total * 4), S2 = new Float32Array(total * 4), G = new Float32Array(total * 3);
         const pt = new THREE.Vector3(), nm = new THREE.Vector3(), nm3 = new THREE.Matrix3();
-        big.forEach((b, bi) => {
+        for (let bi = 0; bi < big.length; bi++) {
+          const b = big[bi];
+          if (!(bi & 1)) yield;
           const { x, z, s } = b;
           const geo = shapes[pick(b, BIG)].attributes;
           const r = s * 0.7;
@@ -1411,7 +1479,8 @@
             S2[o * 4] = lay; S2[o * 4 + 1] = cl; S2[o * 4 + 2] = seed; S2[o * 4 + 3] = 0;
             G[o * 3] = -gx / gl; G[o * 3 + 1] = 1 / gl; G[o * 3 + 2] = -gz / gl;
           }
-        });
+        }
+        yield;
         const geo = new THREE.BufferGeometry();
         geo.setAttribute('position', new THREE.BufferAttribute(P, 3));
         geo.setAttribute('normal', new THREE.BufferAttribute(N, 3));
@@ -1463,7 +1532,9 @@
           group.add(inst);
         }
       };
+      yield;
       layStones();
+      yield;
 
       // Loose stones give way to whatever is built on top of them.
       const cleared = [];
@@ -1498,7 +1569,6 @@
         rockMat.roughness = 1 - 0.45 * w;
       }
 
-      const built = map.tiles.slice();
 
       /** Undo what a visit left behind and take in what changed since. False if the shape changed. */
       function renew(m) {
@@ -1547,8 +1617,8 @@
 
       const out = { group, mesh, heightAt, surfaceAt, spiceAt, refreshSpice, clearStones, soak };
       renewers.set(out, { map, renew });
+      yield;
       if (D.FPYard) D.FPYard.install(THREE, out);
       return out;
-    },
-  };
+  }
 })(typeof window !== 'undefined' ? window : globalThis);
