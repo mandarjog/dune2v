@@ -1078,6 +1078,7 @@
     },
     /** Dress a finished building seen from the ground. Call after its scars are bound. */
     sync(three, b, v, dist, game) {
+      if (D.FPShutters && b.buildProgress < 1) D.FPShutters.site(game);
       if (D.FPUsed && D.FPUsed.has(b.type)) try { D.FPUsed.tend(game); } catch (e) { /* the old fittings stay */ }
       const S = v.dress;
       if (S) {

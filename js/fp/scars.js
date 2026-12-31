@@ -345,6 +345,7 @@
 
   function send(W, renderer, material) {
     U.wState.value = W.s; U.wNum.value = W.num; U.wMark.value = W.mark; U.wScar.value = W.scar;
+    const SH = D.FPShutters; if (SH) SH.send(W);
     if (!renderer || !renderer.state || (D.FPPrelink && D.FPPrelink.walking)) return;
     // With its program already bound, three.js may skip the upload: send these now.
     // Otherwise binding the program makes three.js upload everything itself.
@@ -352,6 +353,7 @@
     if (!p || !p.program || B.program !== p.program) return;
     const S = p.getUniforms();
     S.setValue(B.gl, 'wState', W.s);
+    if (SH) SH.send(W, S, B.gl);
     if (W.s.z > 0) { S.setValue(B.gl, 'wNum', W.num); S.setValue(B.gl, 'wMark', W.mark); }
     if (W.s.y > 0) S.setValue(B.gl, 'wScar', W.scar);
   }
@@ -664,6 +666,7 @@
         for (const c of v.obj.children) if (c.name === 'mover' || c.name === 'turret') c.gear = gearOf(R);
       }
       R.b = b;
+      if (D.FPShutters) D.FPShutters.tend(game, b, R.W);
       R.W.s.w = (R.W.s.w + dt) % 600;
       // A fresh hit gets a moment to leave its own mark before one is made up.
       if (R.last !== b.hp) {

@@ -479,7 +479,7 @@
     wear(G);
     v.obj.add(G.grp);
     // Whoever borrows the model for another view gets it shut.
-    G.lent = () => { G.grp.visible = v.obj.parent === G.home; if (G.grp.visible) wear(G); else bare(G); };
+    G.lent = () => { G.grp.visible = v.obj.parent === G.home; if (G.grp.visible) wear(G); else bare(G); if (D.FPShutters) D.FPShutters.lift(G.door.worn, G.grp.visible ? G.lift : 0); };
     v.obj.addEventListener('added', G.lent);
     gates.set(b.id, G);
     return G;
@@ -488,6 +488,7 @@
   function closeGate(G) {
     if (!gates.has(G.b.id) || gates.get(G.b.id) !== G) return;
     gates.delete(G.b.id);
+    if (D.FPShutters) D.FPShutters.lift(G.door.worn, 0);
     G.v.obj.removeEventListener('added', G.lent);
     bare(G);
     G.grp.removeFromParent();
@@ -501,6 +502,7 @@
     const A = G.door.geometry.attributes.position, p = A.array, r = G.rest, top = H.top;
     for (let i = 1; i < p.length; i += 3) p[i] = Math.min(top, r[i] + G.lift);
     A.needsUpdate = true;
+    if (D.FPShutters) D.FPShutters.lift(G.door.worn, G.grp.visible ? G.lift : 0);
   }
 
   function stepGate(G, dt) {
