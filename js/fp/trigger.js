@@ -35,11 +35,12 @@
   const wz = (q, x, z) => q.pz - x * q.sn + z * q.c;
   const there = (s) => !!s && !!s.idle && !s.idle.gone && s.holder.visible;
   const lines = () => !!D.FPClearLine && !!D.FPIdle.hulls && !D.FPIdle.held && D.FPClearLine.on;
+  const beats = [], beat = () => !!D.FPRhythm && D.FPRhythm.on;
   const runs = (m, q) => (m.dodge && m.dodge.on ? !!m.dodge.go : !!q.moving);
 
   function of(ss, q, u, game, root) {
     let R = q.trig;
-    if (!R) R = q.trig = { q, ss, u, game, root, owed: 0, ahead: -9, shot: null, tx: 0, tz: 0, known: false, look: 0, at: 0, lastX: 0, lastZ: 0, fired: -9, shooter: 0 };
+    if (!R) R = q.trig = { q, ss, u, game, root, owed: 0, ahead: -9, shot: null, tx: 0, tz: 0, known: false, look: 0, at: 0, lastX: 0, lastZ: 0, fired: -9, shooter: 0, beat: null, rhythm: null };
     R.u = u; R.game = game; R.root = root; R.ss = ss;
     if (squads.get(u.id) !== R) squads.set(u.id, R);
     return R;
@@ -185,6 +186,7 @@
   function look(R) {
     const u = R.u, game = R.game, o = u.order, q = R.q;
     if (R.shot) { R.tx = R.shot.e.x; R.tz = R.shot.e.z; R.known = true; return; }
+    if (R.beat) { R.tx = R.beat.e.x; R.tz = R.beat.e.z; R.known = true; return; }
     if (q.cover && q.cover.T && q.cover.T.known) { R.tx = q.cover.T.x; R.tz = q.cover.T.z; R.known = true; return; }
     const e = o && o.type === 'attack' && o.targetId != null && D.Entities && D.Entities.getById ? D.Entities.getById(game, o.targetId) : null;
     if (e && e.hp > 0) {
@@ -233,6 +235,15 @@
     R.at = clock;
     if (R.owed > 1) { R.owed = 0; kick(R, ss[0].idle, R.tx, R.tz); } // never drawn: out of sight
     if (R.owed) R.owed++;
+    if (R.beat) {
+      look(R);
+      for (let i = 0; i < ss.length; i++) {
+        const m = ss[i].idle;
+        if (!m) continue;
+        m.readyUp = m === R.beat.shooter;
+      }
+      return;
+    }
     if (!q.fight && !R.shot) { for (const s of ss) if (s.idle) s.idle.readyUp = false; return; }
     if ((R.look -= dt) <= 0 || R.shot) { R.look = 0.15; look(R); }
     const soon = q.due > 0 && q.due < 0.6;
@@ -281,7 +292,7 @@
       if (!o || o === m || !there(ss[i])) continue;
       o.readyUp = false;
       kit.later(o, 0.3 + 0.4 * rnd(), () => {
-        if (R.shot) return;
+        if (R.shot || R.beat) return;
         if (!unable(o, q, tx, tz, true) && !(lines() && D.FPClearLine.shutFor(o))) kit.recoil(o, 0.8);
         else if (o.fight && o.fight.on) kit.loosed(o);
       });
@@ -315,6 +326,7 @@
     for (let i = fx.length - 1; i > at && f; i--) if (fx[i].type === 'tracer' && fx[i].src === u.id && !taken.has(fx[i])) { f = fx[i]; at = i; break; }
     if (!f) return;
     taken.add(f);
+    S.rhFx = at;
     for (let i = at + 1; i < fx.length; i++) {
       const g = fx[i];
       if (g.type === 'explode' && g.kill && hyp(g.x - f.x1, g.y - f.y1) < 0.3) { S.kill = true; break; }
@@ -370,6 +382,8 @@
     if (on && on.light === false) return null;
     const R = squadAt(a);
     if (!R || R.u.pilot) return null;
+    if (beat()) D.FPRhythm.hear(-1, 0, false);
+    if (R.beat) endBeat(R.beat, true);
     if (R.shot && R.shot.cl && lines()) flush(R.shot);
     if (R.shot) drop(R.shot);
     const e = on && on.man ? on.man : on && on.spots && on.spots[0] ? on.spots[0] : on && kind === 'rocket' && on.x !== undefined ? on : b;
@@ -378,12 +392,13 @@
       R, kind, hit, on: on ? Object.assign({}, on) : null, a: { x: a.x, y: a.y, z: a.z }, e: { x: e.x, y: e.y, z: e.z },
       state: 'wait', t: 0, ends: [], lit: false, to: null, dur: 0.05, heavy: kind === 'rocket', flash: false, from: null, dir: null,
       man: null, target: null, hull: null, kill: false, B: null, split: kind === 'bullet' || (hit === 'armor' && !!on),
-      shooter: null,
+      shooter: null, rh: 0, rhAt: 0, rhMax: 0, rhFx: -1, rhFrame: 0, rhLook: 0, rhWait: 0, rhKill: false, rhShut: false, rhBld: null, rhPart: false,
     };
     if (S.on && S.on.spots) S.on.spots = S.on.spots.map((p) => Object.assign({}, p));
     if (S.on && S.on.man) S.on.man = Object.assign({}, S.on.man);
     if (on && on.hull && on.hull.obj) { S.hull = on.hull.obj; S.hx = S.hull.position.x; S.hy = S.hull.position.y; S.hz = S.hull.position.z; }
     findTarget(R, S);
+    if (beat() && S.rhFx >= 0) D.FPRhythm.note(R, S, R.game.fx, S.rhFx);
     if (R.owed) R.owed = 0;
     else if (R.u.weapon && R.u.weapon.cooldownLeft > (R.q.cd || 0) + 0.05) R.ahead = clock;
     R.lastX = e.x; R.lastZ = e.z; R.fired = R.q.clock; R.look = 0;
@@ -430,6 +445,15 @@
         return;
       }
     }
+    if (S.shooter && beat()) {
+      const t = D.FPRhythm.hold(S.R, S, squads);
+      if (t > 0) {
+        S.rhShut = lines() && D.FPClearLine.reaches(S.R.q) && !!D.FPClearLine.shut;
+        S.R.beat = S; beats.push(S);
+        D.FPRhythm.hear(S.R.u.id, t, S.heavy);
+        return;
+      }
+    }
     if (S.shooter) { aim(S, S.shooter); loose(S); return; }
     if (S.kill || !S.split || S.R.u.hp <= 0 || waiting.length > 40) { drop(S); return; }
     stats.held++;
@@ -441,6 +465,7 @@
     const m = S.shooter, R = S.R;
     S.state = 'go';
     if (R.shot === S) R.shot = null;
+    if (R.beat === S) R.beat = null;
     if (m.i) stats.mate++; else stats.lead++;
     if (S.t > 0) { stats.late++; stats.waited += S.t; }
     if (S.B) { S.B.dx = S.dir.x; S.B.dy = S.dir.y; S.B.dz = S.dir.z; }
@@ -448,6 +473,7 @@
     if (S.flash) host.flash(S.from, S.dir, S.kind);
     strikes(S, S.dur);
     kick(R, m, S.e.x, S.e.z);
+    if (beat()) D.FPRhythm.went(R, S);
     if (api.seen) api.seen(R.u.id, m.i, S.from, S.e, S);
   }
 
@@ -468,6 +494,7 @@
     S.state = 'drop';
     stats.dropped++;
     if (S.R.shot === S) S.R.shot = null;
+    if (S.R.beat === S) { S.R.beat = null; if (D.FPRhythm) D.FPRhythm.lost(S); }
     for (const s of S.R.ss) if (s.idle) s.idle.readyUp = false;
     strikes(S, 0);
     if (api.seen) api.seen(S.R.u.id, -1, null, S.e, S);
@@ -483,6 +510,71 @@
     return true;
   }
 
+  /** Whether man m can fire the waiting round now, along a line no worse than before. */
+  function beatMan(S) {
+    const R = S.R, m0 = S.shooter;
+    if (lines() && D.FPClearLine.reaches(R.q)) {
+      const m = D.FPClearLine.choose(R, S, false, false);
+      if (m && D.FPClearLine.shut && !S.rhShut) return null;
+      return m;
+    }
+    if (S.rhWait === 0 && !unable(m0, R.q, S.e.x, S.e.z, false)) return m0;
+    return choose(R, S.e.x, S.e.z, false);
+  }
+  /** The round waiting for its beat leaves, or goes back to waiting for a man or a clear line. */
+  function endBeat(S, must) {
+    const R = S.R, B = D.FPRhythm;
+    if (S.state !== 'wait') return true;
+    if (R.u.hp <= 0 || R.u.pilot || !R.q.on || (B && !B.alive(S)) || !follow(S)) {
+      if (B) B.stats[R.u.hp <= 0 ? 'dead' : 'gone']++;
+      drop(S);
+      return true;
+    }
+    let m = beatMan(S);
+    if (!m && S.rh > 0 && lines() && D.FPClearLine.reaches(R.q)) {
+      m = D.FPClearLine.choose(R, S, false, false);
+      if (m) { S.shooter = m; if (D.FPClearLine.holds(R, S)) { R.beat = null; if (B) { B.lost(S); B.stats.handed++; } S.shooter = null; stats.held++; R.shot = S; waiting.push(S); return true; } }
+    }
+    if (m) { S.shooter = m; aim(S, m); loose(S); return true; }
+    R.beat = null;
+    if (B) { B.lost(S); B.stats.handed++; }
+    if (must) { drop(S); return true; }
+    S.shooter = null; S.rhWait = 0;
+    stats.held++;
+    R.shot = S;
+    waiting.push(S);
+    return true;
+  }
+  function runBeats(dt, on) {
+    const B = D.FPRhythm;
+    let n = 0;
+    if (beats.length > 1) beats.sort((a, b) => a.rhAt - b.rhAt);
+    for (let i = 0; i < beats.length; i++) {
+      const S = beats[i], R = S.R;
+      if (S.state !== 'wait' || R.beat !== S) continue;
+      if (S.rhWait > 0) S.rh += dt;
+      S.rhWait++;
+      if (!on || !live()) { drop(S); continue; }
+      try {
+        if (!beat() || R.u.hp <= 0 || R.u.pilot || !B.alive(S) || !follow(S) || B.due(S)) { endBeat(S, false); continue; }
+        const m = S.shooter;
+        if (S.rhWait > 1) {
+          if (unable(m, R.q, S.e.x, S.e.z, false) || B.failing(m, R.q)) { B.stats.early++; endBeat(S, false); continue; }
+          if (++S.rhLook % 3 === 0 && !S.rhShut && lines() && D.FPClearLine.reaches(R.q)) {
+            const o = D.FPClearLine.choose(R, S, false, true);
+            if (!o || D.FPClearLine.shut) { B.stats.early++; endBeat(S, false); continue; }
+          }
+        }
+      } catch (e) {
+        if (B) B.fail(e);
+        if (S.state === 'wait' && R.beat === S) { try { endBeat(S, false); } catch (e2) { if (S.state === 'wait' && R.beat === S) drop(S); } }
+        continue;
+      }
+      beats[n++] = S;
+    }
+    beats.length = n;
+  }
+
   /** Every frame, before the effects move on. */
   function update(dt, on) {
     clock += dt;
@@ -492,28 +584,36 @@
       swept = clock;
       for (const [id, R] of squads) if (R.u.hp <= 0 || !R.q.on || clock - R.at > 3) {
         if (R.shot) drop(R.shot);
+        if (R.beat) drop(R.beat);
         squads.delete(id);
       }
     }
-    if (!waiting.length) return;
+    if (beat()) D.FPRhythm.frame(dt);
+    else if (D.FPRhythm && D.FPRhythm.pending()) D.FPRhythm.clear();
+    if (beats.length) runBeats(dt, on);
+    if (!waiting.length) { if (D.FPRhythm) D.FPRhythm.end(); return; }
     let n = 0;
     for (let i = 0; i < waiting.length; i++) {
       const S = waiting[i], R = S.R;
       if (S.state !== 'wait') continue;
       S.t += dt;
-      if (!on || !live() || R.u.hp <= 0 || !R.q.on || S.t > HOLD || !follow(S)) { drop(S); continue; }
+      if (!on || !live() || R.u.hp <= 0 || !R.q.on || S.t + S.rh > HOLD || !follow(S) || (S.rhBld && !(S.rhBld.hp > 0))) { drop(S); continue; }
       const m = lines() && (S.cl || D.FPClearLine.reaches(R.q)) ? D.FPClearLine.waiting(R, S, S.t > HOLD * 0.6, HOLD) : choose(R, S.e.x, S.e.z, S.t > HOLD * 0.6);
       if (m) { S.shooter = m; aim(S, m); loose(S); continue; }
       waiting[n++] = S;
     }
     waiting.length = n;
+    if (D.FPRhythm) D.FPRhythm.end();
   }
 
   function clear() {
     for (const S of waiting) if (S.R.shot === S) S.R.shot = null;
     waiting.length = 0;
+    for (const S of beats) if (S.R.beat === S) S.R.beat = null;
+    beats.length = 0;
+    if (D.FPRhythm) D.FPRhythm.clear();
     last = null;
-    for (const R of squads.values()) { R.owed = 0; R.ahead = -9; R.shot = null; }
+    for (const R of squads.values()) { R.owed = 0; R.ahead = -9; R.shot = null; R.beat = null; }
     squads.clear();
     if (lines()) D.FPClearLine.clear();
   }
@@ -523,5 +623,6 @@
     /** effects.js: { tracer, flash, strike } for the tank view alone. */
     bind(h) { host = h; },
     held: () => waiting.length,
+    beats: () => beats.length,
   });
 })(typeof window !== 'undefined' ? window : globalThis);

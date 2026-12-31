@@ -421,10 +421,10 @@
       else lateBolt = [dist, power, ctx.currentTime];
     },
 
-    shot(kind, p, own) {
+    shot(kind, p, own, late) {
       if (!allow(kind, own ? null : p, kind === 'bullet' ? 0.06 : 0.08)) return;
       const dest = out(own ? null : p);
-      const t = ctx.currentTime;
+      const t = ctx.currentTime + (late > 0 && !own ? Math.min(late, 0.5) : 0);
       const k = own ? 0.7 : 1;
       if (kind === 'shell') {
         thump(dest, t, 110, 28, 0.9, 1.0 * k);
@@ -441,10 +441,10 @@
       }
     },
 
-    explode(p, size) {
+    explode(p, size, late) {
       if (!allow('boom', p, 0.07)) return;
       const dest = out(p);
-      const t = ctx.currentTime;
+      const t = ctx.currentTime + (late > 0 ? Math.min(late, 0.5) : 0);
       thump(dest, t, 80, 22, 0.8 + size * 0.5, 0.9);
       burst(dest, t, 1.2 + size, 'lowpass', 1800, 80, 0.9);
     },

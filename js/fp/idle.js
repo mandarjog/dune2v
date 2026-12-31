@@ -1282,13 +1282,14 @@
       }
       const who = ss.length > 1 && ss[1].holder.visible ? q.hits++ % ss.length : 0;
       const k = clamp(0.75 + hurt / 20, 0.85, 1.25) * (burst ? 1.1 : 1);
-      ss.forEach((s, i) => {
-        if (!s.holder.visible) return;
+      const flinch = (late) => ss.forEach((s, i) => {
+        if (!s.holder.visible || (late && s.idle.gone)) return;
         toAsset(s.idle, root, dx, dz, d);
         const ax = d.x, az = d.z;
         if (i === who) struck(s.idle, ax, az, k);
         else later(s.idle, rr(0.08, 0.16), () => cower(s.idle, ax, az, 0.35));
       });
+      if (burst || !D.FPRhythm || !D.FPRhythm.on || !D.FPRhythm.flinch(u, game, () => flinch(true))) flinch(false);
     }
 
     if (q.seq !== battle.seq) {

@@ -2299,7 +2299,7 @@
         const d = F().dir(v ? v.aim : 0);
         if (v) v.kick = 1;
         if (dist < (cmd ? 400 : 250)) fx.muzzle(p, v && v.lay ? D.FPTurrets.bore(v) : { x: d.x, y: 0, z: d.z }, kind, !!(v && v.info.infantry));
-        snd.shot(kind, p, f.src === st.unitId);
+        snd.shot(kind, p, f.src === st.unitId, D.FPRhythm && !cmd && !st.flight && v && v.info.infantry && f.src !== st.unitId ? D.FPRhythm.sound(f.src) : 0);
       } else if (f.type === 'tracer') {
         const kind = f.wk || 'bullet';
         const a = muzzleOf(f.src, f.x0, f.y0);
@@ -2319,7 +2319,7 @@
           b.z += ((a.z - b.z) / l) * (over() ? 2.5 : 1.4);
         }
         fx.tracer(a, b, kind, hit, kind === 'rocket' && hit === 'armor' && !wall && D.FPGunfire && !cmd && !st.flight ? D.FPGunfire.roundStrike(f.x1, f.y1, a, units, st.unitId) : kind === 'bullet' && D.FPSmallArms && !cmd && !st.flight ? D.FPSmallArms.aim(f, a, b, hit, mark, wall, units, wrecks, st.unitId) : null);
-        if (kind === 'rocket') snd.explode(b, 0.3);
+        if (kind === 'rocket') snd.explode(b, 0.3, D.FPRhythm && !cmd && !st.flight ? D.FPRhythm.boom() : 0);
       } else if (f.type === 'explode') {
         if (f.impact && f.wk !== 'shell') continue;
         const p = f.kill === 'vehicle' || f.impact ? hullPoint(f.x, f.y, 0.6) : worldPoint(f.x, f.y, 0.6);
