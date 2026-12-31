@@ -291,12 +291,14 @@
         sh.uniforms.tCast = { value: X.bldgcast.nor };
         sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 aRoof; varying vec3 vRoof;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvRoof = aRoof;');
         sh.fragmentShader = s;
+        if (D.AirSlabs) D.AirSlabs.patch(sh, key, m);
         if (D.AirFacade) D.AirFacade.patch(sh, U.kind, key === 'surf-slab');
         if (D.AirWreck) sh.fragmentShader = D.AirWreck.patch(sh.fragmentShader, U.kind, sh);
         if (D.AirShade) sh.fragmentShader = D.AirShade.building(sh.fragmentShader, sh);
       };
-      m.customProgramCacheKey = () => key + '-air';
+      m.customProgramCacheKey = () => key + '-air' + (D.AirSlabs ? D.AirSlabs.key() : '');
       D.FPScars.guard(m);
+      if (D.AirSlabs) D.AirSlabs.guard(m, key);
     }
     skins.set(src, m);
     skins.set(m, m); // already a flight copy, as on a site (js/fp/airsite.js)
@@ -1150,6 +1152,7 @@
     /** Prepare what buildings still out of sight will wear, one model a frame, so none changes as it comes into view. */
     tend(three, game, views) {
       THREE = three;
+      if (D.AirSlabs) D.AirSlabs.tend();
       if (game !== lastGame) (lastGame = game), (opened = performance.now()), (next = 0);
       const now = performance.now();
       if (now < next) return;
@@ -1205,6 +1208,7 @@
       for (const v of live) { wear(v.airRoof, false); v.obj.removeEventListener('added', v.airRoof.hook); delete v.airRoof; }
       live = new Set();
       lastGame = null, next = 0;
+      if (D.AirSlabs) D.AirSlabs.leave();
     },
     /** For comparison. */
     toggle(on) { api.off = !on; for (const v of live) wear(v.airRoof, on && v.obj.parent === v.airRoof.home); },
