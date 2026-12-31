@@ -1860,6 +1860,7 @@ const DUST = [0.75, 0.52, 0.32];
         gunfire.muzzle = (p, dir, eye) => { const n = smoke.list.length, r = shot(p, dir, eye); if (settleOn()) settle.take(smoke.list, n, smoke.list.length, 'gun', p.x, groundAt(p.x, p.z, p.y - 2), p.z, 0.7); return r; };
         gunfire.hit = (h, s, eye) => { const n = smoke.list.length, r = struck(h, s, eye); if (settleOn()) settle.take(smoke.list, n, smoke.list.length, 'hit', h.x, groundAt(h.x, h.z, h.y - 1.4), h.z, s); return r; };
       }
+      if (D.FPArmorBurst && gunfire && fires && fuel) D.FPArmorBurst.create({ smoke, guns: gunfire, fires, wind: windV, budget, groundAt, shown: () => gunOn() && fuel.on() && smoke.U.fuelOn.value > 0 }); // js/fp/armorburst.js
       // js/fp/airguns.js: cannon fire and hits on armor seen from the ornithopter.
       const airGuns = D.FPAirGuns && AIR && gunfire ? D.FPAirGuns.create(THREE, group, Object.assign({ scale: glow.U.scale }, smoke.U), {
         cloud: (x, y, z, o) => { if (smoke.list.length > 2300) return o; o.lane = 2; return cloud(x, y, z, o); },
@@ -2593,7 +2594,7 @@ const DUST = [0.75, 0.52, 0.32];
 
         /** Enlarge effects so they read from the command camera. */
         setOverhead(on) {
-          if (tankCook && on) tankCook.restore();
+          if (tankCook && on) tankCook.restore(); if (on && D.FPArmorBurst) D.FPArmorBurst.leave();
           K.on = !!on;
           K.smoke = on ? 1.45 : 1;
           K.spark = on ? 5.5 : 1;
@@ -2670,7 +2671,7 @@ const DUST = [0.75, 0.52, 0.32];
 
         /** Effects seen from the ornithopter grow gently with distance. */
         setAir(on) {
-          if (tankCook && on) tankCook.restore();
+          if (tankCook && on) tankCook.restore(); if (on && D.FPArmorBurst) D.FPArmorBurst.leave();
           if (!on && airEngine) { try { airEngine.restore(); } catch (e) { /* landing goes on */ } airEngine = null; }
           K.air = on ? cam : null;
           if (on && AIR) D.FPBlastFire.load(THREE);
