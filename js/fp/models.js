@@ -1063,7 +1063,8 @@
       if (W) sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += wGlow;');
     };
     m.customProgramCacheKey = () => 'surf-' + name;
-    groundOnly(m, () => (D.FPDrench ? D.FPDrench.building(groundSurface(name, o), kind) : groundSurface(name, o)));
+    if (D.FPSlabWear) D.FPSlabWear.sources[name] = () => groundSurface(name, o);
+    groundOnly(m, () => { const G = D.FPSlabWear ? D.FPSlabWear.surface(groundSurface(name, o), name) : groundSurface(name, o); return D.FPDrench ? D.FPDrench.building(G, kind) : G; });
     mats[name] = m;
     return m;
   }
@@ -1901,6 +1902,7 @@
         block(w * 0.8, 5, d * 0.8, 0, 0, { doors: { 0: 0, 1: -1 } });
     }
     b.plan2 = bakePlan(b, w, d);
+    if (D.FPSlabWear) try { D.FPSlabWear.plan(planAtlas(), b.plan2, PLAN, L, ways); } catch (e) { /* the slab stays plain */ }
     b.elev = bakeElev(b, w, d);
     const body = b.build('body');
     if (mats.barmor) for (const o of body.children) {

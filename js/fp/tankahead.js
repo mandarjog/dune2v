@@ -317,6 +317,7 @@
       warm(A.link.stand(A.ring), { bare: true });
       warm(new THREE.Mesh(A.ringGeo, A.ringMat), { bare: true });
     });
+    if (D.FPSlabWear) add('slab wear', () => { try { D.FPSlabWear.prepare(); } catch (e) { fail(e, { chore: 'slab wear' }); try { D.FPSlabWear.drop(); } catch (e2) { /* the walls link without it */ } } });
     const types = new Set();
     for (const b of J.game.buildings || []) {
       const k = b.type + ':' + b.owner;

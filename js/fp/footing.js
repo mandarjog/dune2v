@@ -152,6 +152,7 @@
       }
     }
     shape(B, 1);
+    if (D.FPSlabWear && D.FPSlabWear.bank) B.spill = D.FPSlabWear.bank(B, ROWS);
     return B;
   }
 
@@ -208,12 +209,14 @@
         .replace('float slope = 1.0 - vWNrm.y;', 'float slope = (1.0 - vWNrm.y) * (1.0 - bK);')
         .replace('float flat_ = (1.0 - smoothstep(0.02, 0.08, slope)) * (1.0 - wC);', 'float flat_ = (1.0 - smoothstep(0.02, 0.08, slope)) * (1.0 - wC) * (1.0 - bK);')
         .replace('diffuseColor.rgb *= col;', 'col *= 1.0 - vBank.y;\ndiffuseColor.rgb *= col;');
+      if (D.FPSlabWear && D.FPSlabWear.footing) D.FPSlabWear.footing(sh);
     };
     m.customProgramCacheKey = () => 'fp-footing';
     return m;
   }
 
-  const ATTRS = [['position', 'pos', 3], ['normal', 'nor', 3], ['layers', 'lay', 4], ['apron', 'apr', 3], ['bank', 'info', 4]];
+  const BASE = [['position', 'pos', 3], ['normal', 'nor', 3], ['layers', 'lay', 4], ['apron', 'apr', 3], ['bank', 'info', 4]], SPILT = BASE.concat([['swSpill', 'spill', 1]]);
+  const attrs = () => (D.FPSlabWear && D.FPSlabWear.bank ? SPILT : BASE);
 
   /** How far a bank has risen: it follows the slab up while the building goes up. */
   const growth = (b) => (b.buildProgress >= 1 ? 1 : Math.floor(smooth(0.5, 1, b.buildProgress) * 12) / 12);
@@ -251,10 +254,10 @@
     let n = 0;
     for (const B of banks) (B.at = n), (n += B.n);
     const geo = new F.THREE.BufferGeometry(), R = ROWS.length, idx = [];
-    for (const [name, , size] of ATTRS) geo.setAttribute(name, new F.THREE.BufferAttribute(new Float32Array(n * size), size));
+    for (const [name, , size] of attrs()) geo.setAttribute(name, new F.THREE.BufferAttribute(new Float32Array(n * size), size));
     for (const B of banks) {
       shape(B, growth(B.s.b));
-      for (const [name, f, size] of ATTRS) geo.attributes[name].array.set(B[f], B.at * size);
+      for (const [name, f, size] of attrs()) geo.attributes[name].array.set(B[f], B.at * size);
       for (let c = 0; c < B.C; c++) {
         const a = B.at + c * R, b = B.at + ((c + 1) % B.C) * R;
         for (let r = 0; r < R - 1; r++) idx.push(a + r, a + r + 1, b + r, b + r, a + r + 1, b + r + 1);
@@ -287,7 +290,7 @@
       if (!B || !(B.grow > 0)) return null;
       F.gone.delete(id);
       const T = F.THREE, geo = new T.BufferGeometry(), R = ROWS.length, idx = [], full = B.grow;
-      for (const [name, f, size] of ATTRS) geo.setAttribute(name, new T.BufferAttribute(B[f], size));
+      for (const [name, f, size] of attrs()) geo.setAttribute(name, new T.BufferAttribute(B[f], size));
       for (let c = 0; c < B.C; c++) {
         const a = c * R, b = ((c + 1) % B.C) * R;
         for (let r = 0; r < R - 1; r++) idx.push(a + r, a + r + 1, b + r, b + r, a + r + 1, b + r + 1);
@@ -312,7 +315,7 @@
       if (F === undefined) live.set(terrain, (F = create(THREE, terrain)));
       if (!F) return null;
       const geo = new THREE.BufferGeometry();
-      for (const [name, , size] of ATTRS) geo.setAttribute(name, new THREE.BufferAttribute(new Float32Array(3 * size), size));
+      for (const [name, , size] of attrs()) geo.setAttribute(name, new THREE.BufferAttribute(new Float32Array(3 * size), size));
       geo.setIndex([0, 1, 2]);
       const s = new THREE.Mesh(geo, F.mesh.material);
       s.receiveShadow = true;
@@ -343,7 +346,7 @@
         if (g === B.grow) continue;
         shape(B, g);
         const A = F.mesh.geometry.attributes;
-        for (const [name, f, size] of ATTRS) {
+        for (const [name, f, size] of attrs()) {
           if (f === 'lay' || f === 'apr') continue;
           A[name].array.set(B[f], B.at * size);
           A[name].needsUpdate = true;
