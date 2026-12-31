@@ -404,6 +404,7 @@ describe('fittings and loads of tanks the player does not drive', () => {
     assert.match(read('js/fp/prelink.js'), /FPTankKit\.waiting\(o\)/);
     assert.doesNotMatch(read('js/fp/tankkit.js'), /new THREE\.(Mesh|Material)|Material\(/);
     for (const f of fs.readdirSync(path.join(__dirname, '..', 'js', 'fp'))) {
+      if (f === 'airtanks.js') { assert.doesNotMatch(read('js/fp/' + f), /FPTankKit\.(fit|sync|strip|prepare)\b/); continue; }
       if (/^(air|cmd|flight)/.test(f) || f === 'ww1.js' || f === 'models.js') assert.doesNotMatch(read('js/fp/' + f), /FPTankKit/, f);
     }
   });

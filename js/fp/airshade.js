@@ -647,7 +647,7 @@
   function put(K, e, sx, sz, lift, strength) {
     const L = kit.hulls;
     if (L.n >= L.cap) return false;
-    const h = K.airShade !== undefined ? K.airShade : (K.airShade = hullOf(K));
+    const h = K.airShade !== undefined ? K.airShade : (K.airShade = hullOf(K.airTank || K));
     if (!h) return false;
     const s = Math.hypot(e[4], e[5], e[6]) || 1;
     const lx = Math.hypot(e[0], e[2]) || 1, ax = e[0] / lx, az = e[2] / lx;

@@ -283,6 +283,7 @@
   function kindOf(K) {
     let B = kit.kinds.get(K);
     if (B) return B;
+    if (K.airTank) { B = D.AirTanks.derive(K, kindOf(K.airTank), hullBatches, 24); kit.kinds.set(K, B); return B; }
     const I = K.info, L = I.len, H = I.height, half = I.half || 1.5;
     const live = K.parts[0].batch && K.parts[0].batch.mesh && K.parts[0].batch.mesh.material;
     const mat = hullMaterial(live);
@@ -781,7 +782,7 @@
   function draw(v, o, crowd, dt, near, shade) {
     if (!C || api.off || api.broken || !crowd.K) return false;
     let W = crowd.airHulk;
-    if (W && W.K !== crowd.K && (W.K.airGather || crowd.K.airGather)) { const B2 = kindOf(crowd.K); W.K = crowd.K; W.B = B2; }
+    if (W && W.K !== crowd.K && (W.K.airGather || crowd.K.airGather || W.K.airTank || crowd.K.airTank)) { const B2 = kindOf(crowd.K); W.K = crowd.K; W.B = B2; }
     if (!W) {
       try { W = breakUp(v, crowd.K, find(v)); } catch (e) { warn(e); api.broken = true; return false; }
     }
@@ -818,10 +819,10 @@
       S.set(1, (1 - 0.08 * settle) * low, 1)).premultiply(G);
     // Close by, the detailed model, within the same budget as living tanks.
     const N = near && D.AirMen && D.AirMen.wantsTank(crowd, p, W.K.near !== undefined) ? near(W.K) : null;
-    if (N && !B.near) B.near = hullBatches(N.parts, B.mat, 12);
+    if (N && !B.near) B.near = B.airNear ? B.airNear(N) : hullBatches(N.parts, B.mat, 12);
     let parts = N ? B.near : B.parts;
     if (D.AirSteady && near && W.K.near) {
-      if (!B.near) B.near = hullBatches(W.K.near.parts, B.mat, 12);
+      if (!B.near) B.near = B.airNear ? B.airNear(W.K.near) : hullBatches(W.K.near.parts, B.mat, 12);
       parts = D.AirSteady.take(crowd, !!N, dt, () => B.near, () => B.parts) || parts;
     } else if (D.AirSteady && near) D.AirSteady.take(crowd, false, dt, none, none);
     const hb = parts[0], i0 = hb.add(M), a = W.hole, g = W.hole2;

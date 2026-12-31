@@ -1379,5 +1379,7 @@
     /** What the fittings of a built model were kept clear of. */
     clearance: (geo) => { const B = made.get(source.get(geo) || geo); return B && B.out ? B.out.C : null; },
     keys: Object.keys(PLANS),
+    /** The plans and tools, for the kits seen in flight (js/fp/airtanks.js). */
+    parts: { ready, survey, tools, PLANS, loadList, stow, roof, sheets, ROOF, roofAt, planOf, mark: (S, n, t) => D.FPLightKit.mark(S, n, t) },
   });
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -190,6 +190,8 @@
   function nearKind(K) {
     if (K.near !== undefined) return K.near;
     if (K.airNear) return K.airNear();
+    if (K.airHeld && D.AirTanks) return D.AirTanks.repay(K);
+    if (K.airOwe && D.AirTanks) return D.AirTanks.repay(K, nearKind);
     const job = K.making || makingNear(K);
     K.making = null;
     K.near = null;
@@ -200,6 +202,8 @@
   /** Work on that model for about `ms` milliseconds ahead of need. True once it is ready. */
   function nearAhead(K, ms) {
     if (K.near !== undefined) return true;
+    if (K.airHeld && D.AirTanks) { D.AirTanks.repay(K, null, true); return true; }
+    if (K.airOwe && D.AirTanks) return D.AirTanks.repay(K, (k) => nearAhead(k, ms), true);
     const end = performance.now() + ms;
     if (!K.making) {
       if (D.FPWW1.prepare && !D.FPWW1.prepare(K.type, K.owner, false, ms)) return false;
@@ -221,6 +225,7 @@
   function* makingNear(K) {
     const src = D.FPWW1.build(K.type, K.owner);
     src.traverse((o) => { if (o.isLOD) o.remove(o.levels[1].object); });
+    if (D.AirTanks) D.AirTanks.keep(K, src);
     src.traverse((o) => { if (o.isMesh) for (const k of ['run', 'rim']) o.geometry.deleteAttribute(k); });
     const blob = src.getObjectByName('contact');
     if (blob) src.remove(blob);
@@ -1109,7 +1114,7 @@
     group: () => group,
     /** Work on a vehicle's close-up model ahead of need (js/fp/airahead.js). */
     nearAhead,
-    kit: { batch, withLite, liteShadow, nearKind, burnt: () => wreckMat || (wreckMat = D.FPArmor.material({ burnt: true })), three: () => THREE, foot: () => drawn && drawn.foot }, // js/fp/airgather.js
+    kit: { batch, withLite, liteShadow, nearKind, kinds: () => kinds, unbatch: (b) => { const i = batches.indexOf(b); if (i >= 0) batches.splice(i, 1); b.mesh.removeFromParent(); b.mesh.dispose(); }, burnt: () => wreckMat || (wreckMat = D.FPArmor.material({ burnt: true })), three: () => THREE, foot: () => drawn && drawn.foot }, // js/fp/airgather.js
     /** Let go of close-up models left half built. */
     dropAhead() { for (const K of kinds.values()) K.making = null; },
     /** Run fn with units drawn in the command view's style even during a flight. */
@@ -1126,6 +1131,7 @@
     setAir(eye) {
       air = eye || null;
       if (D.AirForm) D.AirForm.set(air);
+      if (D.AirTanks) D.AirTanks.setAir(air);
       if (D.AirPaint) D.AirPaint.set(air);
       murk.value = air ? 0 : murkK;
       paints.forEach(paint);
@@ -1204,6 +1210,7 @@
       drawn.U.uT.value = (drawn.U.uT.value + dt) % 1000;
       for (const b of batches) b.end();
       if (air && D.AirPaint) D.AirPaint.end();
+      if (air && D.AirTanks) D.AirTanks.end(dt);
       if (air && D.AirGather) D.AirGather.end(dt);
       if (D.AirMen) D.AirMen.end(dt);
       numbers.end();
@@ -1284,6 +1291,7 @@
         return;
       }
     }
+    if (air && C.K && !C.K.airTank && D.AirTanks && D.AirTanks.wear(v, C, dt)) { try { place(v, o, C, dt); } finally { D.AirTanks.shed(C); } return; }
     if (air && C.K && !v.fallen) o.scale.setScalar(C.s * reach(o.position, 400, 1.45));
     if (air && C.K && v.airRoll && D.AirRollout) { if (v.airRoll.hidden) return; o.scale.setScalar(D.AirRollout.scale(v.airRoll, o.scale.x)); }
     o.updateMatrixWorld(true);

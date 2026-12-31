@@ -78,6 +78,7 @@
 
   // ---------- per tank ----------
   function kind(K) {
+    if (K.airTank) K = K.airTank;
     let k = kinds.get(K);
     if (!k) {
       const off = K.parts.map((p) => { const c = p.path && p.path.length && K.tree ? K.tree.children[p.path[0]] : null; return c ? [c.position.x, c.position.y, c.position.z] : [0, 0, 0]; });

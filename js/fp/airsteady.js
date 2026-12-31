@@ -122,6 +122,7 @@ float lodCell(vec2 p) {
   function pairOf(near, far) {
     let P = pairs.get(near);
     if (P) return P;
+    if (near.airTwin && D.AirTanks) return D.AirTanks.twin(near, far, pairOf, (p) => pairs.set(near, p));
     P = near.map((nb, i) => {
       const fb = far[i], A = halfOf(nb, false), B = halfOf(fb, true);
       const X = {
@@ -359,6 +360,7 @@ float lodCell(vec2 p) {
       if (D.AirWorks && D.AirWorks.probe) prepareBuilt(D.AirWorks.probe());
     },
     prepare: (src) => { if (C) prepare(src); },
+    clock: () => (C ? C.frame : -1), pair: (a, b) => pairOf(a, b), room: () => (C && !api.off ? FADING - Math.max(C.n, stats.fading) : 0),
     /** The same ahead of a flight, under the lights of view. */
     prepareAhead(three, src, view) {
       if (C || !src || !src.material || !view || !view.renderer || !view.renderer.compileAsync) return;
@@ -372,6 +374,7 @@ float lodCell(vec2 p) {
     hull(crowd, N, hurt, dt) {
       if (!C || api.off) return null;
       const S = crowd.lod;
+      if (crowd.airTank && D.AirTanks) { const e = D.AirTanks.ease(crowd, N, hurt, dt, C.frame); if (e) { if (S) S.at = C.frame; return e; } }
       if (S && S.k === (N ? 0 : 1)) { S.at = C.frame; return null; }
       if (!crowd.K.near) { if (S) { S.k = 1; S.at = C.frame; } else crowd.lod = { k: 1, at: C.frame }; return null; }
       curK = crowd.K; curHurt = hurt;

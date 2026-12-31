@@ -340,6 +340,7 @@
   function kindOf(K) {
     let B = kit.kinds.get(K);
     if (B) return B;
+    if (K.airTank) { B = D.AirTanks.derive(K, kindOf(K.airTank), batches, HULLS, true); kit.kinds.set(K, B); return B; }
     const I = K.info, L = I.len || 6, H = I.height || 2.8, half = I.half || 1.5;
     const S = survey(K.parts[0].gear ? K.parts[0].gear.survey : K.parts[0].geo);
     const tur = K.parts[1] ? K.tree.children[K.parts[1].path[0]].position : null;
@@ -442,6 +443,7 @@
   function record(v, o, crowd) {
     const u = v.u;
     let R = C.tanks.get(u.id);
+    if (R && R.o === o && R.K !== crowd.K && (R.K.airTank || crowd.K.airTank) && D.AirTanks.bare(R.K) === D.AirTanks.bare(crowd.K)) { R.K = crowd.K; if (R.B) R.B = kindOf(R.K); }
     if (R && (R.o !== o || R.K !== crowd.K)) { if (R.slot >= 0) release(R); drop(R); R = null; }
     if (!R) {
       R = { id: u.id, v, o, K: crowd.K, B: null, lay: null, slot: -1, lvl: hurtOf(u), fade: 0, far: 1, heat: 0, d: 0, seen: -9, want: false, smoke: false, W: null };
@@ -484,7 +486,7 @@
       if (!back) R.fade = clamp(R.fade + (R.want ? dt * 2.5 : -dt * 2), 0, 1);
       if (!R.want && (R.fade <= 0 || R.lvl < FROM * 0.5)) { release(R); return null; }
       const B = R.B;
-      if (N && !B.near) B.near = batches(N.parts, B.mats, 12);
+      if (N && !B.near) B.near = B.airNear ? B.airNear(N) : batches(N.parts, B.mats, 12);
       const parts = N ? B.near : B.parts;
       if (api.plain || parts[0].n >= parts[0].m.instanceMatrix.count) return null;
       C.cur = R;
@@ -694,9 +696,10 @@
     tanks: () => (C ? C.tanks : null),
     /** The batches of either model for the hull just taken, and the stand-in that warms their shader. */
     side(N) {
+      if (N === undefined && C && C.cur && C.cur.K.airTank) return D.AirTanks.hurtBare(kindOf(C.cur.K.airTank), batches, C.cur.K);
       const B = C && C.cur && C.cur.B;
       if (!B) return null;
-      if (N && !B.near) B.near = batches(N.parts, B.mats, 12);
+      if (N && !B.near) B.near = B.airNear ? B.airNear(N) : batches(N.parts, B.mats, 12);
       return N ? B.near : B.parts;
     },
     /** The stand-in of the first frame of a flight, or the hull of K, made ahead of it. */

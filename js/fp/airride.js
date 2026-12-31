@@ -51,7 +51,7 @@
 
   /** Where the tracks of a batched model meet the ground, in the model's own meters. */
   function gripOf(v) {
-    const info = v.info || {}, C = v.obj && v.obj.crowd, K = C && C.K;
+    const info = v.info || {}, C = v.obj && v.obj.crowd, K = C && C.K && (C.K.airTank || C.K);
     if (info.grip) return info.grip;
     if (!K) return null;
     if (K.airGrip !== undefined) return K.airGrip;
