@@ -200,7 +200,7 @@
     return folkNear;
   }
   /** How crowded (x, z) is with other men. */
-  let apartOn = false, apartB = null, apartG = false;
+  let apartOn = false, apartB = null, apartG = false, wayOn = false;
   function crowdAt(x, z) {
     let c = 0;
     for (let q = 0; q < folkNear.length; q++) {
@@ -357,6 +357,7 @@
     if (running) {
       const fx = vx / sp, fz = vz / sp;
       let o = chooseLane(B, L, hx, hz, fx, fz, sp, mates, nm, F && D.FPDetour && L.length ? F : null, Q);
+      B.jam = wayOn && o !== o;
       if (o !== o) o = clamp(B.ox * -fz + B.oz * fx, -ROAM, ROAM);
       if (o !== 0 && Math.abs(o - B.lane) > 0.4) B.keep = 0.8;
       B.lane = o; B.fx = fx; B.fz = fz; B.held = false; B.home = o === 0;
@@ -436,6 +437,7 @@
   /** Advance one man. Returns with B.ox, B.oz his shift from (hx, hz). */
   function step(B, L, hx, hz, vx, vz, sp, running, dt, fresh, mates, nm, F, Q, M) {
     if (fresh) {
+      if (B.wy) D.AirWay.forget(B);
       B.x = hx; B.z = hz; B.ox = B.oz = B.vx = B.vz = 0; B.held = false; B.running = false; B.go = false; B.turn = 0; B.soft = 0; B.stuck = 0; B.lane = 0; B.keep = 0; B.sp = sp; B.seen = false; B.rest = false; B.coast = false;
       plan(B, L, hx, hz, vx, vz, sp, running, mates, nm, F, Q);
       B.seen = true;
@@ -465,7 +467,7 @@
       return;
     }
     const turned = running !== B.running || (running && (vx * B.fx + vz * B.fz) / sp < 0.9);
-    if (B.coast && !turned && running && B.wait > dt && B.soft <= 0 && dt < 0.04) {
+    if (B.coast && !turned && running && B.wait > dt && B.soft <= 0 && dt < 0.04 && !(wayOn && D.AirWay.on(B))) {
       // Clear ground ahead: keep on for one more frame.
       B.coast = false;
       B.wait -= dt; B.sideT -= dt; B.soft -= dt; B.keep -= dt; B.escT -= dt;
@@ -510,7 +512,9 @@
     const K = pace;
     if (running || B.go) {
       let gx = tx, gz = tz;
-      if (L.length && e > 0.8 && B.soft <= 0) {
+      const wy = wayOn && D.AirWay.steer(B, L, hx, hz, vx, vz, sp, running, tx, tz, here, dt, F, Q, M);
+      if (wy) { gx = D.AirWay.out.x; gz = D.AirWay.out.z; rounded = true; }
+      else if (L.length && e > 0.8 && B.soft <= 0) {
         if (running) {
           // Aim a little down the lane, so that he swings out early.
           const ax = tx + vx * 0.35, az = tz + vz * 0.35;
@@ -522,7 +526,8 @@
       if (apartOn && running && B.home && !rounded) { dx -= vx * dt; dz -= vz * dt; }
       const d = hyp(dx, dz) || 1e-6;
       dx /= d; dz /= d;
-      if (running) {
+      if (wy) { wx = D.AirWay.out.vx; wz = D.AirWay.out.vz; }
+      else if (running) {
         const most = (B.hurry ? 5.5 : B.home ? 3 : 4.2) * K * B.pep;
         if (gx !== tx || gz !== tz) {
           const v = Math.max(sp, 4 * K) * 1.15;
@@ -551,7 +556,7 @@
       // A man lying down gets to his feet first.
       if (M && (M.u > 0.35 || M.seat > 0.4) && !running) { B.rise += dt; if (B.rise < 0.6) { const f = here < 0 ? 0.6 : 0.15; wx *= f; wz *= f; } }
       else B.rise = 0;
-    }
+    } else if (wayOn && B.wy && B.wy.on) D.AirWay.steer(B, L, hx, hz, vx, vz, sp, running, tx, tz, here, dt, F, Q, M);
 
     // Caught under a hull: out by the nearest side, leaning toward where he is bound.
     if (B.soft <= 0 && here < SKIN) {
@@ -597,7 +602,7 @@
 
     if (AP && AP.step && !running && D.AirApart.frozen(M, B) && here > SKIN) { wx = wz = 0; B.go = false; }
     if (AP && (running || B.go)) {
-      if (running && here <= SKIN && !D.AirApart.frozen(M, B)) D.AirApart.yieldTo(AP, dt);
+      if (running && (here <= SKIN || (wayOn && rounded && D.AirWay.on(B))) && !D.AirApart.frozen(M, B)) D.AirApart.yieldTo(AP, dt);
       else if (here > SKIN && (!running || AP.x || AP.z || AP.want || D.AirApart.wake(AP.P, B, B.x, B.z, vx, vz, true, dt, M))) D.AirApart.steer(AP.P, B, L, hx, hz, running ? tx - AP.x : tx - AP.dx, running ? tz - AP.z : tz - AP.dz, vx, vz, sp, running, dt, F, Q, M, danger, rounded || (!running && (gx2 !== tx || gz2 !== tz)));
     }
     // Keep a body's width from other men on the way.
@@ -624,8 +629,11 @@
     B.vx += ax; B.vz += az;
     if (!running && !B.go && here >= SKIN) { const f = Math.max(0, 1 - dt * 14); B.vx *= f; B.vz *= f; if (hyp(B.vx, B.vz) < 0.3) B.vx = B.vz = 0; }
     let sx = B.vx * dt, sz = B.vz * dt;
-    if (!running && B.go && here >= SKIN) { const s = hyp(sx, sz); if (s > e && e > 0 && sx * ex + sz * ez > 0) { sx = ex; sz = ez; } }
+    if (!running && B.go && here >= SKIN && !(wayOn && D.AirWay.on(B))) { const s = hyp(sx, sz); if (s > e && e > 0 && sx * ex + sz * ez > 0) { sx = ex; sz = ez; } }
+    const x0 = B.x, z0 = B.z;
     B.x += sx; B.z += sz;
+    if (wayOn && apartOn && AP && here > 0 && L.length && (here < 1.6 || (running && D.AirWay.on(B))) && (running || (B.go && e > 1.5))) { D.AirWay.part(B, L, dt, M, running, F, Q); sx = B.x - x0; sz = B.z - z0; }
+    if (wayOn && here < 1 && L.length && (sx || sz)) { D.AirWay.slide(B, L, x0, z0); sx = B.x - x0; sz = B.z - z0; }
     B.sp = hyp(sx, sz) / dt;
 
     // Held up too long: settle where he is, or squeeze through.
@@ -641,7 +649,8 @@
     B.ox = B.x - hx; B.oz = B.z - hz;
     const far = hyp(B.ox, B.oz);
     B.coast = running && here > 1.2 && !danger && far < LEASH - 0.5 && !rounded;
-    if (far > LEASH) {
+    if (wayOn && far > LEASH && B.soft <= 0 && D.AirWay.hold(B, far, L, hx, hz)) B.coast = false;
+    else if (far > LEASH) {
       if (B.soft <= 0) { B.soft = 0.8; B.lane = 0; B.held = false; B.keep = 0; B.wait = 0.3; }
       if (far > LEASH + 2.5) { const f = (far - 3 * K * dt) / far; B.ox *= f; B.oz *= f; B.x = hx + B.ox; B.z = hz + B.oz; }
     } else if (B.soft > 0 && far < ROAM - 1 && here > PAD) B.soft = 0;
@@ -669,6 +678,7 @@
     let any = near.length > 0 || !!Q.sh;
     const AP = D.AirApart || null;
     apartOn = !!AP && AP.live();
+    wayOn = !!D.AirWay && D.AirWay.live();
     if (AP && AP.squad(C, Q, vx, vz, running, fresh)) any = true;
     if (!any) for (let i = 0; i < cnt; i++) if (men[i].b && men[i].b.on) { any = true; break; }
     if (!any) {
@@ -694,6 +704,7 @@
       if (M || !fresh) B.guess = false;
       if (fresh) { B.guess = spread > 0; B.gx = hx - Q.x - P.ox - (P.w ? P.w.ox : 0); B.gz = hz - Q.z - P.oz - (P.w ? P.w.oz : 0); }
       if (!B.on && !fresh) {
+        if (B.wy) D.AirWay.forget(B);
         B.x = hx; B.z = hz; B.ox = B.oz = 0; B.vx = vx; B.vz = vz; B.held = false; B.running = running; B.lane = 0; B.home = true; B.go = false; B.soft = 0; B.turn = 0; B.keep = 0; B.wait = 0; B.seen = true; B.guess = false; B.rest = false; B.coast = false;
         if (running) { B.fx = vx / sp; B.fz = vz / sp; }
       }
@@ -701,6 +712,7 @@
       // While nothing calls him away he keeps to his place exactly.
       const held = !fresh && Q.sh && !!M && !!M.sh && !!D.AirShock && D.AirShock.hold(B, near, hx, hz, vx, vz, sp, running, dt, M, Q);
       B.sh = held;
+      if (held && B.wy && B.wy.on) D.AirWay.forget(B);
       let idle = !held && !fresh && !B.go && B.home && B.ox === 0 && B.oz === 0;
       if (idle) {
         B.x = hx; B.z = hz; B.vx = vx; B.vz = vz; B.sp = sp; B.keep = 0;
@@ -710,7 +722,7 @@
           B.wait = (running ? 0.18 : 0.25) * slack;
           plan(B, near, hx, hz, vx, vz, sp, running, mates, i, F, Q, M);
           planned = true;
-          if (!B.home) idle = false;
+          if (!B.home || (wayOn && B.jam && running)) idle = false;
         }
         if (idle && close && roomIn(near, hx, hz, false, 1) < SKIN) { idle = false; B.wait = 0; }
         const woke = idle && apartOn && B.ap && (running ? D.AirApart.wake(P, B, hx, hz, vx, vz, true, dt, M) : D.AirApart.stand(P, B, near, hx, hz, dt, F, Q, M));
@@ -724,7 +736,7 @@
       if (!idle && !held) {
         stats.men++;
         step(B, near, hx, hz, vx, vz, sp, running, dt, fresh, mates, i, F, Q, M);
-        if (!fresh && B.home && !B.go && !(B.ap && running && (B.ap.x || B.ap.z || B.ap.want))) {
+        if (!fresh && B.home && !B.go && !(B.ap && running && (B.ap.x || B.ap.z || B.ap.want)) && !(wayOn && D.AirWay.on(B))) {
           const far = hyp(B.ox, B.oz);
           if (far < 0.05) { B.ox = B.oz = 0; B.x = hx; B.z = hz; }
           else if (!running && far < 0.2 && dt > 0) { const k = Math.max(0, 1 - (0.8 * dt) / far); B.ox *= k; B.oz *= k; B.x = hx + B.ox; B.z = hz + B.oz; }
@@ -760,7 +772,7 @@
       const mx = running ? hx - B.fz * B.lane + (AP && B.ap ? B.ap.x : 0) : B.home ? hx : B.tx, mz = running ? hz + B.fx * B.lane + (AP && B.ap ? B.ap.z : 0) : B.home ? hz : B.tz;
       if (i < 4) { mates[i * 2] = mx; mates[i * 2 + 1] = mz; }
       note(B, mx, mz);
-      if (!near.length && !held && B.ox === 0 && B.oz === 0 && !B.go && B.turn === 0 && !(B.ap && B.ap.want)) B.on = false;
+      if (!near.length && !held && B.ox === 0 && B.oz === 0 && !B.go && B.turn === 0 && !(B.ap && B.ap.want)) { B.on = false; if (B.wy) D.AirWay.forget(B); }
     }
     apartB = null;
     Q.adrift = adrift;
@@ -815,6 +827,7 @@
       swapFolk();
       stats.squads = stats.men = 0;
       if (D.AirApart && !api.off) D.AirApart.frame(g, units, left);
+      if (D.AirWay) { if (api.off) D.AirWay.clear(); else D.AirWay.frame(g); }
     },
     squad,
     /** A squad first seen waits until this frame's hulls have been set down. True if it was put off. */
@@ -840,6 +853,7 @@
         const P = Q.men[i], B = P.b;
         if (P.ap) { P.ap.gone = true; P.ap = null; }
         if (!B) continue;
+        if (B.wy) D.AirWay.forget(B);
         P.dx -= B.ox; P.dz -= B.oz; P.b = null; P.step = 0;
       }
     },
@@ -848,7 +862,7 @@
     /** Room about (x, z) clear of drawn hulls and wrecks. */
     room,
     /** What js/fp/airshock.js borrows to find room for thrown men. */
-    kit: { about: (x, z, R, out) => { if (stale) gather(); return around(x, z, R, out); }, gap, room: roomIn, open, folk: gatherFolk, crowd: crowdAt },
+    kit: { about: (x, z, R, out) => { if (stale) gather(); return around(x, z, R, out); }, gap, room: roomIn, open, folk: gatherFolk, crowd: crowdAt, enters, pace: () => pace },
     /** How dearly a way round a stone that leads into a hull is to be paid for. */
     stoneCost(x, z, fx, fz) {
       let k = 0;
@@ -908,9 +922,10 @@
     set(list, left) {
       game = game || { units: [] }; stale = false; unseen = false; frameNo++; swapFolk(); clearHulls();
       if (D.AirApart) D.AirApart.frame(game, views, left || remains);
+      if (D.AirWay) D.AirWay.frame(game);
       for (const h of list) add(h.x, h.z, h.h || 0, h.sp || 0, h.type || 'combatTank', h, h.wreck);
     },
-    leave() { later.length = 0; clearHulls(); clearFolk(folk); clearFolk(folkWas); game = views = remains = null; stale = false; frameNo += 10; apartOn = apartG = false; apartB = null; if (D.AirApart) D.AirApart.clear(); },
+    leave() { later.length = 0; clearHulls(); clearFolk(folk); clearFolk(folkWas); game = views = remains = null; stale = false; frameNo += 10; apartOn = apartG = false; apartB = null; if (D.AirApart) D.AirApart.clear(); wayOn = false; if (D.AirWay) D.AirWay.leave(); },
     count: () => { if (stale) gather(); return n; },
   };
 

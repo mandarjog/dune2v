@@ -209,7 +209,7 @@
         const tx = hx - B.fz * B.lane + A.x, tz = hz + B.fx * B.lane + A.z;
         A.ex = tx - B.x; A.ez = tz - B.z;
         A.bvx = vx; A.bvz = vz;
-        if (B.soft > 0 || hyp(A.ex, A.ez) > 4 || (B.home && hyp(A.ex, A.ez) > 1.5)) { A.ex = A.ez = 0; A.bvx = B.vx; A.bvz = B.vz; }
+        if (B.soft > 0 || (B.wy && B.wy.on) || hyp(A.ex, A.ez) > 4 || (B.home && hyp(A.ex, A.ez) > 1.5)) { A.ex = A.ez = 0; A.bvx = B.vx; A.bvz = B.vz; }
         A.ux = B.vx - A.bvx - A.ex * 2.5; A.uz = B.vz - A.bvz - A.ez * 2.5;
       } else A.ux = A.uz = 0;
       if (wx || wz) { A.bvx += wx * 0.6; A.bvz += wz * 0.6; }
