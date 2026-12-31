@@ -30,6 +30,7 @@
   const stats = { shots: 0, lead: 0, mate: 0, held: 0, late: 0, dropped: 0, forced: 0, forcedKill: 0, forcedRocket: 0, waited: 0, cleared: 0, retarget: 0, staggered: 0,
     judged: 0, lines: 0, lineTests: 0, looks: 0, why: {} };
   const squads = [];
+  const cl = () => (D.AirClear && D.AirClear.live() ? D.AirClear : null);
   let waiting = [], nowAt = -1, beat = -9, clock = 0, frame = 0, now = 0, host = null, open = false, swept = 0;
 
   const live = () => !api.off && open && !!host && clock - beat < 0.5;
@@ -434,7 +435,7 @@
   }
 
   /** For airrounds.js: the round is about to be drawn. Sets B.trig to the man, or -1 while it waits. */
-  function take(B, S, tgt, to, dur, h) {
+  function take(B, S, tgt, to, dur, h, f, g) {
     const v = B.src;
     if (!live() || !S.trig || !S.trig.listed || !v.u || v.u.pilot || frame - S.trig.at > 3 || (B.kind !== 'bullet' && B.kind !== 'rocket')) return;
     host = h;
@@ -442,7 +443,10 @@
     R.v = v;
     if (R.shot) { follow(R.shot); end(R.shot); }
     const kill = !!tgt && ((tgt.u && tgt.u.hp <= 0) || !!(tgt.obj && tgt.obj.crowd && tgt.obj.crowd.dead >= 0) || !!(tgt.obj && tgt.obj.crowd && tgt.obj.crowd.fight && tgt.obj.crowd.fight.dead));
-    const W = { R, B, tgt, to, dur, t: 0, tr: null, flash: null, strikes: [], state: 'wait', min: 0, i: -1, loose: false };
+    const W = { R, B, tgt, to, dur, t: 0, tr: null, flash: null, strikes: [], state: 'wait', min: 0, i: -1, loose: false,
+      clOn: false, clKill: false, clWhy: '', clTgt: null, clGone: false, clX: 0, clZ: 0, clTo: null, clGhost: false, clBy: -1 };
+    B.clMoved = false; B.clHit = '';
+    if (cl()) D.AirClear.note(W, f, g, kill, h.world ? h.world() : null);
     R.tgt = tgt; R.fired = clock; R.look = 0; R.shutAt = -9;
     if (tgt && tgt.obj) { R.ox = to.x - tgt.obj.position.x; R.oz = to.z - tgt.obj.position.z; }
     R.tx = to.x; R.tz = to.z; R.known = true; R.head = S.Q.head != null ? S.Q.head : S.Q.men[0].yaw;
@@ -469,14 +473,39 @@
     R.shot = W;
     if (!W.min) stats.held++;
     if (R.owed) R.owed = 0; else R.ahead = clock;
-    waiting.push(W);
+    waiting.push(W.clOn && cl() && (!W.min || W.clKill) ? early(W) : W);
+  }
+  /** The drawn round leaves now. What would have waited is kept, so that the men move as before. */
+  function early(W) {
+    const R = W.R, B = W.B;
+    let i = choose(R, W.to.x, W.to.z, false), j = -1;
+    if (W.clKill) { if (i < 0) i = choose(R, W.to.x, W.to.z, true); if (i < 0) i = least(R, W.to.x, W.to.z); }
+    else if (i < 0 || now >= 2 || !D.AirClear.blocked(W, i)) return W;
+    const G = ghostOf(W);
+    j = D.AirClear.solve(W, i, W.clKill, W.clKill, host);
+    if (j < 0) return W;
+    W.state = 'go'; W.i = j; B.trig = j;
+    G.clBy = j;
+    R.shot = G;
+    return G;
+  }
+  function ghostOf(W) {
+    const B = Object.assign({}, W.B);
+    if (B.spots) B.spots = B.spots.slice();
+    if (B.kicks) B.kicks = B.kicks.map((q) => ({ x: q.x, z: q.z }));
+    if (B.man) B.man = Object.assign({}, B.man);
+    const G = Object.assign({}, W, { B, to: { x: W.to.x, y: W.to.y, z: W.to.z }, tr: null, flash: null, strikes: [], clGhost: true, clOn: false, clBy: -1 });
+    return G;
   }
   function release(W, i, at) {
     const R = W.R;
-    W.state = 'go'; W.i = i; W.B.trig = i;
+    let j = i;
+    if (W.clOn && cl()) { const c = D.AirClear.solve(W, i, !at, true, host); if (c >= 0) j = c; }
+    if (W.clGhost) j = W.clBy >= 0 ? W.clBy : i;
+    W.state = 'go'; W.i = j; W.B.trig = j;
     if (R.shot === W) R.shot = null;
-    if (i) stats.mate++; else stats.lead++;
-    if (i && leadShut && picked < 2) stats.cleared++;
+    if (j) stats.mate++; else stats.lead++;
+    if (j && leadShut && picked < 2) stats.cleared++;
     if (W.t > 0) { stats.late++; stats.waited += W.t; }
     now++;
     R.shooter = i;
@@ -485,22 +514,26 @@
       return;
     }
     if (R.ahead < 0) { R.owed = 0; kicks(R, i); }
+    if (W.clGhost) return;
     host.loose(W);
-    if (api.seen) api.seen(W.B.src, R.S, i, W.to.x, W.to.z, W.B, W.tr);
+    if (api.seen) api.seen(W.B.src, R.S, j, W.to.x, W.to.z, W.B, W.tr);
   }
   function end(W) {
     const R = W.R;
     if (W.state !== 'wait') return;
     if (R.S.dead || R.u.hp <= 0 || frame - R.at > 3 || D.FPAirRounds.squadOf(W.B.src) !== R.S) { drop(W); return; }
+    if (W.clOn && cl() && D.AirClear.gone(W)) { drop(W); W.clGhost = true; W.clOn = false; W.state = 'wait'; R.shot = W; }
     let i = choose(R, W.to.x, W.to.z, true);
     if (i >= 0 && picked === 2) { const j = another(W, true); i = j >= 0 ? j : choose(R, W.to.x, W.to.z, true); }
     if (i < 0) { i = least(R, W.to.x, W.to.z); stats.forced++; }
     release(W, i, false);
+    if (W.clGone) W.state = 'drop';
   }
   function drop(W) {
     W.state = 'drop';
-    stats.dropped++;
     if (W.R.shot === W) W.R.shot = null;
+    if (W.clGhost) return;
+    stats.dropped++;
     host.drop(W);
     if (api.seen) api.seen(W.B.src, W.R.S, -1, W.to.x, W.to.z, W.B, null);
   }
@@ -512,10 +545,18 @@
     if (!waiting.length) return;
     let n = 0;
     for (let k = 0; k < waiting.length; k++) {
-      const W = waiting[k], R = W.R;
+      let W = waiting[k];
+      const R = W.R;
       if (W.state !== 'wait') continue;
       W.t += dt;
       if (R.S.dead || R.u.hp <= 0 || frame - R.at > 3 || D.FPAirRounds.squadOf(W.B.src) !== R.S) { drop(W); continue; }
+      if (W.clOn && cl() && D.AirClear.gone(W)) {
+        drop(W);
+        const G = ghostOf(W);
+        G.state = 'wait'; G.clGone = false;
+        R.shot = G;
+        W = waiting[k] = G;
+      }
       if (!follow(W) || (W.tgt && W.tgt.u && W.tgt.u.hp <= 0) || api.off) { end(W); continue; }
       if (W.t < W.min) { waiting[n++] = W; continue; }
       const loose = W.t > (W.B.mine ? HOLD * 0.4 : 0.15);
@@ -537,6 +578,7 @@
     for (const W of waiting) if (W.R.shot === W) W.R.shot = null;
     waiting.length = 0;
     for (const R of squads) { if (R.owed) restore(R); R.ahead = -9; R.shot = null; R.spare = R.helper = -1; }
+    if (D.AirClear) D.AirClear.clear();
   }
 
   const api = (D.AirTrigger = {
@@ -558,7 +600,7 @@
     leave() { clear(); for (const R of squads) R.listed = false; squads.length = 0; open = false; },
     /** The squad view, so that the barrel can be judged. */
     drawn(S, v) { if (S.trig) S.trig.v = v; },
-    held: () => waiting.length,
+    held: () => { let n = 0; for (const W of waiting) if (!W.clGhost) n++; return n; },
     waiting: (S) => !!(S.trig && S.trig.shot),
     count: () => squads.length,
     reseed(s) {

@@ -585,7 +585,7 @@
         const to = B.to || copy(end);
         api.seq++;
         api.last = { to, strike: B.mine || B.held ? to : null, B };
-        if (B.light && D.AirTrigger && !D.AirTrigger.off && squadOf(src)) D.AirTrigger.take(B, squadOf(src), B.trigTo || tgt, to, dur, trig);
+        if (B.light && D.AirTrigger && !D.AirTrigger.off && squadOf(src)) D.AirTrigger.take(B, squadOf(src), B.trigTo || tgt, to, dur, trig, f, gameOf());
         if (lit) {
           // In a thick fight fewer of the rounds burn.
           const keep = kind === 'rocket' ? 1 : Math.max(0.55, 1 - Math.max(0, fire - 6) / 30);
@@ -749,6 +749,8 @@
       cam = eye;
       const { B, i } = p.air;
       if (B.d > 420) return;
+      if (B.trigW && B.trigW.clGone) return;
+      if (B.clHit) what = B.clHit;
       if (B.trigW && (B.trigW.t > 0 || B.trig < 0)) { if (B.trigW.state === 'wait') { B.trigW.strikes.push(p, what); return; } if (B.trigW.state === 'go' && !B.trigW.done) { trigLater.push({ t: B.trigW.t, p, what }); return; } }
       // A rifle's shot reads as one or two strikes, a machine gun's as three.
       if (i > 0) {
@@ -1011,20 +1013,22 @@
     // Rounds that wait for a man of the squad to be ready (js/fp/airtrigger.js).
     const trigLater = [];
     const trig = {
-      cam: () => cam, ground, burst: () => !!host.burst && host.burst(),
+      cam: () => cam, ground, world, burst: () => !!host.burst && host.burst(),
       loose(W) {
         const B = W.B, from = D.AirFight.bore && D.AirFight.bore(B.src, W.i, tip);
         if (W.tr) { W.tr.a = ok(from) ? copy(from) : B.a; shots.push(W.tr); }
         if (W.flash) { const was = last; last = B; muzzle(W.flash.p, W.flash.dir, W.flash.kind, W.flash.light, cam); last = was; }
         trigStrikes(W, W.dur);
       },
-      drop(W) { if (W.tr) { stats.tracers--; W.tr = null; } trigStrikes(W, 0); },
+      drop(W) { if (W.tr) { stats.tracers--; W.tr = null; } if (W.clGone) { W.strikes.length = 0; W.f = W.k = null; return; } trigStrikes(W, 0); },
     };
     function defer(p, struck, k) {
       const W = p.air.B.trigW;
+      if (W && W.clGone) return true;
       if (W && W.state !== 'drop' && typeof k === 'function') {
+        if (W.clOn) { const B = p.air.B, k0 = k; k = () => { if (!B.clMoved) return k0(); if (B.held && host.guns && host.guns.hit) { host.guns.hit(place(B.held, {}), 0.55, cam); return true; } const x = p.x, z = p.z; p.x = B.to.x; p.z = B.to.z; try { return k0(); } finally { p.x = x; p.z = z; } }; }
         if (W.state === 'wait') { W.f = k; return true; }
-        if (!(W.t > 0)) return false;
+        if (!(W.t > 0)) return !!p.air.B.clMoved && k() !== false;
         trigLater.push({ t: W.t, f: k });
         return true;
       }
