@@ -422,7 +422,9 @@
       let geo;
       try { geo = figure(R, heavy ? D.FPSoldiers.rig(owner, 'trooper') : null); } finally { poses = had; }
       const mat = material(R, R.uniform, tex, skin, dither);
-      return { geo, mat: D.AirKit ? D.AirKit.paint(mat, THREE) : mat };
+      const out = { geo, mat: D.AirKit ? D.AirKit.paint(mat, THREE) : mat };
+      if (D.AirHelm) D.AirHelm.paint(out.mat, THREE);
+      return out;
     },
     leave() { if (D.AirBerth) D.AirBerth.leave(); if (D.AirFight) D.AirFight.leave(); eye = null; asked.length = askedT.length = 0; reach = REACH; reachT = TANK_REACH; },
     stats: () => ({ reach, tris: body ? body.idx.length / 3 : 0, drawn: Object.values(sets).reduce((n, s) => n + s.mesh.count, 0) }),

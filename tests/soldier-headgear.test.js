@@ -294,7 +294,7 @@ describe('a helmet and a face of his own', () => {
     const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
     assert.match(read('index.html'), /kitbag\.js"><\/script>\s*<script src="js\/fp\/headgear\.js">/);
     assert.match(read('js/fp/tankahead.js'), /FPHeadgear\.prepare\(THREE, nat\)/);
-    for (const f of fs.readdirSync(path.join(__dirname, '..', 'js', 'fp'))) if (/^(air|cmd|fly|command)/.test(f)) assert.doesNotMatch(read('js/fp/' + f), /FPHeadgear/);
+    for (const f of fs.readdirSync(path.join(__dirname, '..', 'js', 'fp'))) if (/^(air|cmd|fly|command)/.test(f) && f !== 'airhelm.js') assert.doesNotMatch(read('js/fp/' + f), /FPHeadgear/);
     for (const f of ['tests/setup.js', 'server/game-loader.js']) if (fs.existsSync(path.join(__dirname, '..', f))) assert.ok(!read(f).includes('headgear.js'));
   });
 

@@ -477,6 +477,7 @@
       });
     }
     dressed.add(m);
+    if (D.AirHelm) D.AirHelm.undress(m);
     const was = m.onBeforeCompile, fn = kind === 'full' ? shadeFull : kind === 'light' ? shadeLight : shadeDepth;
     const u = uniforms();
     undo.push([m, was]);
@@ -492,6 +493,7 @@
         m.userData.akOk = true;
       } catch (e) { m.userData.akOk = false; drop(e); }
     };
+    if (D.AirHelm) D.AirHelm.redress(m);
   }
   /** The full figure's material, from js/fp/airmen.js. */
   function paint(m, three) {
@@ -652,6 +654,7 @@
       const key = m.customProgramCacheKey();
       m.onBeforeCompile = was; m.customProgramCacheKey = () => key + '-plain'; m.needsUpdate = true;
     }
+    if (broken && D.AirHelm) D.AirHelm.restore();
     console.warn('air kit skipped', e);
   }
 
@@ -698,6 +701,7 @@
         if (E.mat.userData.akOk === false || E.depth.userData.akOk === false) throw new Error('kit shader missing');
         if (!E.on || E.mesh !== E.S.mesh) grow(E);
       }
+      if (D.AirHelm) D.AirHelm.check();
       const progs = renderer && renderer.info && renderer.info.programs;
       if (progs && progs.length !== checked) {
         checked = progs.length;

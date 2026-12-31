@@ -929,6 +929,7 @@
     };
     S.make(cap);
     if (D.AirKit) D.AirKit.add(S, key, geo, mat, S.mesh.customDepthMaterial, { role: light && light.role }, THREE);
+    if (D.AirHelm) D.AirHelm.add(S, key, geo, mat, THREE);
     return (sets[key] = S);
   }
   const SPARE = 12; // men fading out of full detail
@@ -1097,6 +1098,7 @@
       if (D.AirAbout) D.AirAbout.begin();
       if (D.AirLain) D.AirLain.begin(three, g, cam, heightAt);
       if (D.AirKit) D.AirKit.begin(three);
+      if (D.AirHelm) D.AirHelm.begin(three);
       if (lib && !unheard) listen(game(), clock);
     },
     /** Meshes made ahead so their shaders compile before they are needed. */
@@ -1105,7 +1107,7 @@
       if (!API.on || !eye || !ready(owner)) return [];
       return [fullSet({ owner, heavy: false }).mesh, lightSet(owner).mesh];
     },
-    leave() { if (D.AirKit) D.AirKit.leave(); if (D.AirLain) D.AirLain.leave(); if (D.AirShock) D.AirShock.leave(); if (D.AirTrigger) D.AirTrigger.leave(); if (D.AirAbout) D.AirAbout.leave(); eye = null; open = false; log = []; field = null; hullN = 0; hullsAt = -1; for (const k in sets) { sets[k].n = 0; sets[k].mesh.count = 0; sets[k].mesh.visible = false; } },
+    leave() { if (D.AirKit) D.AirKit.leave(); if (D.AirHelm) D.AirHelm.leave(); if (D.AirLain) D.AirLain.leave(); if (D.AirShock) D.AirShock.leave(); if (D.AirTrigger) D.AirTrigger.leave(); if (D.AirAbout) D.AirAbout.leave(); eye = null; open = false; log = []; field = null; hullN = 0; hullsAt = -1; for (const k in sets) { sets[k].n = 0; sets[k].mesh.count = 0; sets[k].mesh.visible = false; } },
     stats: () => ({ ready: !!lib, bakeMs: Math.round(bakeMs), rows: lib ? lib.rows : 0, full: count.full, light: count.light, lightTris: light ? light.idx.length / 3 : 0 }),
     table: () => lib && lib.clips,
     poses: () => lib, // read-only, for js/fp/airlain.js
@@ -1210,8 +1212,8 @@
         // The fallen lose their color, so that they are told from men firing prone.
         const gone = dead && M.fall.on ? sm((M.fall.age - M.fall.at) / 1.6) : 0, dim = 0.9 - 0.5 * gone, dull = 1 - 0.22 * gone;
         const mix = S.lod > 0 && S.lod < 1;
-        if (FS) { if (put(FS, m, C.col, dim, mix ? Math.max(0.01, S.lod) : 0, dull) && D.AirKit) D.AirKit.put(FS, S, i); count.f++; }
-        if (LS) { if (put(LS, m, C.col, dim, mix ? -Math.max(0.01, S.lod) : 0, dull) && D.AirKit) D.AirKit.put(LS, S, i); count.l++; }
+        if (FS) { if (put(FS, m, C.col, dim, mix ? Math.max(0.01, S.lod) : 0, dull) && (!D.AirHelm || D.AirHelm.put(FS, S, i, gone)) && D.AirKit) D.AirKit.put(FS, S, i); count.f++; }
+        if (LS) { if (put(LS, m, C.col, dim, mix ? -Math.max(0.01, S.lod) : 0, dull) && (!D.AirHelm || D.AirHelm.put(LS, S, i, gone)) && D.AirKit) D.AirKit.put(LS, S, i); count.l++; }
         if (i === (S.shOn && D.AirShock ? D.AirShock.shooter(S) : 0) && !dead && v.parts && v.parts.muzzle) {
           const src = c.sh || (c.way && M.u < 1) ? g.tip : (M.acting ? M.base : c).tip;
           tip.set(src[0], src[1], src[2]).applyMatrix4(W);
@@ -1235,6 +1237,7 @@
       if (count.f || count.l) { count.full = count.f; count.light = count.l; }
       count.f = count.l = 0;
       if (D.AirKit) D.AirKit.end();
+      if (D.AirHelm) D.AirHelm.end();
       for (const k in sets) {
         const S = sets[k], m = S.mesh;
         m.count = S.n; m.visible = S.n > 0;
