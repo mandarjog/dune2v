@@ -74,128 +74,204 @@
   };
 
   // ---------- baking ----------
-  function noise(seed, n) {
-    const r = rng(seed), g = new Float32Array(n * n);
-    for (let i = 0; i < g.length; i++) g[i] = r();
-    return (x, y) => {
-      x *= n; y *= n;
-      const i = Math.floor(x), j = Math.floor(y);
-      let a = x - i, b = y - j;
-      a = a * a * (3 - 2 * a); b = b * b * (3 - 2 * b);
-      const i0 = ((i % n) + n) % n, j0 = ((j % n) + n) % n, i1 = (i0 + 1) % n, j1 = (j0 + 1) % n;
-      const p = g[j0 * n + i0] + (g[j0 * n + i1] - g[j0 * n + i0]) * a, q = g[j1 * n + i0] + (g[j1 * n + i1] - g[j1 * n + i0]) * a;
-      return p + (q - p) * b - 0.5;
-    };
-  }
+  /** Stands alone, so that a worker can run it. */
+  function baker() {
+    const N = 256, LAYERS = 4, RANGE = 0.06, TAU = Math.PI * 2;
+    const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+    const rng = (seed) => { let s = seed >>> 0; return () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296); };
+    function noise(seed, n) {
+      const r = rng(seed), g = new Float32Array(n * n);
+      for (let i = 0; i < g.length; i++) g[i] = r();
+      // Every look-up is on the same grid of texels, so its weights are worked out once.
+      const w = new Float64Array(N), c0 = new Int32Array(N), c1 = new Int32Array(N);
+      for (let t = 0; t < N; t++) {
+        const x = ((t + 0.5) / N) * n, i = Math.floor(x), a = x - i;
+        w[t] = a * a * (3 - 2 * a);
+        c0[t] = ((i % n) + n) % n; c1[t] = (c0[t] + 1) % n;
+      }
+      const row = new Float64Array(N);
+      let at = -1;
+      return (x, y) => {
+        if (y !== at) {
+          at = y;
+          const b = w[y], r0 = c0[y] * n, r1 = c1[y] * n;
+          for (let t = 0; t < N; t++) {
+            const a = w[t], i0 = c0[t], i1 = c1[t];
+            const p = g[r0 + i0] + (g[r0 + i1] - g[r0 + i0]) * a, q = g[r1 + i0] + (g[r1 + i1] - g[r1 + i0]) * a;
+            row[t] = p + (q - p) * b - 0.5;
+          }
+        }
+        return row[x];
+      };
+    }
 
-  function cells(seed, k, warp, stretch) {
-    const r = rng(seed), P = [];
-    const want = [0.4, 0.25, 0.22, 0.13];
-    for (let j = 0; j < k; j++) for (let i = 0; i < k; i++) P.push({ x: (i + 0.15 + 0.7 * r()) / k, y: (j + 0.15 + 0.7 * r()) / k, c: 0, w: (r() - 0.5) * 0.4 / k });
-    const wrap = (d) => d - Math.round(d);
-    const count = [0, 0, 0, 0];
-    P.forEach((p, i) => {
-      const near = new Set();
-      for (let j = 0; j < i; j++) if (Math.hypot(wrap(P[j].x - p.x), wrap(P[j].y - p.y)) < 1.5 / k) near.add(P[j].c);
-      let best = 0, bs = -1e9;
-      for (let c = 0; c < 4; c++) {
-        const s = want[c] * (i + 1) - count[c] - (near.has(c) ? 5 : 0) + r() * 0.8;
-        if (s > bs) { bs = s; best = c; }
-      }
-      p.c = best; count[best]++; if (!best) p.w -= 0.08 / k;
-    });
-    const a = noise(seed + 1, 5), b = noise(seed + 2, 5), c = noise(seed + 3, 11), d = noise(seed + 4, 11);
-    const dist = new Float32Array(4);
-    return (x, y, out) => {
-      const u = x + warp * (a(x, y) + 0.45 * c(x, y)), v = y + warp * (b(x, y) + 0.45 * d(x, y));
-      dist.fill(9);
-      const ci = Math.floor(u * k), cj = Math.floor(v * k);
-      for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
-        const p = P[((((cj + j) % k) + k) % k) * k + ((((ci + i) % k) + k) % k)];
-        const dx = wrap(u - p.x), dy = wrap(v - p.y) * stretch, e = Math.sqrt(dx * dx + dy * dy) + p.w;
-        if (e < dist[p.c]) dist[p.c] = e;
-      }
-      for (let i = 0; i < 4; i++) {
-        let o = 9;
-        for (let j = 0; j < 4; j++) if (j !== i && dist[j] < o) o = dist[j];
-        out[i] = (o - dist[i]) * 0.5;
-      }
-    };
-  }
+    /** Signed distance of each coat from the nearest of the others. */
+    function apart(dist, out) {
+      const a = dist[0], b = dist[1], c = dist[2], d = dist[3];
+      out[0] = (Math.min(b, c, d, 9) - a) * 0.5;
+      out[1] = (Math.min(a, c, d, 9) - b) * 0.5;
+      out[2] = (Math.min(a, b, d, 9) - c) * 0.5;
+      out[3] = (Math.min(a, b, c, 9) - d) * 0.5;
+    }
 
-  function bands(seed) {
-    const seq = [0, 1, 2, 0, 3, 1, 0, 2, 3], wid = [0.12, 0.14, 0.12, 0.12, 0.09, 0.11, 0.1, 0.11, 0.09];
-    const edges = [0];
-    for (const w of wid) edges.push(edges[edges.length - 1] + w);
-    const a = noise(seed + 1, 4), b = noise(seed + 2, 8), c = noise(seed + 3, 5), d = noise(seed + 4, 6);
-    const dist = new Float32Array(4);
-    return (x, y, out) => {
-      const t = x + y + 0.22 * a(x, y) + 0.08 * b(x, y) + 0.05 * Math.sin(TAU * (y * 2 - x));
-      const f = t - Math.floor(t);
-      dist.fill(9);
-      for (let i = 0; i < seq.length; i++) {
-        const mid = (edges[i] + edges[i + 1]) / 2, q = f - mid;
-        const e = (Math.abs(q - Math.round(q)) - wid[i] / 2) * 0.7;
-        if (e < dist[seq[i]]) dist[seq[i]] = e;
+    function cells(seed, k, warp, stretch) {
+      const r = rng(seed), P = [];
+      const want = [0.4, 0.25, 0.22, 0.13];
+      for (let j = 0; j < k; j++) for (let i = 0; i < k; i++) P.push({ x: (i + 0.15 + 0.7 * r()) / k, y: (j + 0.15 + 0.7 * r()) / k, c: 0, w: (r() - 0.5) * 0.4 / k });
+      const wrap = (d) => d - Math.round(d);
+      const count = [0, 0, 0, 0];
+      P.forEach((p, i) => {
+        const near = new Set();
+        for (let j = 0; j < i; j++) if (Math.hypot(wrap(P[j].x - p.x), wrap(P[j].y - p.y)) < 1.5 / k) near.add(P[j].c);
+        let best = 0, bs = -1e9;
+        for (let c = 0; c < 4; c++) {
+          const s = want[c] * (i + 1) - count[c] - (near.has(c) ? 5 : 0) + r() * 0.8;
+          if (s > bs) { bs = s; best = c; }
+        }
+        p.c = best; count[best]++; if (!best) p.w -= 0.08 / k;
+      });
+      const a = noise(seed + 1, 5), b = noise(seed + 2, 5), c = noise(seed + 3, 11), d = noise(seed + 4, 11);
+      const dist = new Float32Array(4);
+      // The 25 cells around each, the nearest first, so that the farther ones can be passed over.
+      const ring = [];
+      for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) ring.push([i, j]);
+      ring.sort((p, q) => p[0] * p[0] + p[1] * p[1] - q[0] * q[0] - q[1] * q[1]);
+      const around = new Int32Array(k * k * 25);
+      for (let cj = 0; cj < k; cj++) for (let ci = 0; ci < k; ci++) for (let m = 0; m < 25; m++) {
+        around[(cj * k + ci) * 25 + m] = ((((cj + ring[m][1]) % k) + k) % k) * k + ((((ci + ring[m][0]) % k) + k) % k);
       }
-      // Breaks in the bands, where the base coat crosses them.
-      const cut = (c(x, y) + 0.5 * d(x, y) - 0.34) * 0.35;
-      dist[0] = Math.min(dist[0], -cut); for (let i = 1; i < 4; i++) dist[i] = Math.max(dist[i], cut);
-      for (let i = 0; i < 4; i++) {
-        let o = 9;
-        for (let j = 0; j < 4; j++) if (j !== i && dist[j] < o) o = dist[j];
-        out[i] = (o - dist[i]) * 0.5;
+      const px = Float64Array.from(P, (p) => p.x), py = Float64Array.from(P, (p) => p.y), pw = Float64Array.from(P, (p) => p.w), pc = Uint8Array.from(P, (p) => p.c);
+      const reach = new Float64Array(4), least = new Float64Array(k * k * 25);
+      for (let cj = 0; cj < k; cj++) for (let ci = 0; ci < k; ci++) for (let m = 0; m < 25; m++) {
+        const p = around[(cj * k + ci) * 25 + m];
+        const ax = Math.max(0, Math.abs(wrap(px[p] - (ci + 0.5) / k)) - 0.5 / k), ay = Math.max(0, Math.abs(wrap(py[p] - (cj + 0.5) / k)) - 0.5 / k) * stretch;
+        least[(cj * k + ci) * 25 + m] = Math.sqrt(ax * ax + ay * ay) + pw[p] - 1e-6;
       }
-    };
+      return (x, y, out) => {
+        const u = (x + 0.5) / N + warp * (a(x, y) + 0.45 * c(x, y)), v = (y + 0.5) / N + warp * (b(x, y) + 0.45 * d(x, y));
+        dist[0] = dist[1] = dist[2] = dist[3] = 9;
+        reach[0] = reach[1] = reach[2] = reach[3] = 9;
+        const ci = Math.floor(u * k), cj = Math.floor(v * k);
+        const o = ((((cj % k) + k) % k) * k + (((ci % k) + k) % k)) * 25;
+        for (let m = o; m < o + 25; m++) {
+          const p = around[m], coat = pc[p];
+          if (least[m] > reach[coat]) continue;
+          const dx = wrap(u - px[p]), dy = wrap(v - py[p]) * stretch, e = Math.sqrt(dx * dx + dy * dy) + pw[p];
+          if (e < dist[coat]) { dist[coat] = e; reach[coat] = e; }
+        }
+        apart(dist, out);
+      };
+    }
+
+    function bands(seed) {
+      const seq = [0, 1, 2, 0, 3, 1, 0, 2, 3], wid = [0.12, 0.14, 0.12, 0.12, 0.09, 0.11, 0.1, 0.11, 0.09];
+      const edges = [0];
+      for (const w of wid) edges.push(edges[edges.length - 1] + w);
+      const a = noise(seed + 1, 4), b = noise(seed + 2, 8), c = noise(seed + 3, 5), d = noise(seed + 4, 6);
+      const dist = new Float32Array(4);
+      const mids = seq.map((_, i) => (edges[i] + edges[i + 1]) / 2);
+      return (x, y, out) => {
+        const X = (x + 0.5) / N, Y = (y + 0.5) / N;
+        const t = X + Y + 0.22 * a(x, y) + 0.08 * b(x, y) + 0.05 * Math.sin(TAU * (Y * 2 - X));
+        const f = t - Math.floor(t);
+        dist[0] = dist[1] = dist[2] = dist[3] = 9;
+        for (let i = 0; i < seq.length; i++) {
+          const q = f - mids[i];
+          const e = (Math.abs(q - Math.round(q)) - wid[i] / 2) * 0.7;
+          if (e < dist[seq[i]]) dist[seq[i]] = e;
+        }
+        // Breaks in the bands, where the base coat crosses them.
+        const cut = (c(x, y) + 0.5 * d(x, y) - 0.34) * 0.35;
+        dist[0] = Math.min(dist[0], -cut); for (let i = 1; i < 4; i++) dist[i] = Math.max(dist[i], cut);
+        apart(dist, out);
+      };
+    }
+
+    function* baking() {
+      const out = new Uint8Array(N * N * 4 * LAYERS);
+      const makers = [cells(11, 6, 0.16, 1.25), cells(21, 6, 0.03, 1.3), bands(31), cells(41, 8, 0.09, 1.1)];
+      const r = rng(51), brush = new Float32Array(N * N);
+      // Overlapping strokes of a broad brush, each with its own bristle lines.
+      for (let s = 0; s < 700; s++) {
+        const cx = r() * N, cy = r() * N, a = r() * Math.PI, ca = Math.cos(a), sa = Math.sin(a), L = 8 + r() * 12, W = 3 + r() * 3;
+        const tone = (r() - 0.5) * 0.8, f = 1.5 + r() * 1.5, ph = r() * 6;
+        const R = Math.ceil(L + W), fy = Math.floor(cy) + N, fx = Math.floor(cx) + N;
+        const rx = Math.min(R, Math.ceil(L * Math.abs(ca) + W * Math.abs(sa)) + 1), ry = Math.min(R, Math.ceil(L * Math.abs(sa) + W * Math.abs(ca)) + 1);
+        for (let j = -ry; j <= ry; j++) for (let i = -rx, o0 = ((fy + j) & (N - 1)) * N; i <= rx; i++) {
+          const u = i * ca + j * sa, v = j * ca - i * sa;
+          if (Math.abs(u) > L || Math.abs(v) > W) continue;
+          const k = Math.min(1, (L - Math.abs(u)) / 3, (W - Math.abs(v)) / 1.2) * 0.6;
+          const o = o0 + ((fx + i) & (N - 1));
+          brush[o] += (tone + 0.35 * Math.sin(v * f + ph) - brush[o]) * k;
+        }
+        if (s % 50 === 49) yield;
+      }
+      let mean = 0, sq = 0;
+      for (let i = 0; i < brush.length; i++) mean += brush[i];
+      mean /= brush.length;
+      for (let i = 0; i < brush.length; i++) sq += (brush[i] - mean) ** 2;
+      const sd = Math.sqrt(sq / brush.length) || 1;
+      const wob = noise(61, 32), wob2 = noise(62, 64), S = new Float32Array(4), sh = [];
+      const edge = new Float64Array(N * N);
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) edge[y * N + x] = 0.005 * wob(x, y) + 0.003 * wob2(x, y);
+      yield;
+      for (let l = 0; l < LAYERS; l++) {
+        const cnt = [0, 0, 0, 0];
+        let line = 0;
+        for (let y = 0; y < N; y++) {
+          for (let x = 0; x < N; x++) {
+            makers[l](x, y, S);
+            const w = edge[y * N + x];
+            let top = 0;
+            for (let c = 1; c < 4; c++) if (S[c] > S[top]) top = c;
+            cnt[top]++;
+            if (S[top] < 0.005) line++;
+            const o = (l * N * N + y * N + x) * 4;
+            for (let c = 1; c < 4; c++) out[o + c - 1] = Math.round(255 * clamp(0.5 + 0.5 * (S[c] + w) / RANGE, 0, 1));
+            out[o + 3] = Math.round(255 * clamp(0.5 + 0.2 * (brush[((y + l * 61) & (N - 1)) * N + ((x + l * 97) & (N - 1))] - mean) / sd, 0, 1));
+          }
+          if (y % 8 === 7) yield;
+        }
+        sh.push({ c: cnt.map((c) => c / (N * N)), line: line / (N * N) });
+      }
+      return { data: out, shares: sh };
+    }
+
+
+    return baking();
   }
 
   let data = null, job = null, tex = null, shares = null, looks = null;
-  function* baking() {
-    const out = new Uint8Array(N * N * 4 * LAYERS);
-    const makers = [cells(11, 6, 0.16, 1.25), cells(21, 6, 0.03, 1.3), bands(31), cells(41, 8, 0.09, 1.1)];
-    const r = rng(51), brush = new Float32Array(N * N);
-    // Overlapping strokes of a broad brush, each with its own bristle lines.
-    for (let s = 0; s < 700; s++) {
-      const cx = r() * N, cy = r() * N, a = r() * Math.PI, ca = Math.cos(a), sa = Math.sin(a), L = 8 + r() * 12, W = 3 + r() * 3;
-      const tone = (r() - 0.5) * 0.8, f = 1.5 + r() * 1.5, ph = r() * 6;
-      const R = Math.ceil(L + W);
-      for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) {
-        const u = i * ca + j * sa, v = j * ca - i * sa;
-        if (Math.abs(u) > L || Math.abs(v) > W) continue;
-        const k = Math.min(1, (L - Math.abs(u)) / 3, (W - Math.abs(v)) / 1.2) * 0.6;
-        const o = ((Math.floor(cy) + j + N) % N) * N + ((Math.floor(cx) + i + N) % N);
-        brush[o] += (tone + 0.35 * Math.sin(v * f + ph) - brush[o]) * k;
-      }
-      if (s % 50 === 49) yield;
-    }
-    let mean = 0, sq = 0;
-    for (let i = 0; i < brush.length; i++) mean += brush[i];
-    mean /= brush.length;
-    for (let i = 0; i < brush.length; i++) sq += (brush[i] - mean) ** 2;
-    const sd = Math.sqrt(sq / brush.length) || 1;
-    const wob = noise(61, 32), wob2 = noise(62, 64), S = new Float32Array(4), sh = [];
-    for (let l = 0; l < LAYERS; l++) {
-      const cnt = [0, 0, 0, 0];
-      let line = 0;
-      for (let y = 0; y < N; y++) {
-        for (let x = 0; x < N; x++) {
-          const u = (x + 0.5) / N, v = (y + 0.5) / N;
-          makers[l](u, v, S);
-          const w = 0.005 * wob(u, v) + 0.003 * wob2(u, v);
-          let top = 0;
-          for (let c = 1; c < 4; c++) if (S[c] > S[top]) top = c;
-          cnt[top]++;
-          if (S[top] < 0.005) line++;
-          const o = (l * N * N + y * N + x) * 4;
-          for (let c = 1; c < 4; c++) out[o + c - 1] = Math.round(255 * clamp(0.5 + 0.5 * (S[c] + w) / RANGE, 0, 1));
-          out[o + 3] = Math.round(255 * clamp(0.5 + 0.2 * (brush[((y + l * 61) % N) * N + (x + l * 97) % N] - mean) / sd, 0, 1));
-        }
-        if (y % 8 === 7) yield;
-      }
-      sh.push({ c: cnt.map((c) => c / (N * N)), line: line / (N * N) });
-    }
-    data = out;
-    shares = sh;
+  let worker = null, workerUrl = null, workerAt = 0;
+
+  function stopWorker() {
+    try { if (worker) worker.terminate(); } catch (e) { /* gone already */ }
+    try { if (workerUrl) global.URL.revokeObjectURL(workerUrl); } catch (e) { /* gone already */ }
+    worker = workerUrl = null;
+  }
+  /** The same bake on another thread, while the page loads. Without one it runs here as before. */
+  function startWorker() {
+    try {
+      if (typeof global.Worker !== 'function' || typeof global.Blob !== 'function' || !global.URL || !global.URL.createObjectURL || !global.document) return;
+      const src = "'use strict'; try { const it = (" + baker.toString() + ")(); let r = it.next(); while (!r.done) r = it.next(); postMessage(r.value, [r.value.data.buffer]); } catch (e) { postMessage(null); }";
+      workerUrl = global.URL.createObjectURL(new global.Blob([src], { type: 'text/javascript' }));
+      worker = new global.Worker(workerUrl);
+      workerAt = performance.now();
+      worker.onmessage = (e) => {
+        const r = e && e.data;
+        stopWorker();
+        if (data || broken || !r || !r.data || r.data.length !== N * N * 4 * LAYERS || !Array.isArray(r.shares) || r.shares.length !== LAYERS) return;
+        try {
+          const t0 = performance.now();
+          data = r.data; shares = r.shares; job = null;
+          build();
+          stats.bakes++; stats.worker = 1;
+          stats.ms += performance.now() - t0;
+        } catch (err) { drop(err); }
+      };
+      worker.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); stopWorker(); };
+      worker.onmessageerror = stopWorker;
+    } catch (e) { stopWorker(); }
   }
 
   function build() {
@@ -232,7 +308,7 @@
   const SLOTS = 13;
   const U = { fpTex: { value: null }, fpOn: { value: 0 }, fpL: { value: new Float32Array(SLOTS * 4) } };
   const NONE = new Float32Array(SLOTS * 4);
-  const stats = { bakes: 0, ms: 0, worst: 0, bound: 0, ahead: 0, spliced: 0, failed: 0, error: '' };
+  const stats = { bakes: 0, ms: 0, worst: 0, bound: 0, ahead: 0, spliced: 0, failed: 0, error: '', worker: 0, spot: 0 };
   const tanks = new WeakMap(), parts = new WeakMap(), byId = new Map();
   const kept = new WeakSet();
   let mats = [];
@@ -266,12 +342,19 @@
 
   function finish() {
     if (!job && data) return true;
-    if (!job) job = baking();
-    while (!job.next().done);
+    stopWorker();
+    if (!job) job = baker();
+    let r = job.next();
+    while (!r.done) r = job.next();
+    baked(r.value);
+    stats.spot++;
+    return true;
+  }
+  function baked(r) {
+    data = r.data; shares = r.shares;
     job = null;
     build();
     stats.bakes++;
-    return true;
   }
   function texture(THREE) {
     if (tex) return tex;
@@ -303,13 +386,19 @@
   function prepare(THREE, game, ms = 2) {
     if (broken) return null;
     try {
+      if (!data && worker) {
+        if (ms !== Infinity && performance.now() - workerAt < 3000) return false;
+        stopWorker();
+      }
       if (!data) {
         const t0 = performance.now();
-        if (!job) job = baking();
-        while (!job.next().done) if (performance.now() - t0 > ms) { const e = performance.now() - t0; stats.ms += e; stats.worst = Math.max(stats.worst, e); return false; }
-        job = null;
-        build();
-        stats.bakes++;
+        if (!job) job = baker();
+        let r = job.next();
+        while (!r.done) {
+          if (performance.now() - t0 > ms) { const e = performance.now() - t0; stats.ms += e; stats.worst = Math.max(stats.worst, e); return false; }
+          r = job.next();
+        }
+        baked(r.value);
         const e = performance.now() - t0;
         stats.ms += e; stats.worst = Math.max(stats.worst, e);
       }
@@ -568,6 +657,7 @@ if (fpOn > 0.5 && fpL[8].w > 0.5 && camoK > 0.0 && vS.w > 0.0) {
   function drop(e) {
     if (!broken) { stats.failed++; stats.error = String((e && e.message) || e); }
     broken = true;
+    stopWorker();
     U.fpOn.value = 0;
     if (stats.spliced) for (const w of mats) { const m = w.deref(); if (m) m.needsUpdate = true; }
   }
@@ -581,6 +671,7 @@ if (fpOn > 0.5 && fpL[8].w > 0.5 && camoK > 0.0 && vS.w > 0.0) {
     part: (mesh) => parts.get(mesh) || null,
     shares: () => shares,
     baked: () => data,
+    baking: () => !!worker,
     begin() {
       if (!broken && !checked) for (const w of mats) {
         const m = w.deref(), r = seen, q = m && r && r.properties.get(m).currentProgram;
@@ -595,4 +686,5 @@ if (fpOn > 0.5 && fpL[8].w > 0.5 && camoK > 0.0 && vS.w > 0.0) {
     get broken() { return broken; },
   };
   D.FPFieldPaint = api;
+  startWorker();
 })(typeof window !== 'undefined' ? window : globalThis);

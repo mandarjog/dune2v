@@ -69,6 +69,8 @@
 
   const LARGE = 1 << 19; // pixels from which a picture is decoded off the main thread
   const PATIENCE = 240; // frames to wait for pictures still loading
+  const LINK_WAITS = 30; // frames that uniform lookups give way to other links
+  const FENCE_WAITS = 8; // frames in all that they give way to queued GPU work
   const isFoot = (u) => D.config.units[u.type] && D.config.units[u.type].kind === 'infantry';
   /** A soldier on the map, or one that a barracks standing or going up will turn out. */
   function footOf(game) {
@@ -167,6 +169,11 @@
       let watchFor = null, making = null, rest = 0;
       let tending = null, todo = [], idle = 0, menDue = false, baking = false, bakeWait = 0, specRest = false; // work ahead in the ground view
       let side = null; // work for the tactical inset: { step, root, made }
+      let held = 0, onGround = false, fence = null, fenceWaits = 0, fenceSpent = 0, heldAll = 0;
+      let treads = null; // the tank whose running tracks are to be linked with the first walk
+      let stones = false; // whether the sets of loose stones are to be linked with it too
+      let rush = false; // the first warm-up goes before what those links left to do
+      const rushMaps = [];
       const copies = new Map(); // decoded copies of queued pictures
       const lone = new WeakSet(); // pictures whose users are known
       let half = null; // such a picture part way up
@@ -477,6 +484,51 @@
         if (h) yield h;
       }
 
+      /** A stand-in for the hull of `v` with its tracks running, or null. */
+      function treadOf(v, hull) {
+        const was = hull.material, ran = v.running;
+        if (ran && kept.run) return stand(hull, kept.run);
+        v.running = null;
+        D.FPWW1.run(v, 0.01, 0, 0.1);
+        if (v.running) {
+          if (kept.run) hull.material.dispose();
+          else kept.run = hull.material;
+          hull.material = was;
+          v.running = ran || null;
+          return stand(hull, kept.run);
+        }
+        if (ran) v.running = ran;
+        return null;
+      }
+
+      /** The driver may set off at once, so the tracks link alongside the first frame. */
+      function treadAhead(scene, camera) {
+        const v = treads;
+        treads = null;
+        const lod = v.children[0], hull = lod && lod.levels && lod.levels[0] && lod.levels[0].object;
+        if (!hull || v.running) return;
+        const s = treadOf(v, hull);
+        if (!s) return;
+        const made = warm(scene, camera, [s]);
+        rush = true;
+        rushMaps.push(s);
+        if (made.length) trials.push({ root: s, made });
+      }
+
+      /** The sight may call for a set of stones that was empty at entry. */
+      function stonesAhead(scene, camera) {
+        const g = scene.children.find((o) => o.name === 'groundScatter');
+        if (!g) return;
+        stones = false;
+        const root = new THREE.Group();
+        for (const o of g.children) if (o.isMesh && !o.isInstancedMesh && (!o.visible || !g.visible)) root.add(stand(o));
+        if (!root.children.length) return;
+        const made = warm(scene, camera, [root]);
+        rush = true;
+        rushMaps.push(root);
+        if (made.length) trials.push({ root, made });
+      }
+
       /** Everything a view may need later. Yields a root to warm, or nothing to wait a frame. */
       function* prepare(S) {
         const { fx, game } = S;
@@ -491,7 +543,12 @@
         kept.scorch.material.needsUpdate = true;
         first.add(kept.scorch);
         if (S.ahead) yield null;
-        if (S.ground && S.buildings && D.FPBuildSite) { const s = D.FPBuildSite.probe(THREE); if (s) first.add(s); }
+        const B = S.ground && S.buildings && D.FPBuildSite;
+        let siteLater = false;
+        if (B && !S.ahead && B.prepareProbe) {
+          try { siteLater = !B.prepareProbe(THREE, BUDGET); } catch (e) { /* probe() reports it */ }
+        }
+        if (B && !siteLater) { const s = B.probe(THREE); if (s) first.add(s); }
         if (S.ahead) yield null;
         const flags = S.ground && (S.scene || jobScene).children.find((o) => o.name === 'pennants');
         if (flags && flags.isInstancedMesh && !flags.visible) first.add(kept.flag || (kept.flag = one(flags)));
@@ -518,19 +575,8 @@
         if (v && v.userData.nation && (!v.running || S.ground) && D.FPWW1.run) {
           const lod = v.children[0], hull = lod && lod.levels && lod.levels[0] && lod.levels[0].object;
           if (hull) {
-            const was = hull.material, ran = v.running;
-            if (ran && kept.run) first.add(stand(hull, kept.run));
-            else {
-              v.running = null;
-              D.FPWW1.run(v, 0.01, 0, 0.1);
-              if (v.running) {
-                if (kept.run) hull.material.dispose();
-                else kept.run = hull.material;
-                hull.material = was;
-                v.running = ran || null;
-                first.add(stand(hull, kept.run));
-              } else if (ran) v.running = ran;
-            }
+            const t = treadOf(v, hull);
+            if (t) first.add(t);
             if (S.ahead) yield null;
             if (D.FPScorch && D.FPWreckFire) first.add(stand(hull, kept.hulk || (kept.hulk = D.FPArmor.material({ char: true }))));
           }
@@ -539,6 +585,12 @@
         if (v && S.ground && D.FPDetail) for (const s of D.FPDetail.warm(THREE, v, kept.run)) first.add(s);
         if (v && S.ground && D.FPHandover) for (const s of D.FPHandover.warm(THREE, v, kept.hulk)) first.add(s);
         yield first;
+        if (siteLater) {
+          // Left over from an early entry: built a little a frame, so that it holds up nothing else.
+          try { for (let i = 0; i < PATIENCE && !B.prepareProbe(THREE, BUDGET); i++) yield null; } catch (e) { /* probe() reports it */ }
+          const s = B.probe(THREE);
+          if (s) yield s;
+        }
         if (S.weather) yield S.weather;
         if (S.extra) yield S.extra;
         if (S.ground) {
@@ -638,6 +690,38 @@
         baking = false;
       }
 
+      function dropFence() {
+        if (!fence) return;
+        try { renderer.getContext().deleteSync(fence); } catch (e) { /* gone with the context */ }
+        fence = null;
+      }
+      /** True while the GPU is still busy with what was queued before. Gives up after a few frames. */
+      function queued() {
+        // A GPU that is always behind must not hold up every lookup, or the first sight pays for them all.
+        if (fenceSpent >= FENCE_WAITS) { dropFence(); return false; }
+        try {
+          const gl = renderer.getContext();
+          if (!gl || !gl.fenceSync) return false;
+          if (fence && gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED && ++fenceWaits < 4) return ++fenceSpent > 0;
+          const had = !!fence;
+          dropFence();
+          fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETED, 0);
+          fenceWaits = 0;
+          if (!had) fenceSpent++;
+          return !had;
+        } catch (e) { fence = null; return false; }
+      }
+
+      /** Asking for uniforms waits for all that is queued, so the ground view waits for the other links. */
+      function busy() {
+        if (!onGround) return false;
+        if (held >= LINK_WAITS || heldAll >= 2 * LINK_WAITS) return false;
+        const all = renderer.info.programs;
+        for (let i = all.length - 1; i >= 0; i--) if (all[i].program && !all[i].isReady()) { held++; heldAll++; dropFence(); return true; }
+        held = 0;
+        return queued();
+      }
+
       function advance(scene, camera) {
         if (scene.overrideMaterial) {
           if (later.length) {
@@ -654,17 +738,20 @@
         later = [];
         if (wait > 0) return void wait--;
         // Look up uniforms of finished programs now, one a frame, rather than at first sight.
-        if (pending.length && (!pending[0].program || pending[0].isReady()) && !(D.FPTankAhead && D.FPTankAhead.linking())) {
+        if (pending.length && (!pending[0].program || pending[0].isReady()) && !(D.FPTankAhead && D.FPTankAhead.linking()) && !busy()) {
           const p = pending.shift();
+          if (held >= LINK_WAITS) held = 0;
           if (p.program) p.getUniforms();
-        } else if (!pending.length && apartLinks.length && (!apartLinks[0].program || apartLinks[0].isReady())) {
+        } else if (!pending.length && apartLinks.length && (!apartLinks[0].program || apartLinks[0].isReady()) && !busy()) {
           const p = apartLinks.shift();
           if (p.program) p.getUniforms();
         }
         if (half) return void fill(false);
-        if (maps.length) return void upload(maps.shift());
+        if (rush && !job) rush = false;
+        if (!rush && rushMaps.length) for (const r of rushMaps.splice(0)) gather(r);
+        if (!rush && maps.length) return void upload(maps.shift());
         // Uniforms are looked up one program a frame, above, before the draw that needs them all.
-        if (trials.length && trials[0].made.every((p) => !p.program || (p.isReady() && !pending.includes(p)))) {
+        if (!rush && trials.length && trials[0].made.every((p) => !p.program || (p.isReady() && !pending.includes(p)))) {
           const t = trials.shift();
           rehearse(scene, camera, t.root);
           if (t.root.userData.done) t.root.userData.done();
@@ -675,6 +762,7 @@
         if (step.done) job = null;
         else if (step.value) {
           queue.push(step.value);
+          rush = false;
           const made = warm(scene, camera, queue);
           gather(step.value);
           if (made.length) trials.push({ root: step.value, made });
@@ -685,11 +773,23 @@
         }
       }
 
+      /** Whether wrecks already lie about, which the inset will show soon. */
+      function wrecked(crowd) {
+        const C = D.FP && D.FP.command, H = C && C.handles && C.handles(), list = H && H.remains;
+        if (list && list.some((r) => r && r.v && !r.man)) return true;
+        if (D.FPAftermath && D.FPAftermath.count && D.FPAftermath.count().wrecks > 0) return true;
+        for (const o of crowd.children) if (o.isMesh && o.material && o.material.customProgramCacheKey && String(o.material.customProgramCacheKey()).startsWith('cmd-wreck')) return true;
+        return false;
+      }
+
       /** The inset draws wrecks with shaders of its own. Get those ready under its lights. */
       function aside(scene, camera) {
-        if (side.wait > 0) return void side.wait--;
+        const early = side.early && (left > 0 || wrecked(D.CmdUnits.group()));
+        if (left > 0 || early || side.wait <= 0) side.early = false;
+        if (!early && !side.soon && side.wait > 0) return void side.wait--;
         if (!side.root) {
           const list = own(() => D.CmdUnits.wreckSample());
+          if (!list && early) return;
           if (!list) return void (side = side.again > 0 ? { wait: 1, root: null, made: null, again: side.again - 1 } : null);
           const root = (side.root = new THREE.Group());
           for (const o of list) {
@@ -697,8 +797,17 @@
             root.add(one(o));
           }
           side.made = warm(scene, camera, [root]);
-          gather(root);
+          if (early && left > 0) (rush = true), rushMaps.push(root);
+          else gather(root);
+          side.soon = early;
           if (!side.made.length) side = null;
+        } else if (side.soon && side.made.some((p) => pending.includes(p))) {
+          // The inset is about to show them: their uniforms go before the others.
+          const p = side.made.find((q) => q.program && q.isReady() && pending.includes(q));
+          if (p) {
+            pending.splice(pending.indexOf(p), 1);
+            p.getUniforms();
+          } else if (side.made.every((q) => !q.program || !pending.includes(q))) side.soon = false;
         } else if (side.made.every((p) => !p.program || (p.isReady() && !pending.includes(p)))) {
           const root = side.root;
           side = null;
@@ -709,13 +818,25 @@
       renderer.render = function (scene, camera) {
         if (left > 0 && scene.isScene && scene.fog) {
           left--;
+          if (side && side.early && !side.root && scene !== jobScene && !scene.overrideMaterial && D.CmdUnits.group() && D.CmdUnits.group().parent === scene) {
+            try { if (wrecked(D.CmdUnits.group())) aside(scene, camera); } catch (e) { side = null; }
+          }
+          else if (side && side.soon && side.root && scene !== jobScene && !scene.overrideMaterial && D.CmdUnits.group() && D.CmdUnits.group().parent === scene) {
+            try { aside(scene, camera); } catch (e) { side = null; }
+          }
           walk(scene, camera);
-        } else if (scene === jobScene && (job || pending.length || later.length || maps.length || trials.length || again || half)) {
+          if (treads && scene === jobScene && !scene.overrideMaterial) {
+            try { own(() => treadAhead(scene, camera)); } catch (e) { treads = null; /* the later warm-up tries again */ }
+          }
+          if (stones && scene === jobScene && !scene.overrideMaterial) {
+            try { own(() => stonesAhead(scene, camera)); } catch (e) { stones = false; /* linked when first seen, as before */ }
+          }
+        } else if (scene === jobScene && (job || pending.length || later.length || maps.length || trials.length || again || half || rushMaps.length)) {
           try {
             advance(scene, camera);
           } catch (e) {
             job = null; // only an early start; the real thing still draws as before
-            queue = []; later = []; pending = []; maps = []; trials = []; again = null;
+            queue = []; later = []; pending = []; maps = []; trials = []; again = null; rush = false; rushMaps.length = 0;
             if (half) { half.t.needsUpdate = true; if (half.bm.close && !half.own) half.bm.close(); half = null; }
           }
         }
@@ -750,11 +871,13 @@
         if (D.FPTankAhead) D.FPTankAhead.settle();
         left = WALKS;
         ahead = group || null;
-        job = jobScene = watchFor = side = null;
+        job = jobScene = watchFor = side = treads = null;
+        stones = onGround = false;
+        dropFence();
         drop(); menDue = false;
         if (half) fill(true);
         apartDrop();
-        later = []; trials = []; again = null;
+        later = []; trials = []; again = null; held = heldAll = fenceSpent = 0; rush = false; rushMaps.length = 0;
       };
       /**
        * Prepare what the view drawing `scene` will need later on. S: { fx, game, weather,
@@ -763,7 +886,9 @@
       begin.later = (scene, S) => {
         jobScene = scene;
         job = prepare(S);
-        side = (S.ground || S.air) && S.buildings && D.CmdUnits && D.CmdUnits.wreckSample ? { wait: S.ground ? 3 : 12, root: null, made: null, again: S.ground ? 9 : 0 } : null;
+        treads = S.ground && S.unit && S.unit.userData.nation && D.FPWW1 && D.FPWW1.run && !S.unit.running ? S.unit : null;
+        stones = onGround = !!S.ground;
+        side = (S.ground || S.air) && S.buildings && D.CmdUnits && D.CmdUnits.wreckSample ? { wait: S.ground ? 3 : 12, root: null, made: null, again: S.ground ? 9 : 0, early: !!S.ground } : null;
         wait = S.air ? SETTLE * 2 : SETTLE; // a flight is busy dressing roofs at first
         watchFor = S.ground && D.FPModels && D.FPModels.prepareUnit && D.Pilot ? S.game : null;
         making = null;

@@ -65,7 +65,15 @@
       const i = Math.max(0, Math.min(nx - 1, Math.round(x / cell))), j = Math.max(0, Math.min(ny - 1, Math.round(z / cell)));
       return L[(j * nx + i) * 4];
     };
-    return { at, rockAt, W, H, version: () => geo.attributes.layers.version };
+    const spiceAt = (x, z) => {
+      const fx = Math.max(0, Math.min(nx - 1.001, x / cell)), fz = Math.max(0, Math.min(ny - 1.001, z / cell));
+      const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j;
+      const a = j * nx + i, b = a + nx, d = a + 1;
+      if (u + v <= 1) return L[a * 4 + 2] * (1 - u - v) + L[d * 4 + 2] * u + L[b * 4 + 2] * v;
+      return L[(b + 1) * 4 + 2] * (u + v - 1) + L[b * 4 + 2] * (1 - u) + L[d * 4 + 2] * (1 - v);
+    };
+    const copy = () => reader({ mesh: { geometry: { parameters: geo.parameters, attributes: { position: geo.attributes.position, layers: { array: L.slice(), version: geo.attributes.layers.version } } } } });
+    return { at, rockAt, spiceAt, copy, W, H, version: () => geo.attributes.layers.version };
   }
 
   /** The stones of one cell, as a packed array. `blocked(x, z)` keeps them out of buildings. */
@@ -415,6 +423,11 @@
       laidData = new Float32Array(out);
     }
     const blocked = (x, z, r) => blocks.some((b) => Math.abs(x - b[0]) < b[2] + r && Math.abs(z - b[1]) < b[3] + r);
+    /** blocked() for one cell, with only the buildings that can reach its stones. */
+    const blockedIn = (cx, cz, list) => {
+      const x = (cx + 0.5) * CELL, z = (cz + 0.5) * CELL, near = list.filter((b) => Math.abs(x - b[0]) < b[2] + CELL && Math.abs(z - b[1]) < b[3] + CELL);
+      return near.length ? (px, pz, r) => near.some((b) => Math.abs(px - b[0]) < b[2] + r && Math.abs(pz - b[1]) < b[3] + r) : null;
+    };
 
     const spiceOf = (cx, cz) => {
       let s = 0;
@@ -482,6 +495,7 @@
     const lend = scan ? {
       scan, epoch: 0, ver: 0, gen: 0, laidFar: 0, laidNear: 0, ground: null, G: null, blocks: [],
       blocked: () => (blocks.length ? blocked : null),
+      blockedIn: (cx, cz, list = blocks) => blockedIn(cx, cz, list),
       restore() { if (at) { gather(at[0], at[1], at[2], at[3], at[4]); for (const o of [scan.far, scan.near]) o.stones.visible = o.shade.visible = o.n > 0; } },
       shown() { for (const o of [scan.far, scan.near]) o.stones.visible = o.shade.visible = o.n > 0; if (scan.count() > 0) group.visible = true; },
     } : null;

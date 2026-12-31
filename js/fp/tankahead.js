@@ -516,7 +516,7 @@
     if (!eye) { eye = new S.THREE.PerspectiveCamera(70, 1.6, 0.15, 4000); eye.updateMatrixWorld(true); }
     stats.done = false;
     firstLinks();
-    if (D.FPFieldPaint) J.cpu.push(chore('field paint', (ms) => { try { const t = D.FPFieldPaint.prepare(S.THREE, J.game, Math.min(ms, 2)); if (t === false) return false; if (t) send(t); } catch (e) { fail(e, { chore: 'field paint' }); try { D.FPFieldPaint.drop(e); } catch (e2) { /* the old paint stays */ } } return true; }));
+    if (D.FPFieldPaint) J.cpu.push(chore('field paint', (ms) => { try { const t = D.FPFieldPaint.prepare(S.THREE, J.game, Math.min(ms, 2)); if (t === false) { if (D.FPFieldPaint.baking && D.FPFieldPaint.baking()) { const i = J.cpu.findIndex((c) => c.chore === 'loads' || c.chore === 'ground maps' || c.chore === 'terrain'); if (i > 0) { J.cpu.unshift(J.cpu.splice(i, 1)[0]); return 'next'; } } return false; } if (t) send(t); } catch (e) { fail(e, { chore: 'field paint' }); try { D.FPFieldPaint.drop(e); } catch (e2) { /* the old paint stays */ } } return true; }));
     J.cpu.push(once('loads', () => {
       for (const m of [D.FPBlastFire, D.FPGunfire, D.FPPlume, D.FPDustTrail]) veil(m, S.THREE);
       if (D.FPTerrain.prepareBed) D.FPTerrain.prepareBed(S.THREE);
@@ -548,7 +548,7 @@
     let over = true;
     try { over = c(ms); } catch (e) { fail(e, c); }
     slow(c.chore || 'link', now() - t);
-    if (over) { const i = list.indexOf(c); if (i >= 0) list.splice(i, 1); }
+    if (over && over !== 'next') { const i = list.indexOf(c); if (i >= 0) list.splice(i, 1); }
     return over;
   }
 

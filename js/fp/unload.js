@@ -398,14 +398,18 @@
   /** Take out fittings already laid where the pedestal goes. */
   function clearFor(K, S, L) {
     const I = intakeOf(S, L), cx = S.x + Math.cos(S.home) * G.stow, cz = S.z + Math.sin(S.home) * G.stow;
+    const fx = I.foot[0], fy = I.foot[1], fz = I.foot[2], hx = I.head[0], hy = I.head[1], hz = I.head[2];
+    const dx = hx - fx, dz = hz - fz, dd = dx * dx + dz * dz;
+    const x0 = Math.min(S.x - 1.45, cx - 0.7, fx - 0.55, hx - 0.9) - 0.01, x1 = Math.max(S.x + 1.45, cx + 0.7, fx + 0.55, hx + 0.9) + 0.01;
+    const z0 = Math.min(S.z - 1.45, cz - 0.7, fz - 0.55, hz - 0.9) - 0.01, z1 = Math.max(S.z + 1.45, cz + 0.7, fz + 0.55, hz + 0.9) + 0.01;
     const inside = (x, y, z) => {
-      if (y < 0.85) return false;
+      if (y < 0.85 || x < x0 || x > x1 || z < z0 || z > z1) return false;
       if (Math.hypot(x - S.x, z - S.z) < 1.45) return true;
       if (Math.hypot(x - cx, z - cz) < 0.7 && y < 5.5) return true;
       if (x > S.x && x < cx && Math.abs(z - cz) < 0.65 && y > 4.2) return true;
-      const dx = I.head[0] - I.foot[0], dz = I.head[2] - I.foot[2], t = clamp01(((x - I.foot[0]) * dx + (z - I.foot[2]) * dz) / (dx * dx + dz * dz));
-      if (Math.hypot(x - I.foot[0] - dx * t, z - I.foot[2] - dz * t) < 0.55 && Math.abs(y - mix(I.foot[1], I.head[1], t)) < 0.8) return true;
-      return Math.hypot(x - I.head[0], z - I.head[2]) < 0.9 && Math.abs(y - I.head[1]) < 1.1;
+      const t = clamp01(((x - fx) * dx + (z - fz) * dz) / dd);
+      if (Math.hypot(x - fx - dx * t, z - fz - dz * t) < 0.55 && Math.abs(y - mix(fy, hy, t)) < 0.8) return true;
+      return Math.hypot(x - hx, z - hz) < 0.9 && Math.abs(y - hy) < 1.1;
     };
     let cut = 0;
     for (const B of K.out.values()) for (const Q of [B, B.fine]) {
@@ -415,17 +419,19 @@
       const key = Q.part.length ? Q.part : Q.aux, k0 = Q.part.length ? 2 : 2;
       const bad = new Uint8Array(n);
       let from = 0, hit = false;
+      const was = cut;
       for (let i = 0; i <= n; i++) {
         const end = i === n || key[i * 12 + k0] !== key[from * 12 + k0];
         if (end) { if (hit) { bad.fill(1, from, i); cut += i - from; } from = i; hit = false; }
-        if (i < n && !hit) for (let j = 0; j < 3; j++) if (inside(Q.p[i * 9 + j * 3], Q.p[i * 9 + j * 3 + 1], Q.p[i * 9 + j * 3 + 2])) hit = true;
+        if (i < n && !hit) for (let j = 0; j < 3; j++) if (inside(Q.p[i * 9 + j * 3], Q.p[i * 9 + j * 3 + 1], Q.p[i * 9 + j * 3 + 2])) { hit = true; break; }
       }
-      if (!bad.includes(1)) continue;
+      if (cut === was) continue;
       for (const [f, w] of [['p', 9], ['nr', 9], ['uv', 6], ['c', 9], ['part', 12], ['box', 12], ['aux', 12]]) {
         const a = Q[f];
         if (!a.length) continue;
-        let o = 0;
-        for (let i = 0; i < n; i++) if (!bad[i]) { for (let j = 0; j < w; j++) a[o++] = a[i * w + j]; }
+        let o = 0, i0 = bad.indexOf(1);
+        o = i0 * w;
+        for (let i = i0; i < n; i++) if (!bad[i]) { for (let j = 0; j < w; j++) a[o++] = a[i * w + j]; }
         a.length = o;
       }
     }

@@ -120,23 +120,33 @@
     return { at: at2, rockAt: R.rockAt, W, H, version: g.version, pad: R.pad, grows };
   }
 
-  function spiceOf(cx, cz) {
+  let owed = new Set(), snap = null, planId = 0;
+  let seenI = new Int32Array(4096), seenD = new Float64Array(4096);
+
+  function spiceOf(cx, cz, g = G) {
     const C = D.FPScatter.CELL;
     let v = 0;
-    for (let i = 0; i <= 2; i++) for (let j = 0; j <= 2; j++) v += G.at((cx + i / 2) * C, (cz + j / 2) * C).spice;
+    if (g.spiceAt) { for (let i = 0; i <= 2; i++) for (let j = 0; j <= 2; j++) v += g.spiceAt((cx + i / 2) * C, (cz + j / 2) * C); }
+    else for (let i = 0; i <= 2; i++) for (let j = 0; j <= 2; j++) v += g.at((cx + i / 2) * C, (cz + j / 2) * C).spice;
     return v;
   }
 
-  function lay(L, cx, cz, born) {
-    const S = D.FPScatter, C = S.CELL, block = L.blocked();
-    let c = S.scatterCell(G, cx, cz, block);
-    if (O && (cx * C < 4 || cz * C < 4 || (cx + 1) * C > G.W - 4 || (cz + 1) * C > G.H - 4)) {
+  const atRim = (cx, cz, C) => !!O && (cx * C < 4 || cz * C < 4 || (cx + 1) * C > G.W - 4 || (cz + 1) * C > G.H - 4);
+
+  function lay(L, cx, cz, born, g = G, bs = L.blocks) {
+    const S = D.FPScatter, C = S.CELL, T = S.STRIDE, block = L.blockedIn ? L.blockedIn(cx, cz, bs) : L.blocked();
+    let c = S.scatterCell(g, cx, cz, block);
+    if (atRim(cx, cz, C)) {
       const o = S.scatterCell(O, cx, cz, block, true);
       if (o.length) { const b = new Float32Array(c.length + o.length); b.set(c); b.set(o, c.length); c = b; }
     }
     let top = 0;
-    for (let i = 0; i < c.length; i += S.STRIDE) top = Math.max(top, fullReach(c[i + 3], c[i + 8], c[i + 12]));
-    return { cx, cz, c, spice: spiceOf(cx, cz), born, top, round: 0 };
+    const r = new Float64Array((c.length / T) * 2);
+    for (let i = 0, k = 0; i < c.length; i += T, k += 2) {
+      r[k] = baseReach(c[i + 3]); r[k + 1] = fullReach(c[i + 3], c[i + 8], c[i + 12]);
+      top = Math.max(top, r[k + 1]);
+    }
+    return { cx, cz, c, r, spice: spiceOf(cx, cz, g), born, top, round: 0, owed: null, seen: 0, d: null, k: null, n: 0 };
   }
 
   function cell(L, cx, cz) {
@@ -144,29 +154,60 @@
     api.stats.built++;
   }
 
+  /** Lays out a cell that changed while it was out of sight, as it was when it changed. */
+  function settle(L, k, e) {
+    const o = e.owed, n = lay(L, e.cx, e.cz, e.born, o.g, o.bs);
+    n.round = e.round;
+    cells.set(k, n);
+    owed.delete(k);
+    api.stats.relaid++;
+    return n;
+  }
+
+  function relay(L, k, e, spice) {
+    const C = D.FPScatter.CELL;
+    if (atRim(e.cx, e.cz, C) || !G.copy || !L.blockedIn) {
+      const n = lay(L, e.cx, e.cz, e.born);
+      n.round = e.round;
+      cells.set(k, n);
+      api.stats.relaid++;
+      return;
+    }
+    if (!snap) snap = { g: G.copy(), bs: L.blocks };
+    e.spice = spice;
+    e.owed = snap;
+    owed.add(k);
+  }
+
   function follow(L) {
     const C = D.FPScatter.CELL;
     if (L.epoch !== epoch || L.ground !== ground) {
       epoch = L.epoch; ground = L.ground; G = L.G; O = outer(ground, G);
-      cells = new Map(); blocks = L.blocks; spiceV = G.version(); ver = L.ver; at = null; dirty = true;
+      cells = new Map(); owed = new Set(); snap = null;
+      blocks = L.blocks; spiceV = G.version(); ver = L.ver; at = null; dirty = true;
       return;
     }
     if (L.ver === ver) return;
     ver = L.ver;
-    if (G.version() !== spiceV) {
-      spiceV = G.version();
-      for (const [k, e] of cells) if (Math.abs(spiceOf(e.cx, e.cz) - e.spice) > 0.2) {
-        const n = lay(L, e.cx, e.cz, e.born); n.round = e.round; cells.set(k, n);
-      }
-    }
+    let moved = null;
     if (L.blocks !== blocks) {
       const was = new Set(blocks.map((b) => b[4])), is = new Set(L.blocks.map((b) => b[4]));
-      const moved = blocks.filter((b) => !is.has(b[4])).concat(L.blocks.filter((b) => !was.has(b[4])));
-      for (const [k, e] of cells) if (moved.some((b) => Math.abs((e.cx + 0.5) * C - b[0]) < b[2] + C && Math.abs((e.cz + 0.5) * C - b[1]) < b[3] + C)) {
-        const n = lay(L, e.cx, e.cz, e.born); n.round = e.round; cells.set(k, n);
-      }
+      moved = blocks.filter((b) => !is.has(b[4])).concat(L.blocks.filter((b) => !was.has(b[4])));
+      if (!moved.length) moved = null;
       blocks = L.blocks;
     }
+    const spiced = G.version() !== spiceV;
+    dirty = true;
+    if (!spiced && !moved) return;
+    spiceV = G.version();
+    snap = null;
+    for (const [k, e] of cells) {
+      const hit = moved && moved.some((b) => Math.abs((e.cx + 0.5) * C - b[0]) < b[2] + C && Math.abs((e.cz + 0.5) * C - b[1]) < b[3] + C);
+      if (!hit && !spiced) continue;
+      const v = spiceOf(e.cx, e.cz);
+      if (hit || Math.abs(v - e.spice) > 0.2) relay(L, k, e, v);
+    }
+    snap = null;
     dirty = true;
   }
 
@@ -175,25 +216,29 @@
   function plan(x, z, fx, fz, half, reach) {
     const C = D.FPScatter.CELL, R = reach + STEP, pad = O ? O.pad : 0;
     const c0 = Math.cos(half + TURN), s0 = Math.sin(half + TURN), c1 = Math.cos(half + 0.3), s1 = Math.sin(half + 0.3);
-    list = []; margin = []; next = 0;
+    list = []; margin = []; next = 0; planId++;
     let x0 = x, x1 = x, z0 = z, z1 = z;
     for (let i = -4; i <= 4; i++) {
       const a = (i / 4) * (half + 0.3), dx = fx * Math.cos(a) - fz * Math.sin(a), dz = fz * Math.cos(a) + fx * Math.sin(a);
       x0 = Math.min(x0, x + dx * R); x1 = Math.max(x1, x + dx * R); z0 = Math.min(z0, z + dz * R); z1 = Math.max(z1, z + dz * R);
     }
-    const lo = Math.floor(-pad / C);
-    for (let cz = Math.max(lo, Math.floor((z0 - C) / C)); cz <= Math.min(Math.ceil((G.H + pad) / C), Math.floor((z1 + C) / C)); cz++) {
-      for (let cx = Math.max(lo, Math.floor((x0 - C) / C)); cx <= Math.min(Math.ceil((G.W + pad) / C), Math.floor((x1 + C) / C)); cx++) {
-        const d = Math.hypot(Math.max(cx * C - x, 0, x - (cx + 1) * C), Math.max(cz * C - z, 0, z - (cz + 1) * C));
+    const lo = Math.floor(-pad / C), hiX = Math.min(Math.ceil((G.W + pad) / C), Math.floor((x1 + C) / C)), hiZ = Math.min(Math.ceil((G.H + pad) / C), Math.floor((z1 + C) / C));
+    const fromX = Math.max(lo, Math.floor((x0 - C) / C));
+    for (let cz = Math.max(lo, Math.floor((z0 - C) / C)); cz <= hiZ; cz++) {
+      const ez = Math.max(cz * C - z, 0, z - (cz + 1) * C), mz = (cz + 0.5) * C - z;
+      for (let cx = fromX; cx <= hiX; cx++) {
+        const ex = Math.max(cx * C - x, 0, x - (cx + 1) * C);
+        if (ex > R + 1 || ez > R + 1) continue;
+        const d = Math.hypot(ex, ez);
         if (d > R) continue;
-        const mx = (cx + 0.5) * C - x, mz = (cz + 0.5) * C - z;
-        if (inView(mx, mz, fx, fz, c0, s0, STEP + SIDE + 6)) list.push({ d, cx, cz });
-        else if (inView(mx, mz, fx, fz, c1, s1, STEP + SIDE + 6)) margin.push({ d, cx, cz });
+        const mx = (cx + 0.5) * C - x;
+        if (inView(mx, mz, fx, fz, c0, s0, STEP + SIDE + 6)) list.push({ d, cx, cz, key: key(cx, cz), e: null, from: 0, to: 0 });
+        else if (inView(mx, mz, fx, fz, c1, s1, STEP + SIDE + 6)) margin.push({ d, cx, cz, key: key(cx, cz) });
       }
     }
     const byD = (a, b) => a.d - b.d;
     list.sort(byD); margin.sort((a, b) => b.d - a.d);
-    if (cells.size > 4000) for (const [k, e] of cells) if (Math.hypot((e.cx + 0.5) * C - x, (e.cz + 0.5) * C - z) > FARTHEST + 40) cells.delete(k);
+    if (cells.size > 4000) for (const [k, e] of cells) if (Math.hypot((e.cx + 0.5) * C - x, (e.cz + 0.5) * C - z) > FARTHEST + 40) { cells.delete(k); owed.delete(k); }
   }
 
   /** Lays out missing cells, nearest first, within this frame's share. */
@@ -202,60 +247,95 @@
     let made = 0;
     for (; next < list.length; next++) {
       const e = list[next];
-      if (cells.has(key(e.cx, e.cz))) continue;
+      if (cells.has(e.key)) continue;
       if (made && now() - t0 > api.build) return made;
       cell(L, e.cx, e.cz); made++;
     }
     // Beside the view, so that a pan finds them ready.
     for (let side = 0; margin.length; ) {
-      const e = margin[margin.length - 1];
-      if (!cells.has(key(e.cx, e.cz))) {
-        if ((made || side) && now() - t0 > api.build) break;
-        cell(L, e.cx, e.cz); side++;
+      const e = margin[margin.length - 1], c = cells.get(e.key);
+      if (!c || c.owed) {
+        if ((made || side) && now() - t0 > api.build) return made;
+        if (c) settle(L, e.key, c); else cell(L, e.cx, e.cz);
+        side++;
       }
       margin.pop();
     }
+    for (const k of owed) {
+      if (now() - t0 > api.build) break;
+      settle(L, k, cells.get(k));
+    }
     return made;
   }
+
+  /** The stones of a cell in sight from where the plan was made, and how far off they are. */
+  function sight(e, x, z, fx, fz, c, sn, S) {
+    const a = e.c, m = a.length / S;
+    if (!e.d) { e.d = new Float64Array(m); e.k = new Int32Array(m); }
+    let n = 0;
+    for (let i = 0, k = 0; i < a.length; i += S, k++) {
+      const dx = a[i] - x, dz = a[i + 2] - z;
+      if (!inView(dx, dz, fx, fz, c, sn, STEP + SIDE)) continue;
+      e.d[n] = Math.hypot(dx, dz); e.k[n++] = k;
+    }
+    e.n = n; e.seen = planId;
+  }
+
+  const reachAt = (b, f, s, k) => (s <= 1 ? b : Math.max(b, Math.min(FARTHEST, (b + (f - b) * k) * s)));
 
   function gather(L, x, z, fx, fz, half, want, was) {
     const S = D.FPScatter.STRIDE, scan = L.scan, yard = D.FPYard && D.FPYard.state ? D.FPYard : null;
     const c = Math.cos(half + TURN), sn = Math.sin(half + TURN);
     const cap = Math.min(BUDGET, scan.far.cap - L.laidFar);
+    const wk = clamp((want - 1) * 0.5, 0, 1);
+    let m = 0;
     hist.fill(0);
-    for (const q of list) {
-      const e = cells.get(key(q.cx, q.cz));
+    for (let l = 0; l < list.length; l++) {
+      const q = list[l];
+      let e = cells.get(q.key);
+      if (e && e.owed) e = settle(L, q.key, e);
+      q.e = null;
       if (!e || !e.c.length || q.d > e.top * want + STEP) continue;
-      const a = e.c;
-      for (let i = 0; i < a.length; i += S) {
-        const dx = a[i] - x, dz = a[i + 2] - z, d = Math.hypot(dx, dz);
-        if (d > reachOf(a[i + 3], want, a[i + 8], a[i + 12]) + STEP || !inView(dx, dz, fx, fz, c, sn, STEP + SIDE)) continue;
-        hist[Math.min(63, Math.floor((d / fullReach(a[i + 3], a[i + 8], a[i + 12])) * 12))]++;
+      if (e.seen !== planId) sight(e, x, z, fx, fz, c, sn, S);
+      q.e = e; q.from = m;
+      if (m + e.n > seenI.length) {
+        const i2 = new Int32Array(Math.max(seenI.length * 2, m + e.n)), d2 = new Float64Array(i2.length);
+        i2.set(seenI.subarray(0, m)); d2.set(seenD.subarray(0, m));
+        seenI = i2; seenD = d2;
       }
+      const r = e.r;
+      for (let j = 0; j < e.n; j++) {
+        const k = e.k[j], d = e.d[j], f = r[k * 2 + 1];
+        if (d > reachAt(r[k * 2], f, want, wk) + STEP) continue;
+        hist[Math.min(63, Math.floor((d / f) * 12))]++;
+        seenI[m] = k; seenD[m++] = d;
+      }
+      q.to = m;
     }
     let sum = 0;
     fit = MOST;
     for (let i = 0; i < 64; i++) { sum += hist[i]; if (sum > cap) { fit = Math.max(1.2, (i - 1) / 12); break; } }
-    const use = Math.min(want, Math.max(fit, Math.min(s, want)));
+    const use = Math.min(want, Math.max(fit, Math.min(s, want))), uk = clamp((use - 1) * 0.5, 0, 1);
     scan.far.n = L.laidFar; scan.near.n = L.laidNear;
     scan.far.born.array.fill(0, 0, L.laidFar); scan.near.born.array.fill(0, 0, L.laidNear);
     let n = 0, beyond = 0;
     round++;
     const wc = was ? Math.cos(was.half + TURN) : 0, ws = was ? Math.sin(was.half + TURN) : 0, C = D.FPScatter.CELL;
-    for (const q of list) {
-      const e = cells.get(key(q.cx, q.cz));
-      if (!e || !e.c.length || q.d > e.top * use + STEP) continue;
+    for (let l = 0; l < list.length; l++) {
+      const q = list[l], e = q.e;
+      if (!e || q.d > e.top * use + STEP) continue;
       // Ground that comes into view from the side rises instead of appearing at once.
       if (was && e.round !== round - 1 && !inView((e.cx + 0.5) * C - was.x, (e.cz + 0.5) * C - was.z, was.fx, was.fz, wc, ws, STEP + SIDE + 6)) e.born = clock;
       e.round = round;
-      const a = e.c;
-      for (let i = 0; i < a.length; i += S) {
-        const dx = a[i] - x, dz = a[i + 2] - z, d = Math.hypot(dx, dz);
-        if (d > reachOf(a[i + 3], use, a[i + 8], a[i + 12]) + STEP || !inView(dx, dz, fx, fz, c, sn, STEP + SIDE)) continue;
+      const a = e.c, r = e.r;
+      for (let j = q.from; j < q.to; j++) {
+        const k = seenI[j], d = seenD[j], i = k * S;
+        if (use !== want && d > reachAt(r[k * 2], r[k * 2 + 1], use, uk) + STEP) continue;
         if (yard && yard.cleared(a[i], a[i + 2], a[i + 3])) continue;
         const o = scan.slot(d, a[i + 3], STEP);
         if (!o) continue;
-        o.data.set(a.subarray(i, i + S), o.n * S);
+        const out = o.data, at0 = o.n * S;
+        for (let t = 0; t < S; t++) out[at0 + t] = a[i + t];
         o.born.array[o.n++] = e.born;
         n++;
         if (d > 64) beyond++;
@@ -279,7 +359,7 @@
   const api = {
     MOST, FARTHEST, BUDGET, FADE, reachOf, stretch, common, patch, attach, U,
     off: false, build: BUILD, lift: 0.15,
-    stats: { s: 1, stones: 0, beyond: 0, gathers: 0, built: 0, ms: 0, worst: 0 },
+    stats: { s: 1, stones: 0, beyond: 0, gathers: 0, built: 0, relaid: 0, ms: 0, worst: 0 },
 
     /** How far a stone of radius r has risen at `d` metres, as the shader shows it. */
     show(r, d, rock, spice, born = 0, seed = 0, out = false) {
@@ -292,6 +372,7 @@
     },
     get on() { return on; },
     get cells() { return cells; },
+    get owed() { return owed.size; },
 
     /** After the scatter is shown and before the ground-view frame is drawn. */
     begin(camera, zoom, dt) {
