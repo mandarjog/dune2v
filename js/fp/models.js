@@ -1990,7 +1990,8 @@
     },
 
     unit(type, owner, piloted) {
-      if (D.FPWW1.has(type)) return template('u:' + type + ':' + owner + (piloted ? ':p' : ''), () => D.FPWW1.build(type, owner, piloted));
+      if (D.FPNewModels && D.FPWW1.has(type)) D.FPNewModels.used(type, owner, piloted);
+      if (D.FPWW1.has(type)) return template('u:' + type + ':' + owner + (piloted ? ':p' : ''), () => (!piloted && D.FPWW1.takeOwn && D.FPWW1.takeOwn(type, owner)) || D.FPWW1.build(type, owner, piloted));
       return squad(type, owner);
     },
 
@@ -2002,10 +2003,17 @@
     prepareUnit(type, owner, piloted, ms) {
       const key = 'u:' + type + ':' + owner + (piloted ? ':p' : '');
       if (templates.has(key)) return true;
+      if (!piloted && D.FPNewModels && D.FPNewModels.holds(type, owner)) return D.FPNewModels.carry(type, owner, ms);
       if (!D.FPWW1.prepare(type, owner, piloted, ms)) return false;
       templates.set(key, D.FPWW1.build(type, owner, piloted));
       return true;
     },
+    /** Keep the model js/fp/newmodels.js built ahead, or a copy of it without asking for it. */
+    keepUnit(type, owner, obj) {
+      const key = 'u:' + type + ':' + owner;
+      if (!templates.has(key)) templates.set(key, obj || D.FPWW1.takeOwn(type, owner) || D.FPWW1.build(type, owner, false));
+    },
+    copyUnit: (type, owner) => templates.get('u:' + type + ':' + owner).clone(true),
 
     ornithopter(owner) {
       return template('orni:' + owner, () => ornithopter(palette(owner)));

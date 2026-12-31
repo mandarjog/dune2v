@@ -105,11 +105,55 @@
     return geos.length ? D.FPAssets.mergeGeometries(geos) : null;
   }
 
-  function farKind(type, owner) {
+  // Kinds made ahead of need for the inset (js/fp/newmodels.js). They join the others when first asked for.
+  const farKept = new Map();
+  function farAhead(type, owner, ms, owe) {
+    const key = type + ':' + owner;
+    if (kinds.has(key) || !group) return true;
+    let A = farKept.get(key);
+    if (!A) farKept.set(key, (A = { src: D.FPWW1.buildFar(type, owner), job: null, K: null, owe, batches: [], paints: [], meshes: [], from: sideColor(owner).getHex() + D.FPWW1.nationOf(owner) }));
+    if (A.K) return true;
+    if (!A.job) A.job = D.FPArmor.baking(A.src);
+    const end = performance.now() + ms;
+    try {
+      for (;;) {
+        if (A.job.next().done) break;
+        if (performance.now() >= end) return false;
+      }
+      const b = batches.length, p = paints.length, c = group.children.length;
+      try {
+        A.K = farKind(type, owner, A.src);
+      } finally {
+        kinds.delete(key);
+        A.batches = batches.splice(b);
+        A.paints = paints.splice(p);
+        A.meshes = group.children.slice(c);
+        for (const m of A.meshes) group.remove(m);
+      }
+      return true;
+    } catch (e) { farKept.delete(key); throw e; }
+  }
+  function farKind(type, owner, made) {
     const key = type + ':' + owner;
     if (kinds.has(key)) return kinds.get(key);
-    const src = D.FPWW1.buildFar(type, owner);
-    D.FPArmor.bakeOcclusion(src);
+    const A = !made && farKept.get(key);
+    if (A) {
+      farKept.delete(key);
+      if (A.from === sideColor(owner).getHex() + D.FPWW1.nationOf(owner)) {
+      if (A.owe) A.owe();
+      if (A.K) {
+        batches.push(...A.batches);
+        for (const P of A.paints) (paints.push(P), paint(P));
+        for (const m of A.meshes) group.add(m);
+        kinds.set(key, A.K);
+        return A.K;
+      }
+      D.FPArmor.finish(A.job);
+      return farKind(type, owner, A.src);
+      }
+    }
+    const src = made || D.FPWW1.buildFar(type, owner);
+    if (!made) D.FPArmor.bakeOcclusion(src);
     const info = src.userData;
     const col = sideColor(owner);
     const hsl = {};
@@ -1114,6 +1158,9 @@
     group: () => group,
     /** Work on a vehicle's close-up model ahead of need (js/fp/airahead.js). */
     nearAhead,
+    farAhead,
+    dropFar: () => farKept.clear(),
+    hasFar: (type, owner) => kinds.has(type + ':' + owner),
     kit: { batch, withLite, liteShadow, nearKind, kinds: () => kinds, unbatch: (b) => { const i = batches.indexOf(b); if (i >= 0) batches.splice(i, 1); b.mesh.removeFromParent(); b.mesh.dispose(); }, burnt: () => wreckMat || (wreckMat = D.FPArmor.material({ burnt: true })), three: () => THREE, foot: () => drawn && drawn.foot }, // js/fp/airgather.js
     /** Let go of close-up models left half built. */
     dropAhead() { for (const K of kinds.values()) K.making = null; },

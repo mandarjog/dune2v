@@ -34,6 +34,7 @@
   /** Gear and shading of one model of vehicle. */
   function vehicle(THREE, type, owner, piloted, ms) {
     const M = D.FPModels, key = nation(owner) + ':' + type + (piloted ? ':p' : '');
+    if (!piloted && type === 'harvester' && D.FPNewModels) D.FPNewModels.waive(type, owner);
     if (!M.hasUnit(type, owner, piloted)) { M.prepareUnit(type, owner, piloted, ms); return false; }
     let obj = models.get(key);
     if (!obj) models.set(key, (obj = M.unit(type, owner, piloted)));
@@ -126,7 +127,7 @@
       const d = Math.hypot(u.x - cx, u.y - cy) * F.TILE;
       if (seenNow) want(u.type, u.owner, 25);
       else if (u.type === 'harvester') want(u.type, u.owner, 60 + d * 0.2);
-      else if (M.hasUnit(u.type, u.owner, false)) want(u.type, u.owner, 710 + d * 0.01);
+      else if (M.hasUnit(u.type, u.owner, false) && !(D.FPNewModels && D.FPNewModels.owes(u.type, u.owner))) want(u.type, u.owner, 710 + d * 0.01);
     }
     for (const b of game.buildings || []) {
       const def = D.config.buildings && D.config.buildings[b.type];

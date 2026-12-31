@@ -1382,6 +1382,7 @@
       const L = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
       const n = Math.max(1, Math.round(L / (gap || 0.11)));
       let head = rivetHeads.get(r || 0.017);
+      if (D.FPArmor.shared) D.FPArmor.shared('r' + (r || 0.017), !head);
       if (!head) {
         const o = new THREE.OctahedronGeometry(r || 0.017, 0);
         rivetHeads.set(r || 0.017, (head = [o.attributes.position.array, o.attributes.normal.array]));

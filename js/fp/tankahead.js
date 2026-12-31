@@ -375,6 +375,7 @@
     return chore('vehicle', (ms) => {
       if (built.has(k) && stage === 0) { if (p) { J.pilot = M.unit(t, o, p); queue(J.pilot); J.gpu.push(once('later', later)); } return true; }
       if (stage === 0) {
+        if (!p && D.FPNewModels) D.FPNewModels.waive(t, o);
         if (!M.hasUnit(t, o, p)) { M.prepareUnit(t, o, p, ms); return false; }
         obj = M.unit(t, o, p);
         stage = 1;
@@ -668,7 +669,7 @@
     }
     if (!J.gpu.length && !J.pending.length && !J.lookups.length && !J.trials.length && !J.A.link.sending() && !J.A.link.coming()) {
       stats.done = true;
-      if (J.look-- > 0) return;
+      if (J.look-- > 0) { if (D.FPNewModels && ms >= BUDGET) D.FPNewModels.idle(J.S.THREE, J.game); return; }
       J.look = LOOK;
       for (const v of vehicles()) if (!built.has(v[3])) J.cpu.push(vehicle(v));
       J.cpu.push(...buildings());

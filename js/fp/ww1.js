@@ -34,6 +34,7 @@
   };
 
   function livery(id) {
+    if (D.FPArmor.shared) D.FPArmor.shared('n' + id, !nations[id]);
     if (nations[id]) return nations[id];
     const A = D.FPArmor;
     const L = LIVERY[id];
@@ -910,9 +911,10 @@
   }
   const sub = (V, lift) => V.kit(V.N.ground, lift, V.low);
   /** Put a kit's mesh under `host`, later on if the kit is a lazy one. */
+  let standIns = 0;
   function attach(V, host, kit, name) {
     const mesh = kit.lazy ? new THREE.Object3D() : kit.build(name);
-    if (kit.lazy) V.owed.push({ host, kit, name, mesh });
+    if (kit.lazy) { V.owed.push({ host, kit, name, mesh }); standIns++; }
     host.add(mesh);
   }
 
@@ -2576,6 +2578,7 @@
   }
 
   const ahead = new Map(); // models being built a little at a time
+  const apart = new Map(); // the same, for js/fp/newmodels.js
   const aheadKey = (type, owner, piloted) => nationOf(owner) + ':' + type + ':' + owner + (piloted ? ':p' : '');
 
   function* building(type, owner, piloted, lazy) {
@@ -2676,6 +2679,29 @@
       }
       return D.FPNumbers.prepare(A.model.userData.key, A.model.userData, spotSource(A.model), end - performance.now());
     },
+    /** Stand-ins made so far by prepare(), and whether one is under way (js/fp/newmodels.js). */
+    standIns: () => standIns,
+    preparing: (type, owner, piloted) => ahead.has(aheadKey(type, owner, piloted)),
+    /** prepare() in a slot of its own, which only js/fp/models.js takes from. */
+    prepareOwn(type, owner, ms) {
+      const k = aheadKey(type, owner, false);
+      let A = apart.get(k);
+      if (!A) apart.set(k, (A = { job: building(type, owner, false, true), model: null }));
+      const end = performance.now() + ms;
+      while (!A.model) {
+        const s = A.job.next();
+        if (s.done) A.model = s.value;
+        if (performance.now() > end) return false;
+      }
+      return D.FPNumbers.prepare(A.model.userData.key, A.model.userData, spotSource(A.model), end - performance.now());
+    },
+    takeOwn(type, owner) {
+      const k = aheadKey(type, owner, false), A = apart.get(k);
+      if (!A) return null;
+      apart.delete(k);
+      try { return A.model || D.FPArmor.finish(A.job); } catch (e) { laying = null; if (D.FPNewModels) D.FPNewModels.waive(type, owner); return null; }
+    },
+    dropOwn(type, owner) { apart.delete(aheadKey(type, owner, false)); laying = null; },
     /** Distant version of a vehicle for the command view. */
     buildFar(type, owner) {
       const id = nationOf(owner);

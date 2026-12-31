@@ -588,6 +588,7 @@
     return true;
   }
   function planFor(id, hullHi, hullLo) {
+    if (D.FPNewModels && D.FPNewModels.fitted) D.FPNewModels.fitted(hullHi);
     planAhead(id, hullHi, hullLo, Infinity);
     return plans.get(hullHi);
   }
@@ -1030,6 +1031,7 @@
   const api = (D.FPGather = {
     T, PLANS, MOST, FAR, VERT, FRAG, RUN_PARS, RUN_BODY, gearUniforms, off: false, finish, state, step, loadPose, pose, sync, prepare, fit, strip, wreck, draw, put, calm,
     begin: () => { used = 0; },
+    planned: (hullHi) => plans.get(hullHi) || null, // js/fp/newmodels.js
     init: (three) => { THREE = three; },
     stats: () => ({ rigs: stats.rigs, cards: used, ms: stats.ms, plans: made.map((B) => ({ id: B.id, tris: B.tris, ms: Math.round(B.ms), slices: B.slices, worst: Math.round(B.worst * 10) / 10 })) }),
   });

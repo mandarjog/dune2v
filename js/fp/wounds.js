@@ -302,7 +302,50 @@
     return out;
   }
 
+  // Surveys worked out ahead of need (js/fp/newmodels.js), used only if they were made from the same hull.
+  const ahead = new Map();
+  const aheadStats = { used: 0, missed: 0 };
+  const DIST = [];
+  for (let dv = -5; dv <= 5; dv++) for (let du = -5; du <= 5; du++) DIST.push(Math.hypot(du, dv) * CELL);
+  function trackOf(obj) {
+    const track = { z0: 1e9, z1: -1e9, top: 0 }, run = obj.children[0].levels[0].object.geometry.attributes.run;
+    if (run) for (let i = 0, A = run.array; i < A.length; i += 4) if (A[i + 3] === 1) { track.z0 = Math.min(track.z0, A[i]); track.z1 = Math.max(track.z1, A[i]); track.top = Math.max(track.top, A[i + 1]); }
+    return track;
+  }
+  function madeFrom(obj, marks) {
+    const geos = hostsOf(obj).map((H) => { const g = H.lod.levels[H.lod.levels.length - 1].object.geometry; return (D.FPTankKit && D.FPTankKit.plain(g)) || g; });
+    const pose = D.FPWW1.mounts(obj).map((m) => [m.t.position.x, m.t.position.y, m.t.position.z, m.arc ? [m.arc[0], m.arc[1], m.gun.position.y, m.z, m.reach].join() : ''].join()).join(';');
+    return { geos, pose, marks, track: trackOf(obj) };
+  }
+  function same(a, b) {
+    return a.marks === b.marks && a.pose === b.pose && a.geos.length === b.geos.length && a.geos.every((g, i) => g === b.geos[i]) &&
+      a.track.z0 === b.track.z0 && a.track.z1 === b.track.z1 && a.track.top === b.track.top;
+  }
   function survey(obj, marks) {
+    const key = obj.userData.key;
+    if (surveys.has(key)) return surveys.get(key);
+    let job = null;
+    const A = ahead.get(key);
+    if (A) {
+      ahead.delete(key);
+      try {
+        if (same(A.from, madeFrom(obj, marks))) {
+          aheadStats.used++;
+          if (A.R) { surveys.set(key, A.R); return A.R; }
+          job = A.job;
+        } else aheadStats.missed++;
+      } catch (e) { job = null; }
+    }
+    if (!job) return surveyNow(obj, marks);
+    let s;
+    try {
+      do s = job.next(); while (!s.done);
+    } catch (e) { return surveyNow(obj, marks); }
+    surveys.set(key, s.value);
+    return s.value;
+  }
+  /** The same survey in one go. It stays a plain function, which runs faster than the generator. */
+  function surveyNow(obj, marks) {
     const U = obj.userData, key = U.key;
     if (surveys.has(key)) return surveys.get(key);
     const hosts = hostsOf(obj);
@@ -448,6 +491,171 @@
     const R = { spots, keep, track, surface, top: U.height || 3, at: hosts.map((h) => h.at), size };
     surveys.set(key, R);
     return R;
+  }
+  /** Work on the survey of a model for about `ms` milliseconds. True once it is ready. */
+  function prepare(obj, marks, ms) {
+    const key = obj.userData.key;
+    if (!key || !obj.children[0] || !obj.children[0].isLOD || surveys.has(key)) return true;
+    let A = ahead.get(key);
+    if (!A) ahead.set(key, (A = { from: madeFrom(obj, marks), job: surveying(obj, marks, true), R: null }));
+    if (A.R) return true;
+    const end = performance.now() + ms;
+    try {
+      for (;;) {
+        const s = A.job.next();
+        if (s.done) { A.R = s.value; A.job = null; return true; }
+        if (performance.now() >= end) return false;
+      }
+    } catch (e) { ahead.delete(key); throw e; }
+  }
+  function* surveying(obj, marks, quick) {
+    const U = obj.userData;
+    const hosts = hostsOf(obj);
+    const keep = [];
+    const turret = hosts.findIndex((h) => h.t && h.t.name === 'turret');
+    for (const s of marks || []) {
+      const e = s.m.elements, h = s.host ? turret : 0;
+      if (h < 0) continue;
+      const o = hosts[h].at;
+      keep.push({ h, p: [e[12], e[13], e[14]], w: [e[12] + o[0], e[13] + o[1], e[14] + o[2]], r: Math.max(0.3, Math.max(s.w, s.h) * 0.55) });
+    }
+    const ext = Math.max(U.len || 6, (U.half || 2) * 2) * 0.5 + 1.5, top = (U.height || 3) + 1;
+    const nu = Math.ceil((ext * 2) / CELL), nv = Math.ceil(top / CELL);
+    const G = SIDES.map(() => ({ d: new Float32Array(nu * nv).fill(-1e9), k: new Int8Array(nu * nv).fill(-1), h: new Int8Array(nu * nv), f: new Float32Array(nu * nv) }));
+    const track = { z0: 1e9, z1: -1e9, top: 0 };
+    for (let hi = 0; hi < hosts.length; hi++) {
+      const H = hosts[hi];
+      const g0 = H.lod.levels[H.lod.levels.length - 1].object.geometry, g = (D.FPTankKit && D.FPTankKit.plain(g0)) || g0, A = g.attributes;
+      if (!A.surf || g.index) continue;
+      const P = A.position.array, S = A.surf.array, o = H.at;
+      for (let i = 0, n = P.length / 3; i < n; i += 3) {
+        if (quick && (i & 511) === 0) yield;
+        const kind = Math.round(S[i * 4]);
+        const a = [P[i * 3] + o[0], P[i * 3 + 1] + o[1], P[i * 3 + 2] + o[2]];
+        const b = [P[i * 3 + 3] + o[0], P[i * 3 + 4] + o[1], P[i * 3 + 5] + o[2]];
+        const c = [P[i * 3 + 6] + o[0], P[i * 3 + 7] + o[1], P[i * 3 + 8] + o[2]];
+        const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+        const nrm = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx], nl = Math.hypot(nrm[0], nrm[1], nrm[2]) || 1;
+        for (let s = 0; s < 4; s++) {
+          const ax = s < 2 ? 0 : 2, ua = 2 - ax, sg = SIDES[s][0] + SIDES[s][1];
+          const au = (a[ua] + ext) / CELL, av = a[1] / CELL, bu = (b[ua] + ext) / CELL, bv = b[1] / CELL, cu = (c[ua] + ext) / CELL, cv = c[1] / CELL;
+          const det = (bu - au) * (cv - av) - (cu - au) * (bv - av);
+          if (Math.abs(det) < 1e-4) continue;
+          const u0 = Math.max(0, Math.floor(Math.min(au, bu, cu))), u1 = Math.min(nu - 1, Math.ceil(Math.max(au, bu, cu)));
+          const v0 = Math.max(0, Math.floor(Math.min(av, bv, cv))), v1 = Math.min(nv - 1, Math.ceil(Math.max(av, bv, cv)));
+          const g2 = G[s];
+          for (let v = v0; v <= v1; v++) for (let u = u0; u <= u1; u++) {
+            const x = u + 0.5 - au, y = v + 0.5 - av;
+            const wb = (x * (cv - av) - (cu - au) * y) / det, wc = ((bu - au) * y - x * (bv - av)) / det, wa = 1 - wb - wc;
+            if (wa < 0 || wb < 0 || wc < 0) continue;
+            const d = (a[ax] * wa + b[ax] * wb + c[ax] * wc) * sg, j = v * nu + u;
+            if (d > g2.d[j]) { g2.d[j] = d; g2.k[j] = kind; g2.h[j] = hi; g2.f[j] = Math.abs(nrm[ax]) / nl; }
+          }
+        }
+      }
+    }
+    // Thin fittings such as fixed guns can slip between samples: mark the cells their corners fall in.
+    for (const H of hosts) {
+      const g0 = H.lod.levels[H.lod.levels.length - 1].object.geometry, g = (D.FPTankKit && D.FPTankKit.plain(g0)) || g0, A = g.attributes;
+      if (!A.surf || g.index) continue;
+      const P = A.position.array, S = A.surf.array, o = H.at, w = [0, 0, 0];
+      for (let i = 0, n = P.length / 3; i < n; i++) {
+        if (quick && (i & 2047) === 0) yield;
+        const kind = Math.round(S[i * 4]);
+        if (kind !== 2 && kind !== 6) continue;
+        w[0] = P[i * 3] + o[0]; w[1] = P[i * 3 + 1] + o[1]; w[2] = P[i * 3 + 2] + o[2];
+        const v = Math.floor(w[1] / CELL);
+        if (v < 0 || v >= nv) continue;
+        for (let s = 0; s < 4; s++) {
+          const ax = s < 2 ? 0 : 2, u = Math.floor((w[2 - ax] + ext) / CELL);
+          if (u < 0 || u >= nu) continue;
+          const j = v * nu + u, d = w[ax] * (SIDES[s][0] + SIDES[s][1]);
+          if (G[s].k[j] >= 0 && G[s].k[j] <= 1 && d > G[s].d[j] - 0.03) G[s].f[j] = 0;
+        }
+      }
+    }
+    const run = hosts[0].lod.levels[0].object.geometry.attributes.run;
+    if (run) for (let i = 0, A = run.array; i < A.length; i += 4) if (A[i + 3] === 1) { track.z0 = Math.min(track.z0, A[i]); track.z1 = Math.max(track.z1, A[i]); track.top = Math.max(track.top, A[i + 1]); }
+    if (track.z0 > track.z1) Object.assign(track, { z0: -(U.len || 6) * 0.4, z1: (U.len || 6) * 0.4, top: 0.9 });
+    const at = (s, u, v) => {
+      const d = G[s].d[v * nu + u] * (SIDES[s][0] + SIDES[s][1]), w = (u + 0.5) * CELL - ext, y = (v + 0.5) * CELL;
+      return s < 2 ? [d, y, w] : [w, y, d];
+    };
+    // Where guns sit and swing, in the model's frame: hull plate there takes no opening.
+    const guns = [];
+    for (const m of D.FPWW1.mounts(obj)) {
+      const o = m.t.position, g = m.gun.position, len = Math.abs(m.z) + (m.reach || 1);
+      if (!m.arc) continue;
+      guns.push({ p: [o.x, o.y + g.y, o.z], r: 0.7 });
+      for (let i = -2; i <= 2; i++) {
+        const yaw = m.arc[0] + (m.arc[1] * i) / 2, dx = -Math.sin(yaw), dz = -Math.cos(yaw);
+        for (let t = 0.4; t <= len; t += 0.4) guns.push({ p: [o.x + dx * t, o.y + g.y, o.z + dz * t], r: 0.3 });
+      }
+    }
+    const size = Math.max(0.7, Math.min(1.15, (U.len || 6) / 7));
+    const SPAN = 5;
+    const spots = [];
+    for (let s = 0; s < SIDES.length; s++) {
+      const g = G[s], good = [], any = [], ua = s < 2 ? 2 : 0, ax = 2 - ua, sg = SIDES[s][0] + SIDES[s][1];
+      const near = guns.filter((G2) => G2.p[ax] * sg > -0.5);
+      for (let v = 3; v < nv - 2; v++) for (let u = 2; u < nu - 2; u++) {
+        if (quick && u === 2 && v % 3 === 0) yield;
+        const j = v * nu + u;
+        if (g.k[j] < 0 || g.k[j] > 1 || g.f[j] < 0.75) continue;
+        const h = g.h[j], H = hosts[h];
+        if (h && !H.free) continue; // mantlets and ball mounts
+        const p = at(s, u, v);
+        // Radius of solid plate around this spot, clear of outline, openings, fittings and guns.
+        let fit = SPAN * CELL, room = 0;
+        for (let dv = -SPAN; dv <= SPAN; dv++) for (let du = -SPAN; du <= SPAN; du++) {
+          const dist = quick ? DIST[(dv + 5) * 11 + du + 5] : Math.hypot(du, dv) * CELL;
+          if (dist > SPAN * CELL + 0.2) continue;
+          const uu = u + du, vv = v + dv;
+          let ok = uu >= 0 && vv >= 0 && uu < nu && vv < nv;
+          if (ok) {
+            const q = vv * nu + uu;
+            ok = g.k[q] >= 0 && g.k[q] <= 1 && g.h[q] === h && g.f[q] > 0.6 && Math.abs(g.d[q] - g.d[j]) < 0.07 + dist * 0.45;
+          }
+          if (ok) room++; else fit = Math.min(fit, dist - CELL * 0.75);
+        }
+        for (const K of keep) fit = Math.min(fit, Math.hypot(K.w[0] - p[0], K.w[1] - p[1], K.w[2] - p[2]) - K.r - 0.15);
+        if (h) {
+          // Clear of the turret's own gun and the plate it comes through.
+          const gx = p[0] - H.at[0] - H.gun[0], gy = p[1] - H.at[1] - H.gun[1], gz = p[2] - H.at[2] - H.gun[2];
+          fit = Math.min(fit, Math.hypot(gx, gy, Math.max(0, gz)) - 0.45);
+        } else {
+          for (const G2 of near) {
+            if ((G2.p[ax] - p[ax]) * sg < -0.5) continue;
+            fit = Math.min(fit, Math.hypot(G2.p[ua] - p[ua], G2.p[1] - p[1]) - G2.r);
+          }
+        }
+        const spot = { s, h, p, room, fit };
+        if (fit >= REACH[2] * size * 1.15 + 0.05) good.push(spot);
+        else if (fit >= 0.02 && room > 20) any.push(spot);
+      }
+      // Where plate is scarce, take what can still hold a small punched hole before bare corners.
+      const some = good.concat(any.filter((c) => c.fit >= REACH[2] * size * 0.8));
+      const L = good.length >= 12 ? good : some.length >= 6 ? some : good.concat(any);
+      // Plate standing well out from the flank, such as a sponson, takes no larger break.
+      if (s < 2 && L.length) {
+        const out = L.map((c) => c.p[0] * sg).sort((a, b) => a - b)[L.length >> 1];
+        for (const c of L) c.out = c.p[0] * sg > out + 0.4;
+      }
+      spots.push(L);
+    }
+    /** Depth of the outermost surface seen from side s at (along, y). */
+    const surface = (s, w, y) => {
+      const u = Math.floor((w + ext) / CELL), v = Math.floor(y / CELL);
+      let best = null, bd = 1e9;
+      for (let dv = -3; dv <= 3; dv++) for (let du = -3; du <= 3; du++) {
+        const uu = u + du, vv = v + dv;
+        if (uu < 0 || vv < 0 || uu >= nu || vv >= nv || G[s].k[vv * nu + uu] < 0) continue;
+        const d = du * du + dv * dv;
+        if (d < bd) { bd = d; best = { p: at(s, uu, vv), h: G[s].h[vv * nu + uu] }; }
+      }
+      return best;
+    };
+    return { spots, keep, track, surface, top: U.height || 3, at: hosts.map((h) => h.at), size };
   }
 
   // ---------- one tank's record ----------
@@ -800,5 +1008,5 @@
     return !crew;
   }
 
-  D.FPWounds = { WRECK_PARS, WRECK, wreckUniforms, bequest, inherit, PARS, VPARS, VBODY, BODY, NORMAL, GLOW, LIGHT, uniforms, sync, aim, burstAt, foresee, strip, watch, wanted, smokiness, survey, live, REACH, gradeOf };
+  D.FPWounds = { WRECK_PARS, WRECK, wreckUniforms, bequest, inherit, PARS, VPARS, VBODY, BODY, NORMAL, GLOW, LIGHT, uniforms, sync, aim, burstAt, foresee, strip, watch, wanted, smokiness, survey, prepare, aheadStats, drop: () => ahead.clear(), live, REACH, gradeOf };
 })(typeof window !== 'undefined' ? window : globalThis);

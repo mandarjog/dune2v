@@ -48,7 +48,7 @@
    */
   function nextModel(game, camera, ordered) {
     const M = D.FPModels, W = D.FPWW1, F = D.FPFrame;
-    const want = (type, owner, p, sure) => (W.has(type) && !M.hasUnit(type, owner, p) ? [type, owner, p, !!sure] : null);
+    const want = (type, owner, p, sure) => (W.has(type) && (!M.hasUnit(type, owner, p) || (!p && D.FPNewModels && D.FPNewModels.owes(type, owner))) ? [type, owner, p, !!sure] : null);
     let found = null, best = Infinity;
     for (const b of game.buildings || []) {
       if (b.hp <= 0) continue;
@@ -642,6 +642,10 @@
         if (rest-- <= 0) {
           rest = LOOK;
           making = nextModel(watchFor, camera, builtAhead >= AHEAD);
+          if (making && !making[2] && D.FPNewModels && D.FPNewModels.owes(making[0], making[1])) {
+            D.FPNewModels.waive(making[0], making[1]);
+            if (D.FPModels.hasUnit(making[0], making[1], false)) { if (!making[3]) builtAhead++; making = null; }
+          }
           // A game begun without soldiers gets them ready once a barracks goes up.
           const foot = menDue && !job && footOf(watchFor);
           if (foot) (menDue = false), (job = men(foot));
@@ -689,6 +693,7 @@
         if (D.FPDress && D.FPDress.forget) D.FPDress.forget();
         if (D.FPForesee) D.FPForesee.forget();
         baking = false;
+        if (D.FPNewModels) D.FPNewModels.rest();
       }
 
       function dropFence() {
@@ -859,6 +864,7 @@
         }
         if (tending && scene === jobScene && !scene.overrideMaterial && left <= 0) {
           try { tend(camera); } catch (e) { drop(); }
+          if (tending && D.FPNewModels) D.FPNewModels.tend(THREE, tending, camera.position, !!making);
         }
         if (!half) return render.call(this, scene, camera);
         // Wet armor and walls reflect the storm deck through uniforms of their own.

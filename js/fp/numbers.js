@@ -514,5 +514,5 @@
     };
   }
 
-  D.FPNumbers = { init, batch, spots, tank, prepare, seekAhead, building, armorGrade, FAR };
+  D.FPNumbers = { init, batch, spots, tank, prepare, seekAhead, drop: (key) => finding.delete('t:' + key), building, armorGrade, FAR };
 })(typeof window !== 'undefined' ? window : globalThis);

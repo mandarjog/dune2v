@@ -398,7 +398,7 @@ if (hfA.x * hfAt.w > 0.0 && kind != 6.0) {
   }
 
   const api = {
-    U, stats, broken: false, bake, gather, bind, prepare, at, dress, BODY, PARS,
+    U, stats, broken: false, bake, gather, bind, prepare, drop: () => ahead.clear(), at, dress, BODY, PARS,
     grid: { CELL, NX, NY, NZ, SLOTS, FAR, MINE },
     set(v) { U.hfA.value[0] = v; },
   };
