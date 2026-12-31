@@ -2003,6 +2003,9 @@ const DUST = [0.75, 0.52, 0.32];
         cloud: (x, y, z, o) => { if (smoke.list.length > 2300) return o; o.lane = 2; return cloud(x, y, z, o); },
         budget, groundAt, dust: () => GC.bedrock, wind: windV, gun: gunfire.list, flames: smoke.flames, material: bitMesh.material,
       });
+      const airWall = D.AirWallHit && airBurst && breach ? D.AirWallHit.create(THREE, { smoke, glow, guns: airGuns, burst: airBurst, debris: breach.mesh, bits, bitMesh, wind: windV, budget, dust: DUST, groundAt, sun: smoke.U.sunCol.value,
+        shown: () => airGunOn() && !BURST.off && !!WAKE.tex && !!smoke.U.wisps.value && smoke.U.airOn.value > 0, tex: () => { smoke.U.dustTex.value = WAKE.tex; }, plain: (p, n, h, s) => plain.wallHit(p, n, h, s),
+        bitAt: (i, on) => { const b = bits[i], sc = on ? b.s * Math.min(1, b.life * 4) : 0; pq.setFromEuler(pe.set(b.rot, b.rot * 0.7, 0)); bitMesh.setMatrixAt(i, pm.compose(pp.set(b.x, b.y, b.z), pq, ps.set(sc, sc * b.flat, sc))); } }) : null; // js/fp/airwallhit.js
       function bit(b, r, g, bl) {
         if (bits.length >= BITS) bits.shift();
         b.rot = Math.random() * 6;
@@ -2624,6 +2627,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (arms) arms.mesh.visible = false;
           if (airGuns) airGuns.mesh.visible = false;
           if (airRounds) airRounds.mesh.visible = false;
+          if (airWall) airWall.inset(true);
           group.position.y = lift;
           return {
             ready() { smoke.update(0, eye.position); },
@@ -2635,6 +2639,7 @@ const DUST = [0.75, 0.52, 0.32];
               if (arms) arms.mesh.visible = true;
               if (airGuns) airGuns.mesh.visible = true;
               if (airRounds) airRounds.mesh.visible = true;
+              if (airWall) airWall.inset(false);
               glow.scale(1 / spark[0], 1 / spark[1]);
               glow.U.scale.value = was.scale;
               marks.U.overhead.value = was.over; marks.U.sunK.value = was.sunK;
@@ -2656,6 +2661,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (!on && airEngine) { try { airEngine.restore(); } catch (e) { /* landing goes on */ } airEngine = null; }
           K.air = on ? cam : null;
           if (on && AIR) D.FPBlastFire.load(THREE);
+          if (airWall && !on) airWall.restore();
           if (airRounds && !on) airRounds.clear();
           if (airBurst) { if (on) WAKE.load(THREE); else airBurst.clear(); }
           if (gunSmoke) { if (on) WAKE.load(THREE); else gunSmoke.clear(); }
@@ -3190,6 +3196,7 @@ const DUST = [0.75, 0.52, 0.32];
             breach.hit(p, n, heavy, stone, cam);
             return;
           }
+          if (airWall && !lane && K.air && airWall.hit(p, n, heavy, stone, cam)) return;
           const s = heavy ? 1.4 : 1, g = groundAt(p.x, p.z, p.y - 3);
           const { x, y, z } = p;
           const grit = stone ? [0.42, 0.37, 0.31] : [0.2, 0.18, 0.16];
@@ -3574,6 +3581,7 @@ const DUST = [0.75, 0.52, 0.32];
             smoke.gun = glow.hide = gunOn();
             if (smoke.gun) gunfire.update(dt, cam); else if (gunfire.list.length) gunfire.clear();
           }
+          if (airWall) airWall.before();
           if (airGuns && K.air) {
             smoke.gun = glow.hide = airGunOn();
             if (gunSmoke) gunSmoke.begin(smoke.gun && !K.on && !GUNSMOKE.off && !!WAKE.tex && !!smoke.U.wisps.value && smoke.U.airOn.value > 0);
@@ -3591,6 +3599,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (airDust && K.air && !K.on && api.airDust()) { smoke.U.dustTex.value = WAKE.tex; airDust.update(dt, cam, smoke.flames); smoke.oldWake = !!airDust.old; }
           if (airBurst && airBurst.busy && smoke.gun && K.air && !K.on) { smoke.U.dustTex.value = WAKE.tex; airBurst.update(dt, cam, smoke.flames); }
           if (gunSmoke && gunSmoke.on) { smoke.U.dustTex.value = WAKE.tex; gunSmoke.update(dt, cam, smoke.flames); }
+          if (airWall) airWall.update(dt, cam);
           if (airEngine) airEngine.update(dt, cam);
           if (trail) { if (trailOn()) { smoke.U.trailTex.value = TRAIL.tex; smoke.oldWake = !!TRAIL.plain; if (trail.busy) trail.update(dt, cam); if (TRAIL.plain) { let n = 0; for (const f of smoke.flames) if (!f.trail) smoke.flames[n++] = f; smoke.flames.length = n; } } else if (trail.busy) trail.clear(); }
           if (spiceDust && spiceDust.busy) { if (trailOn() && !SPICE.off) spiceDust.update(dt, cam); else spiceDust.clear(); }
@@ -3631,7 +3640,7 @@ const DUST = [0.75, 0.52, 0.32];
               }
             }
             pq.setFromEuler(pe.set(b.rot, b.rot * 0.7, 0));
-            const sc = b.thrown && !D.FPEjecta.plain && !D.FPEjecta.off && closeUp() ? 0 : b.s * Math.min(1, b.life * 4);
+            const sc = b.airWall || (b.thrown && !D.FPEjecta.plain && !D.FPEjecta.off && closeUp()) ? 0 : b.s * Math.min(1, b.life * 4);
             pm.compose(pp.set(b.x, b.y, b.z), pq, ps.set(sc, sc * b.flat, sc));
             bitMesh.setMatrixAt(pn, pm);
             bitMesh.setColorAt(pn, pc.setRGB(b.r, b.gg, b.b));
@@ -3692,6 +3701,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (ejecta) ejecta.clear();
           if (airGuns) airGuns.clear();
           if (airBurst) airBurst.clear();
+          if (airWall) airWall.clear();
           if (gunSmoke) gunSmoke.clear();
           if (airRounds) airRounds.clear();
           smog = 0;
