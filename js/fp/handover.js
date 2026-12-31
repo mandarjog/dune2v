@@ -73,7 +73,11 @@ float handCell(vec2 p) {
     sh.fragmentShader = sh.fragmentShader.replace(top, () => top + PARS).replace(anchor, () => anchor + body);
   }
 
+  const sources = new WeakMap();
+  const once = () => !!D.FPTankEase && D.FPTankEase.on();
   function twinOf(src) {
+    // A twin lent for this frame is already one: a twin of it would not compile.
+    if (once() && sources.has(src)) src = sources.get(src);
     const was = twins.get(src);
     if (was && was.handVersion === src.version) return was;
     return own(() => {
@@ -103,6 +107,7 @@ float handCell(vec2 p) {
       const free = () => { src.removeEventListener('dispose', free); if (twins.get(src) === t) twins.delete(src); if (kept.get(key) !== t) t.dispose(); };
       src.addEventListener('dispose', free);
       twins.set(src, t);
+      sources.set(t, src);
       if (!kept.has(key)) kept.set(key, t);
       if (was && kept.get(key) !== was) was.dispose();
       return t;
@@ -536,11 +541,17 @@ float handCell(vec2 p) {
         return out;
       } catch (e) { drop(e); return []; }
     },
+    sourceOf(m) { return (once() && sources.get(m)) || m; },
     warmFit(three, o, done) {
       if (api.off || api.failed) return null;
       try {
         THREE = three;
-        const m = o.material, kind = kindOf(m);
+        let m = o.material;
+        if (once() && m) {
+          if (sources.has(m)) m = sources.get(m);
+          else if (m.handKey || (m.customProgramCacheKey && /-hand$/.test(m.customProgramCacheKey()))) return null;
+        }
+        const kind = kindOf(m);
         if (!kind || !m.userData || !m.userData.worn || !o.geometry || !o.geometry.attributes.position) return null;
         if (!done || done.has(kind)) return null;
         done.add(kind);

@@ -537,6 +537,7 @@
     const run = (all) => {
       if (U.bgRelief.value) return;
       if (!baked) {
+        if (D.FPTankEase && D.FPTankEase.waiting('burnground') && all !== true) return all ? undefined : setTimeout(run, 10);
         baking = baking || bake();
         let r;
         const t0 = Date.now();

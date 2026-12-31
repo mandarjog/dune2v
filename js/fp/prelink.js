@@ -163,7 +163,7 @@
       if (!renderer.extensions.has('KHR_parallel_shader_compile')) return () => {};
       const render = renderer.render, draw = renderer.renderBufferDirect;
       let linked = null; // programs linked by the warm-up under way
-      let walking = false, left = 0, ahead = null, hooked = null;
+      let passesDue = false, walking = false, left = 0, ahead = null, hooked = null;
       const seen = new WeakSet();
       let job = null, jobScene = null, wait = 0, queue = [], later = [], pending = [], maps = [], trials = [], again = null;
       let watchFor = null, making = null, rest = 0;
@@ -418,7 +418,7 @@
           types.add(key);
           const list = [];
           v.obj.traverse((o) => {
-            const m = o.material;
+            const m = S.ground && D.FPHandover && D.FPHandover.sourceOf ? D.FPHandover.sourceOf(o.material) : o.material;
             if (!o.isMesh || o.isInstancedMesh || !m || !m.isMaterial || done.has(m)) return;
             done.add(m);
             const s = stand(o, S.air && D.AirRoofs && D.AirRoofs.skin && !v.airRoof ? D.AirRoofs.skin(THREE, m) : m);
@@ -652,6 +652,7 @@
       /** One slice of other work ahead, in frames the model building leaves free. */
       function tend(camera) {
         if (baking) {
+          if (D.FPTankEase && D.FPTankEase.bakesReady()) { baking = !own(() => D.FPTankEase.handOne(renderer, jobScene)); return; }
           if (bakeWait-- > 0) return;
           baking = !own(() => D.FPForesee.prepareBakes());
           if (baking) return;
@@ -824,6 +825,7 @@
           else if (side && side.soon && side.root && scene !== jobScene && !scene.overrideMaterial && D.CmdUnits.group() && D.CmdUnits.group().parent === scene) {
             try { aside(scene, camera); } catch (e) { side = null; }
           }
+          if (passesDue && onGround && scene === jobScene && D.FPTankEase) { passesDue = false; D.FPTankEase.passes(THREE, renderer, begin.ahead.pass); }
           walk(scene, camera);
           if (treads && scene === jobScene && !scene.overrideMaterial) {
             try { own(() => treadAhead(scene, camera)); } catch (e) { treads = null; /* the later warm-up tries again */ }
@@ -870,6 +872,7 @@
         if (D.AirAhead && D.AirAhead.settle) D.AirAhead.settle();
         if (D.FPTankAhead) D.FPTankAhead.settle();
         left = WALKS;
+        passesDue = true;
         ahead = group || null;
         job = jobScene = watchFor = side = treads = null;
         stones = onGround = false;

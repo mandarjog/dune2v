@@ -834,7 +834,7 @@
   let T = null, full = null, light = null, sets = null, kitData = null, ranges = null, kitCount = 0, farRanges = null, kitIdx = null, farIdx = null;
   const variants = new Map();
 
-  function buildKits() {
+  function* buildKits() {
     B = { p: [], n: [], uv: [], reg: [], kit: [], si: [], sw: [], idx: [] };
     ranges = {}; farRanges = {};
     kitIdx = []; farIdx = [];
@@ -861,6 +861,7 @@
         const out = lo ? farIdx : kitIdx;
         (lo ? farRanges : ranges)[nat].push([out.length, B.idx.length]);
         for (const i of B.idx) out.push(i);
+        yield;
       }
     }
     kitData = B; kitCount = B.p.length / 3; B = null;
@@ -945,34 +946,65 @@
     if (!T) return false;
     if (sets) { grips(); return true; }
     const S = D.FPSoldiers, F = D.FPFarFolk, K = D.FPSoldierKit;
-    if (!S || !F || !K || !K.ready || !K.ready() || !S.rig) return false;
+    if (!job && (!S || !F || !K || !K.ready || !K.ready() || !S.rig)) return false;
+    job = job || building(S, F);
+    return run(Infinity) && !!sets;
+  }
+  let job = null;
+  /** Carry on with the kits for about `ms`. True once nothing is left to do. */
+  function prepareSlice(three, ms) {
+    if (api.off || api.failed) return true;
+    if (!D.FPTankEase || !D.FPTankEase.on()) { prepare(three); return true; }
+    hook();
+    if (three) T = three;
+    if (!T) return true;
+    if (sets) { grips(); return true; }
+    const S = D.FPSoldiers, F = D.FPFarFolk, K = D.FPSoldierKit;
+    if (!job && (!S || !F || !K || !K.ready || !K.ready() || !S.rig)) return true;
+    job = job || building(S, F);
+    return run(ms);
+  }
+  function run(ms) {
     try {
-      own(() => {
-        const rig = S.rig('player', 'infantry');
-        const g = rig.geo, body = rig.model.getObjectByName('soldierBody');
-        if (!g || !g.index || g.index.count !== SOURCE || !g.attributes.kit || !body || !body.skeleton) throw new Error('unknown soldier body');
-        if (!nations.has(body.material)) throw new Error('soldier shader not prepared');
-        hex = new T.Color();
-        readBack(g, body.skeleton.bones.map((b) => b.name));
-        buildKits();
-        full = g;
-        light = F.decode();
-        if (!light || !light.length || light.length >= SOURCE) throw new Error('unknown far body');
-        const set = bodySet(g);
-        sets = new Map([[g.attributes.position, set]]);
-        for (const nat of NATIONS) for (let k = 0; k < KITS[nat].length; k++) {
-          variant(g.index.array, set, nat, k, k, false);
-          variant(light, set, nat, k, k, true);
-        }
-        grips();
+      const end = performance.now() + ms;
+      return own(() => {
+        do {
+          if (job.next().done) { job = null; return true; }
+        } while (ms === Infinity || performance.now() < end);
+        return false;
       });
-    } catch (e) { sets = null; drop(e); return false; }
+    } catch (e) { job = null; sets = null; drop(e); return true; }
+  }
+  /** The kits are handed out only once all of them are made. */
+  function* building(S, F) {
+    const rig = S.rig('player', 'infantry');
+    const g = rig.geo, body = rig.model.getObjectByName('soldierBody');
+    if (!g || !g.index || g.index.count !== SOURCE || !g.attributes.kit || !body || !body.skeleton) throw new Error('unknown soldier body');
+    if (!nations.has(body.material)) throw new Error('soldier shader not prepared');
+    hex = new T.Color();
+    yield;
+    readBack(g, body.skeleton.bones.map((b) => b.name));
+    yield;
+    yield* buildKits();
+    full = g;
+    light = F.decode();
+    if (!light || !light.length || light.length >= SOURCE) throw new Error('unknown far body');
+    const set = bodySet(g);
+    yield;
+    for (const nat of NATIONS) {
+      for (let k = 0; k < KITS[nat].length; k++) {
+        variant(g.index.array, set, nat, k, k, false);
+        variant(light, set, nat, k, k, true);
+      }
+      yield;
+    }
+    sets = new Map([[g.attributes.position, set]]);
+    grips();
     api.stats.prepared = NATIONS.length * KITS.usa.length;
     let a = 0, b = 0;
     for (const nat of NATIONS) for (let k = 0; k < KITS[nat].length; k++) { a += ranges[nat][k][1] / 3; b += farRanges[nat][k][1] / 3; }
     api.stats.nearTris = Math.round(a / api.stats.prepared);
     api.stats.farTris = Math.round(b / api.stats.prepared);
-    return true;
   }
   /** The body with jointed hands, once grip.js has made it. */
   function grips() {
@@ -1135,16 +1167,17 @@
   const api = {
     off, failed: false, WIDE, HIGH, LOW, WEARS, NATIONS,
     stats: { men: 0, far: 0, fallen: 0, frames: 0, prepared: 0, nearTris: 0, farTris: 0, clamped: 0, error: '' },
-    prepare, begin, end, drop,
+    prepare, prepareSlice, begin, end, drop,
     get worn() { return worn.length; },
     /** What man i of squad id carries. */
     kitOf(nat, id, i) {
+      if (job) prepare(T);
       const k = issue(nat, id, i), K = KITS[nat][k.kit];
       return Object.assign(k, { name: K.name, parts: K.parts.slice() });
     },
     /** What this man carries, once he has been seen from the tank. */
     of(s) { const M = men.get(s); return M ? { nat: M.nat, kit: M.kit, wear: M.wear, name: KITS[M.nat][M.kit].name } : null; },
-    _: { KITS, shade, kits: () => ({ kitData, ranges, farRanges, kitIdx, farIdx, bones }), back, men: () => seen, frame(u) { units = u; armed = true; } },
+    _: { KITS, shade, kits: () => { if (job) prepare(T); return { kitData, ranges, farRanges, kitIdx, farIdx, bones }; }, back, men: () => seen, frame(u) { units = u; armed = true; } },
   };
   D.FPKitBag = api;
   hook();

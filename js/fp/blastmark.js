@@ -366,6 +366,7 @@
   const waiting = [];
   function run(THREE, all) {
     if (!baked) {
+      if (D.FPTankEase && D.FPTankEase.waiting('blastmark') && all !== true) return false;
       if (!baking) baking = bake();
       const t0 = Date.now();
       for (;;) {

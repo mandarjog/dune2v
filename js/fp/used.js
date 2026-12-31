@@ -857,7 +857,7 @@
   function refused() {
     const dbg = D.FP && D.FP.debug && D.FP.debug(), r = dbg && dbg.renderer;
     if (!r || !r.info || !r.info.programs) return false;
-    for (const p of r.info.programs) if (p.diagnostics && p.diagnostics.runnable === false && /surf-(wall|clad|slab|bsteel)/.test(p.cacheKey) && !/-air/.test(p.cacheKey)) return true;
+    for (const p of r.info.programs) if (p.diagnostics && p.diagnostics.runnable === false && /surf-(wall|clad|slab|bsteel)/.test(p.cacheKey) && !/-air/.test(p.cacheKey) && !(D.FPTankEase && D.FPTankEase.on() && /-hand-hand/.test(p.cacheKey))) return true;
     return false;
   }
   function tend(g) {

@@ -279,6 +279,8 @@
   function firstLinks() {
     const { S, A, gpu } = J, THREE = S.THREE;
     const add = (name, fn) => gpu.push(once(name, fn));
+    // Kits and helmets are CPU work: in the cpu queue they do not hold up the links.
+    const sliced = (name, m, arg, fn) => (D.FPTankEase && D.FPTankEase.on() ? J.cpu.push(Object.assign(chore(name, D.FPTankEase.chore(m, THREE, arg, fn)), { sliced: true })) : add(name, fn));
     add('rut mask', () => {
       const B = D.FPAftermath && D.FPAftermath.bakes && D.FPAftermath.bakes();
       if (!B || !B.ruts || !B.ruts.mask.probe) return;
@@ -327,8 +329,8 @@
     if (D.FPTankCookOff) add('tank cook-off', () => { try { for (const o of D.FPTankCookOff.prepare(S.fx && S.fx.group)) queue(o, { bare: true }); } catch (e) { fail(e, { chore: 'tank cook-off' }); try { D.FPTankCookOff.drop(e); } catch (e2) { /* cook-offs stay as they were */ } } });
     if (D.FPLain) add('lain', () => { try { D.FPLain.prepare(THREE); } catch (e) { fail(e, { chore: 'lain' }); try { D.FPLain.drop(e); } catch (e2) { /* men keep the stock shade */ } } });
     if (D.FPStood) add('stood', () => { try { D.FPStood.prepare(THREE); } catch (e) { fail(e, { chore: 'stood' }); try { D.FPStood.drop(e); } catch (e2) { /* men keep the stock shade */ } } });
-    if (D.FPKitBag) add('kitbag', () => { try { D.FPKitBag.prepare(THREE); } catch (e) { fail(e, { chore: 'kitbag' }); try { D.FPKitBag.drop(e); } catch (e2) { /* men keep the plain pack */ } } });
-    if (D.FPHeadgear) for (const nat of D.FPHeadgear.NATIONS) add('headgear ' + nat, () => { try { D.FPHeadgear.prepare(THREE, nat); } catch (e) { try { D.FPHeadgear.drop(e); } catch (e2) { /* men keep the plain helmet */ } } });
+    if (D.FPKitBag) sliced('kitbag', D.FPKitBag, undefined, () => { try { D.FPKitBag.prepare(THREE); } catch (e) { fail(e, { chore: 'kitbag' }); try { D.FPKitBag.drop(e); } catch (e2) { /* men keep the plain pack */ } } });
+    if (D.FPHeadgear) for (const nat of D.FPHeadgear.NATIONS) sliced('headgear ' + nat, D.FPHeadgear, nat, () => { try { D.FPHeadgear.prepare(THREE, nat); } catch (e) { try { D.FPHeadgear.drop(e); } catch (e2) { /* men keep the plain helmet */ } } });
     const types = new Set();
     for (const b of J.game.buildings || []) {
       const k = b.type + ':' + b.owner;
@@ -533,6 +535,7 @@
     J.cpu.push(once('ground maps', () => {
       for (const k of ['dsand', 'sand', 'gravel', 'drock', 'rock']) if (T && T[k]) { send(T[k].diff); send(T[k].nor); }
     }));
+    J.cpu.sort((a, b) => !!a.sliced - !!b.sliced);
     J.cpu.push(ground());
     const cars = vehicles().map(vehicle);
     if (cars.length) J.cpu.push(cars.shift());

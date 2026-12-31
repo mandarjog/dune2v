@@ -509,10 +509,17 @@
     };
   }
 
+  const maps = new WeakMap();
+  function shellOf(P, K, stahl) {
+    if (!D.FPTankEase || !D.FPTankEase.on()) return shellMap(P, K, stahl);
+    let m = maps.get(P);
+    if (!m || m.K !== K || m.stahl !== stahl) maps.set(P, (m = { K, stahl, R: shellMap(P, K, stahl) }));
+    return m.R;
+  }
   function build(stock, nat, hi) {
     const S = HELMS[nat][hi], stahl = nat === 'ger';
     const P = stock.attributes.position.array, N = stock.attributes.normal.array, C = stock.attributes.color.array, K = stock.attributes.kitA.array;
-    const R = shellMap(P, K, stahl);
+    const R = shellOf(P, K, stahl);
     B = { p: [], n: [], c: [], k: [] };
     const ph = hash(nat + hi) / 4294967296 * 6;
     const dents = [];
@@ -697,29 +704,46 @@
   let geos = null;
   const stock = {}, made = {};
   /** Six helmets of one nation, from the shell soldierkit.js has already made for it. */
-  function issueFor(nat) {
-    if (geos[nat]) return;
+  const half = {};
+  function issueFor(nat, end = Infinity) {
+    if (geos[nat]) return true;
     const K = D.FPSoldierKit;
-    let s = made[nat];
-    if (!s && !K.shell) return;
-    if (!s) s = own(() => K.shell(SHELLS[nat]));
-    if (!s.attributes.kitA || !s.attributes.color || s.index) throw new Error('unknown helmet');
-    own(() => {
-      const was = s.attributes.position.count / 3;
-      let tris = 0, bytes = 0;
-      geos[nat] = HELMS[nat].map((H0, i) => {
-        const q = build(s, nat, i);
-        tris += q.attributes.position.count / 3;
-        for (const k in q.attributes) bytes += q.attributes[k].array.byteLength;
-        return q;
-      });
+    let h = half[nat];
+    if (!h) {
+      let s = made[nat];
+      if (!s && !K.shell) return true;
+      if (!s) s = own(() => K.shell(SHELLS[nat]));
+      if (!s.attributes.kitA || !s.attributes.color || s.index) throw new Error('unknown helmet');
+      h = half[nat] = { s, list: [], tris: 0, bytes: 0 };
+      if (performance.now() >= end) return false;
+    }
+    return own(() => {
+      while (h.list.length < HELMS[nat].length) {
+        const q = build(h.s, nat, h.list.length);
+        h.tris += q.attributes.position.count / 3;
+        for (const k in q.attributes) h.bytes += q.attributes[k].array.byteLength;
+        h.list.push(q);
+        if (h.list.length < HELMS[nat].length && performance.now() >= end) return false;
+      }
+      const was = h.s.attributes.position.count / 3;
+      geos[nat] = h.list;
+      delete half[nat];
       const n = api.stats.prepared;
       api.stats.prepared += 6;
-      api.stats.tris = Math.round((api.stats.tris * n + tris - 6 * was) / api.stats.prepared);
-      api.stats.kb += Math.round(bytes / 1024);
+      api.stats.tris = Math.round((api.stats.tris * n + h.tris - 6 * was) / api.stats.prepared);
+      api.stats.kb += Math.round(h.bytes / 1024);
+      return true;
     });
   }
-  function prepare(three, only) {
+  /** Carry on with the helmets for about `ms`. True once nothing is left to do. */
+  function prepareSlice(three, ms, only) {
+    if (!D.FPTankEase || !D.FPTankEase.on()) { prepare(three, only); return true; }
+    const end = performance.now() + ms;
+    if (!geos) { prepare(three, '-'); if (!geos || performance.now() >= end) return !geos; }
+    prepare(three, only, end);
+    return api.off || api.failed || !Object.keys(half).length && NATIONS.every((n) => (only && n !== only) || geos[n] || (!made[n] && !D.FPSoldierKit.shell));
+  }
+  function prepare(three, only, end = Infinity) {
     if (api.off || api.failed) return false;
     hook();
     if (three) T = three;
@@ -741,7 +765,7 @@
         });
         geos = {};
       }
-      for (const nat of NATIONS) { if (only && nat !== only) continue; issueFor(nat); if (made[nat]) stock[nat] = made[nat]; }
+      for (const nat of NATIONS) { if (only && nat !== only) continue; const had = !!geos[nat]; if (!issueFor(nat, end)) return false; if (made[nat]) stock[nat] = made[nat]; if (!had && end !== Infinity && !only && performance.now() >= end) return false; }
     } catch (e) { drop(e); return false; }
     return true;
   }
@@ -916,7 +940,7 @@
   const api = {
     off, failed: false, LIFT, NATIONS,
     stats: { men: 0, far: 0, fallen: 0, frames: 0, prepared: 0, tris: 0, kb: 0, error: '' },
-    prepare, begin, end, drop,
+    prepare, prepareSlice, begin, end, drop,
     get worn() { return worn.length; },
     lookOf(nat, id, i) { return HELMS[nat] ? describe(issue(nat, id, i)) : null; },
     of(s) { const M = men.get(s); return M ? describe(M.I) : null; },

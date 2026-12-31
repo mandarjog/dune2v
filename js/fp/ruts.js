@@ -695,6 +695,7 @@
         timed = true;
         const step = () => {
           if (U.rA.value) return;
+          if (!baked && D.FPTankEase && D.FPTankEase.waiting('ruts')) return setTimeout(step, 10);
           if (!baked) {
             baking = baking || bake();
             let r = baking.next();
