@@ -455,6 +455,12 @@
 
   const SPIN = { radar: { rate: 0.75, up: 4, down: 5 }, windtrap: { rate: 2.6, up: 4, down: 7 }, fan: { rate: 0, up: 2.5, down: 5 } };
 
+  /** Motors take up speed gently; without power the mass coasts down. */
+  function spinTo(M, want, dt) {
+    if (want > M.w) return Math.min(want, M.w + (M.rate / M.K.up) * dt * (0.35 + 0.65 * smooth(0, 0.3, (want - M.w) / M.rate)));
+    return Math.max(want, M.w - (M.rate / M.K.down) * dt * (0.4 + 0.9 * (M.w / M.rate)));
+  }
+
   // ---------- per building ----------
 
   function powered(game, b) {
@@ -545,6 +551,8 @@
     stats, off: false, CRANE, GANTRY, glide, move,
     has: (type) => type === 'constructionYard' || type === 'repairYard' || type === 'radar',
     rig, attach,
+    // Lent to js/fp/airmachinery.js.
+    kit: { SPIN, run, axis, follow, there, swing, sway, spotOf, crane, travel, deliver, plan, work, gantry, survey, tend, powered, labour, pose, spinTo, craneTrolley, craneHook, craneLoad, spreader, use: (three) => { THREE = three; } },
 
     /** Work the machinery of a finished building for one frame of the tank view. False leaves it to D.FPModels.animate. */
     sync(game, b, v, dt, t, units) {
@@ -569,8 +577,7 @@
         if (M.kind === 'spin') {
           const want = S.on ? M.rate * k : 0;
           // Motors take up speed gently; without power the mass coasts down.
-          if (want > M.w) M.w = Math.min(want, M.w + (M.rate / M.K.up) * dt * (0.35 + 0.65 * smooth(0, 0.3, (want - M.w) / M.rate)));
-          else M.w = Math.max(want, M.w - (M.rate / M.K.down) * dt * (0.4 + 0.9 * (M.w / M.rate)));
+          M.w = spinTo(M, want, dt);
           M.a = (M.a + M.w * dt) % TAU;
           continue;
         }

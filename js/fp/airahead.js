@@ -88,13 +88,14 @@
     if (D.AirGather && D.AirGather.chores && C.units) D.AirGather.chores(C.units, cam, out, then);
     if (D.AirUnload && D.AirUnload.chores && C.buildings) D.AirUnload.chores(C.three, C.game, C.buildings, cam, out, then);
     if (D.AirRollout && D.AirRollout.chores && C.buildings) D.AirRollout.chores(C.three, C.game, C.buildings, cam, out, then);
+    if (D.AirMachinery && D.AirMachinery.chores && C.buildings) D.AirMachinery.chores(C.three, C.game, C.buildings, cam, out, then);
     return out;
   }
   const pressing = () => kits([]).filter((c) => !c.later).sort((a, b) => a.rank - b.rank);
 
   function dropAhead() {
     if (D.CmdUnits && D.CmdUnits.dropAhead) D.CmdUnits.dropAhead();
-    for (const m of [D.AirGather, D.AirUnload, D.AirRollout, D.AirMen]) if (m && m.dropAhead) try { m.dropAhead(); } catch (e) { /* the others still let go */ }
+    for (const m of [D.AirGather, D.AirUnload, D.AirRollout, D.AirMen, D.AirMachinery]) if (m && m.dropAhead) try { m.dropAhead(); } catch (e) { /* the others still let go */ }
   }
 
   function work() {
@@ -379,6 +380,7 @@
     if (D.AirGather && D.AirGather.chores && B.units) D.AirGather.chores(B.units, null, out, (list, fn) => then(list, fn));
     if (D.AirUnload && D.AirUnload.chores && B.buildings) D.AirUnload.chores(B.three, B.game, B.buildings, null, out, (list, fn) => then(list, fn));
     if (D.AirRollout && D.AirRollout.chores && B.buildings) D.AirRollout.chores(B.three, B.game, B.buildings, null, out, (list, fn) => then(list, fn));
+    if (D.AirMachinery && D.AirMachinery.chores && B.buildings) D.AirMachinery.chores(B.three, B.game, B.buildings, null, out, (list, fn) => then(list, fn));
     };
     if (B.world && B.view) common(out, kits);
     else kits();

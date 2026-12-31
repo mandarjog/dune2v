@@ -655,7 +655,7 @@
     }
   }
 
-  function bridge(K, L, C) {
+  function bridge(K, L, C, bare) {
     const cx = (L.w / 2) * 0.8, railY = 0.27, top = railY + 0.8, bot = railY, tx = L.w * 0.1, by = -3.6;
     for (const z of [-0.75, 0.75]) {
       patch(K, C.galv, -cx + 0.5, cx - 0.5, z - 0.12, z + 0.12, top + 0.03);
@@ -664,10 +664,10 @@
     }
     cube(K, C.yellow, 2 * cx - 2.4, 0.25, 0.2, 0, bot + 0.1, 1.72, 'plain');
     // Two falls with body enough to hold still, and hangers for the cab.
-    for (const s of [-1, 1]) K.box(C.iron, 0.16, top + 0.2 - by, 0.16, tx + s * 0.24, (top + 0.2 + by) / 2, 0, 'plain');
+    if (!bare) for (const s of [-1, 1]) K.box(C.iron, 0.16, top + 0.2 - by, 0.16, tx + s * 0.24, (top + 0.2 + by) / 2, 0, 'plain');
     const kx = -cx + 3.2, ky = bot - 1.3;
     K.box(C.iron, 1.2, 0.4, 0.4, kx, ky + 1.0, 0.75, 'plain');
-    K.box(C.iron, 0.2, 0.5, 0.2, tx, by - 0.55, 0, 'plain');
+    if (!bare) K.box(C.iron, 0.2, 0.5, 0.2, tx, by - 0.55, 0, 'plain');
   }
 
   // ---------- assembly ----------
@@ -761,12 +761,13 @@
       yield;
       const i = root.children.findIndex((c) => c.name === 'mover'), body = root.children[i].children[0];
       const yel = C.yellow.c;
-      const J = new Kit(L, W.jib.lift, {
+      const opt = {
         small: 0.6, thin: 0.17, minor: (P) => dims(P)[2] < 1.0,
         sift: (P) => P.t.length > 12 && dims(P)[1] > 0.12,
         // Painted steel of the crane goes to the armour mesh it always had.
         remap: (m) => (m.m === M.clad ? { m: M.armor, c: same(m.c, yel) ? L.P.hazard.c.clone().multiplyScalar(0.85) : m.c.clone().multiplyScalar(0.8), camo: 0, wear: 0.1 } : m),
-      });
+      }, J = new Kit(L, W.jib.lift, opt);
+      if (D.AirMachinery && W.jib.part) { V.gantryL = L; V.gantryKit = { C, lod, merge: T.merge, blank: T.blank, raising: T.raising, lift: W.jib.lift, part: W.jib.part, kit: (lift, own) => new Kit(L, lift, own ? Object.assign({}, opt, own) : opt), bare: (Q) => bridge(Q, L, C, true) }; }
       W.jib.make(J);
       J.mine = true;
       bridge(J, L, C);

@@ -790,10 +790,11 @@
   }
 
   /** A lattice tower crane in place of the ladder mast and solid jib. */
-  function crane(K, C, L, obj, V) {
+  function crane(K, C, L, obj, V, tip) {
     const { x, z, y } = L.crane, M = L.mats;
     const yel = { m: M.barmor || M.armor, c: L.P.hazard.c };
     const h = 0.55, y0 = BASE + 1.2, y1 = y - 0.6, n = 9, st = (y1 - y0) / n;
+    if (!tip) {
     const cs = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => [x + a * h, z + b * h]);
     for (const [a, b] of cs) K.box(yel, 0.16, y1 - y0, 0.16, a, y0, b);
     for (let i = 0; i < n; i++) for (let k = 0; k < 4; k++) {
@@ -803,12 +804,12 @@
     }
     K.box(yel, 1.4, 0.3, 1.4, x, y1 - 0.1, z);
     K.post(C.iron, x, y1 + 0.2, z, 0.3, 0.7, 0.7, 12);
-
-    const i = obj.children.findIndex((c) => c.name === 'mover'), body = obj.children[i].children[0];
-    const J = new Kit(L, y), Y = { m: M.armor, c: L.P.hazard.c };
+    }
+    const i = tip ? -1 : obj.children.findIndex((c) => c.name === 'mover'), body = tip ? null : obj.children[i].children[0];
+    const J = tip ? K : new Kit(L, y), Y = { m: M.armor, c: L.P.hazard.c };
     J.box(Y, 1.5, 0.4, 1.4, 0, -0.3, 0);
     for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) J.bar(Y, [a * 0.55, 0.1, b * 0.5], [a * 0.12, 2.6, b * 0.12], 0.13);
-    const x0 = -0.7, x1 = -10, m = 8, dx = (x0 - x1) / m, ht = (q) => 0.95 - (q / m) * 0.6;
+    const x0 = -0.7, x1 = tip || -10, m = 8, dx = (x0 - x1) / m, ht = (q) => 0.95 - (q / m) * 0.6;
     for (const s of [-1, 1]) J.bar(Y, [x0, 0, s * 0.42], [x1, 0, s * 0.42], 0.13);
     for (let q = 0; q < m; q++) {
       const a = x0 - q * dx, b = a - dx;
@@ -820,16 +821,19 @@
       J.bar(Y, [0.7, 0, s * 0.55], [3.4, 0, s * 0.55], 0.14, 0.25);
       J.bar(C.iron, [0, 2.6, s * 0.1], [-6.5, 0.65, s * 0.05], 0.08);
       J.bar(C.iron, [0, 2.6, s * 0.1], [3.2, 0.1, s * 0.5], 0.08);
-      J.bar(C.iron, [-8, -0.2, s * 0.2], [-8, -4.6, s * 0.1], 0.07);
+      if (!tip) J.bar(C.iron, [-8, -0.2, s * 0.2], [-8, -4.6, s * 0.1], 0.07);
     }
     J.box(C.steel, 2.7, 0.08, 1.1, 2.05, 0.1, 0);
+    if (!tip) {
     J.box(C.iron, 0.8, 0.25, 1.0, -8, -0.3, 0);
     J.box(Y, 0.5, 0.5, 0.3, -8, -5.0, 0);
+    }
     // Cab, ballast and the slung load keep the materials they had.
     J.box(C.clad, 1.2, 1.3, 1.0, -0.9, -1.3, 1.15);
     J.box(C.clad, 1.0, 0.6, 0.9, 1.4, 0.18, 0);
     J.box({ m: M.glass, c: new THREE.Color(1, 1, 1) }, 1.24, 0.55, 1.04, -0.9, -0.7, 1.15);
     for (let q = 0; q < 3; q++) J.box(L.P.slab, 0.36, 1.3, 1.4, 2.3 + q * 0.42, -0.9, 0);
+    if (tip) return;
     J.box(L.P.slab, 2.2, 0.5, 1.0, -8, -5.6, 0);
     body.children.forEach((o, j) => { const B = J.out.get(o.material); if (B) V.gear.push({ path: [i, 0, j], g: merge(blank(o.geometry), B) }); });
   }
@@ -921,7 +925,7 @@
     }
 
 
-    if (L.crane) { crane(K, C, L, obj, V); yield; }
+    if (L.crane) { crane(K, C, L, obj, V); if (D.AirMachinery) D.AirMachinery.reserve(L, V, blocks, { Kit, merge, blank, raising, C, jib: (J, tip) => crane(J, C, L, obj, V, tip) }); yield; }
 
     for (const B of L.blocks) {
       coping(K, C, B);
@@ -1076,7 +1080,7 @@
 
   function attach(v, V) {
     const obj = v.obj, body = obj.children.find((c) => c.name === 'body');
-    const S = { on: false, list: [], home: obj.parent };
+    const S = { V, on: false, list: [], home: obj.parent };
     const swap = new Map();
     if (V) {
       body.children.forEach((o, i) => { if (V.swap[i]) swap.set(o, V.swap[i]); });
@@ -1127,6 +1131,7 @@
 
   const api = {
     stats, off: false, ungate,
+    kit: { Kit, merge, blank, raising, paints },
     skin(three, src) { THREE = three; return skin(src); },
     /** Dress a building seen in flight. Call after its scars are bound. */
     sync(three, b, v, game) {

@@ -458,12 +458,14 @@
     const body = obj.children.find((c) => c.name === 'body');
     if (!body || !body.children.length) return null;
     const R = D.AirRoofs;
-    const V = b.type !== 'concrete' && R && R.ahead && !R.off ? R.ahead(THREE, b, obj) : null;
+    let V = b.type !== 'concrete' && R && R.ahead && !R.off ? R.ahead(THREE, b, obj) : null;
+    if (V && D.AirMachinery) V = D.AirMachinery.site(b, obj, V);
     const key = V || body.children[0].geometry;
     if (plans.has(key)) return plans.get(key);
     const t0 = performance.now();
     let S = null;
     try { S = make(b.type, obj, body, V); } catch (e) { console.warn('air site skipped', e); }
+    if (S && V && V.parked) S.parked = true;
     plans.set(key, S);
     const ms = performance.now() - t0;
     stats.planned++; stats.planMs += ms; stats.planWorst = Math.max(stats.planWorst, ms);
@@ -1279,6 +1281,7 @@
   /** Machinery waits where it will be when it starts. */
   function pose(A) {
     if (!A.movers.length || !C || !C.state || !D.FPModels.animate) return;
+    if (D.AirMachinery && D.AirMachinery.wait(A)) return;
     const pw = C.game.power && C.game.power[A.b.owner];
     if (pw && pw.ratio < 0.5) return;
     D.FPModels.animate(A.v.parts, C.state.time + A.b.id * 1.7);
@@ -1287,6 +1290,7 @@
   function free(A) { for (const c of A.cutters) c.g.dispose(); A.kit.m.dispose(); A.kit.d.dispose(); }
   function forget(A) { A.obj.removeEventListener('added', A.hook); sites.delete(A); delete A.v.airSite; }
   function close(A) {
+    if (D.AirMachinery) D.AirMachinery.hand(A);
     forget(A);
     show(A, false);
     A.mesh.removeFromParent();
@@ -1394,6 +1398,7 @@
       forget(A);
       // Measured whole, then brought down as it stood.
       show(A, false);
+      if (D.AirMachinery) D.AirMachinery.wait(A);
       for (const c of A.cutters) { c.o.geometry = c.m.g; c.o.material = c.m1; }
       const was = v.rubble;
       let held = false;
