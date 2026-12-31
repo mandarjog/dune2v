@@ -242,7 +242,7 @@ describe('shade under fallen men', () => {
 
   it('loads after rhythm.js, is prepared in tankahead.js and stays out of the other views', () => {
     const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
-    assert.match(read('index.html'), /rhythm\.js"><\/script>\s*<script src="js\/fp\/lain\.js">/);
+    assert.match(read('index.html'), /rhythm\.js"><\/script>\s*(<script src="js\/fp\/stood\.js"><\/script>\s*)?<script src="js\/fp\/lain\.js">/);
     assert.match(read('js/fp/tankahead.js'), /FPLain\.prepare\(THREE\)/);
     for (const f of fs.readdirSync(path.join(__dirname, '..', 'js', 'fp'))) if (/^(air|cmd|fly|command)/.test(f)) assert.doesNotMatch(read('js/fp/' + f), /FPLain/);
     for (const f of ['tests/setup.js', 'server/game-loader.js']) if (fs.existsSync(path.join(__dirname, '..', f))) assert.ok(!read(f).includes('lain.js'));

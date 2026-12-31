@@ -87,7 +87,7 @@
     g.setAttribute('uv', uv);
     g.setIndex(index);
     g.boundingSphere = new T.Sphere(new T.Vector3(), 3);
-    return { g, pos, uv, owner: null, g0: new Float32Array(V), o: new Float32Array(V), e: new Float64Array(16), laid: false, terrain: null, ax: 1, az: 0, ox: 0, oz: 0, a0: 0, a1: 0, b0: 0, b1: 0 };
+    return { g, pos, uv, owner: null, g0: new Float32Array(V), o: new Float32Array(V), w: new Float32Array(V), c: new Float32Array(V), e: new Float64Array(16), laid: false, terrain: null, ax: 1, az: 0, ox: 0, oz: 0, a0: 0, a1: 0, b0: 0, b1: 0 };
   }
 
   function prepare(three) {
@@ -315,6 +315,7 @@
         if (sc > core[c]) core[c] = sc;
       }
     }
+    if (old > 0) { slot.w.set(wide); slot.c.set(core); }
     const kw = 0.92 * k, kc = 0.8 * k * fade;
     for (let c = 0; c < V; c++) {
       let a = wide[c] * kw;
@@ -482,6 +483,7 @@
   }
 
   function end() {
+    if (D.FPStood) D.FPStood.end();
     for (let i = 0; i < lent.length; i++) {
       const M = lent[i], sh = M.s.shade;
       sh.geometry = M.geo;
@@ -511,8 +513,8 @@
       armed = true;
       return fr.apply(this, arguments);
     };
-    F.begin = function (camera) { b.apply(this, arguments); begin(camera); };
-    F.end = function () { end(); return e.apply(this, arguments); };
+    F.begin = function (camera) { b.apply(this, arguments); begin(camera); if (D.FPStood) D.FPStood.begin(camera); };
+    F.end = function () { if (D.FPStood) D.FPStood.end(); end(); return e.apply(this, arguments); };
     S.plant = function (ss, root, t) { if (t) terrain = t; return plant.apply(this, arguments); };
     S.die = function (s) {
       const ms = s.mates || [s], was = ms.map((m) => !!(m.shade && m.shade.visible) && !m.lain);
@@ -537,7 +539,7 @@
     stats: { men: 0, fits: 0, frames: 0, prepared: 0, error: '' },
     prepare, begin, end, drop,
     get lent() { return lent.length; },
-    _: { men: () => men, oval, uOf, LUT },
+    _: { men: () => men, oval, uOf, LUT, lying },
   };
   D.FPLain = api;
   hook();
