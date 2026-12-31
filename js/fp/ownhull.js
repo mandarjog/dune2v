@@ -1001,6 +1001,7 @@
     const g = new THREE.BufferGeometry(), d = S.d, m = S.n;
     let off = 0;
     for (const [name, k] of ATTR) {
+      if (!A[name]) { off += k; continue; }
       const a = new Float32Array((kept + m) * k), src = A[name].array;
       let o = 0;
       for (let r = 0; r < keep.length; r += 2) { a.set(src.subarray(keep[r] * k, keep[r + 1] * k), o); o += (keep[r + 1] - keep[r]) * k; }
@@ -1062,5 +1063,6 @@
     fits: (id, type) => !!DRESS[id + ':' + type],
     /** The plain geometry a dressed hull was made from. */
     plain: (geo) => made.get(geo) || null,
+    kit: { ATTR, STRIDE, Sink, fittings, join, boss, deck, slope, rear, flank, fx, sub, add, cross, dot, norm },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

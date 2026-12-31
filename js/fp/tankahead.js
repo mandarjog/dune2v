@@ -379,6 +379,7 @@
         stage = 2;
         return false;
       }
+      if (D.FPLightKit && !D.FPLightKit.prepare(THREE, obj, ms)) return false;
       if (D.FPForesee && D.FPForesee.vehicle && !D.FPForesee.vehicle(THREE, t, o, p, ms)) return false;
       built.add(k);
       stats.models++;

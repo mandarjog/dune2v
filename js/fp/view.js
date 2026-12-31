@@ -1490,6 +1490,7 @@
     if (!cmd) scene.add(obj);
     if (!cmd && parts.mounts) {
       v.marks = D.FPWW1.numberSpots(obj);
+      if (D.FPLightKit && !st.flight) D.FPLightKit.fit(THREE, obj);
       D.FPWW1.vary(obj, u.id);
     }
     units.set(u.id, v);
@@ -2093,6 +2094,7 @@
     if (!cmd) pennants.end();
     if (!cmd && !st.flight && fx.spiceDust) fx.spiceDust(game, units, dt, me);
     if (!cmd && D.FPGather) D.FPGather.sync(THREE, game, units, dt, camera.position, !st.flight);
+    if (D.FPLightKit) D.FPLightKit.sync(THREE, units, !cmd && !st.flight);
     if (D.FPUnload) D.FPUnload.sync(THREE, game, units, buildings, dt, camera.position, !cmd && !st.flight);
     for (const [id, v] of units) {
       if (!live.has(id)) {
