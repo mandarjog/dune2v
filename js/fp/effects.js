@@ -1887,6 +1887,7 @@ const DUST = [0.75, 0.52, 0.32];
       const plumeOn = () => !!plume && !PLUME.off && !!PLUME.tex && breachOn();
       const stacks = plume && D.FPStacks ? D.FPStacks.create({ wind: windV, budget, out: smoke.flames, sun: smoke.U.sunCol.value }) : null; // js/fp/stacks.js
       let engine = null; // js/fp/exhaust.js
+      let airEngine = null; // js/fp/airexhaust.js
       if (D.FPExhaust && STACK && plume) try { engine = D.FPExhaust.create({ wind: windV, budget, out: smoke.flames, puffs: smoke.list, shown: () => breachOn() && smoke.gun && !!smoke.U.wisps.value, groundAt: (x, z, y) => groundAt(x, z, y), look: () => (engineEye ? engineEye.matrixWorld.elements : null), sun: smoke.U.sunCol.value, redraw: () => smoke.update(0, cam) }); } catch (e) { try { D.FPExhaust.drop(e); } catch (e2) { /* exhaust stays as it was */ } }
       const columns = COLUMN && fires ? COLUMN.create({ wind: windV, budget, out: smoke.flames, clock: () => clock }) : null; // js/fp/column.js
       const columnOn = () => !!columns && !COLUMN.off && closeUp() && fuel.on() && smoke.U.fuelOn.value > 0;
@@ -2650,6 +2651,7 @@ const DUST = [0.75, 0.52, 0.32];
 
         /** Effects seen from the ornithopter grow gently with distance. */
         setAir(on) {
+          if (!on && airEngine) { try { airEngine.restore(); } catch (e) { /* landing goes on */ } airEngine = null; }
           K.air = on ? cam : null;
           if (on && AIR) D.FPBlastFire.load(THREE);
           if (airRounds && !on) airRounds.clear();
@@ -2848,6 +2850,11 @@ const DUST = [0.75, 0.52, 0.32];
         },
 
         engine(v, mps, sign, s01, isMe, dt, chasing, zoom) { return !!engine && engine.feed(v, mps, sign, s01, isMe, dt, chasing, zoom); },
+        /** js/fp/airexhaust.js: engine exhaust seen from the ornithopter. */
+        airEngine(host) {
+          if (host === undefined) return STACK && plume && airGuns ? { wind: windV, budget, out: smoke.flames, puffs: smoke.list, fume: FUME, sun: smoke.U.sunCol.value, shown: () => airGunOn() && !!smoke.U.wisps.value, redraw: () => smoke.update(0, cam) } : null;
+          airEngine = host;
+        },
         /** Sooty fumes from an early petrol engine. */
         exhaust(x, y, z, vx, vz, k) {
           const p = cloud(x, y, z, {
@@ -2855,6 +2862,7 @@ const DUST = [0.75, 0.52, 0.32];
             life: rr(1.4, 2.6), s0: 0.25, s1: rr(1.6, 2.6) * (0.7 + k * 0.6), a: 0.12 + 0.25 * k * Math.random(), c0: FUME, c1: FUME2, fin: 0.1, g: y - 3,
           });
           if (engine && !lane && closeUp()) engine.keep(p);
+          if (airEngine && !lane) airEngine.keep(p);
         },
 
         /** The same, seen in flight alone. */
@@ -3580,6 +3588,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (airDust && K.air && !K.on && api.airDust()) { smoke.U.dustTex.value = WAKE.tex; airDust.update(dt, cam, smoke.flames); smoke.oldWake = !!airDust.old; }
           if (airBurst && airBurst.busy && smoke.gun && K.air && !K.on) { smoke.U.dustTex.value = WAKE.tex; airBurst.update(dt, cam, smoke.flames); }
           if (gunSmoke && gunSmoke.on) { smoke.U.dustTex.value = WAKE.tex; gunSmoke.update(dt, cam, smoke.flames); }
+          if (airEngine) airEngine.update(dt, cam);
           if (trail) { if (trailOn()) { smoke.U.trailTex.value = TRAIL.tex; smoke.oldWake = !!TRAIL.plain; if (trail.busy) trail.update(dt, cam); if (TRAIL.plain) { let n = 0; for (const f of smoke.flames) if (!f.trail) smoke.flames[n++] = f; smoke.flames.length = n; } } else if (trail.busy) trail.clear(); }
           if (spiceDust && spiceDust.busy) { if (trailOn() && !SPICE.off) spiceDust.update(dt, cam); else spiceDust.clear(); }
           if (ejecta && ejecta.held) { if (breachOn() && !D.FPEjecta.off) ejecta.update(dt, cam); else ejecta.drop(); }
@@ -3667,6 +3676,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (plume) plume.clear();
           if (stacks) stacks.clear();
           if (engine) engine.clear();
+          if (airEngine) airEngine.clear();
           if (columns) columns.clear();
           if (D.FPSmokeShade) D.FPSmokeShade.clear();
           if (D.AirSmokeShade) D.AirSmokeShade.clear();

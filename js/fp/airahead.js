@@ -333,6 +333,7 @@
     if (D.AirHurt && D.AirHurt.probeAhead) add(() => { const o = D.AirHurt.probeAhead(three); steady(o); return [o]; });
     if (D.AirSink && D.AirSink.probeAhead) add(() => [D.AirSink.probeAhead(three, W.U)]);
     if (D.AirWorks && D.AirWorks.probe) add(() => D.AirWorks.probe());
+    if (D.AirExhaust && D.AirExhaust.prepare) add(() => { try { return D.AirExhaust.prepare(V && V.fx && V.fx.group); } catch (e) { return []; } });
     const crowd = D.CmdUnits && D.CmdUnits.group && D.CmdUnits.group();
     if (!crowd) return;
     add(() => {
