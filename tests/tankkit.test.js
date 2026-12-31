@@ -333,6 +333,23 @@ describe('fittings and loads of tanks the player does not drive', () => {
     assert.equal(bytes, K.stats.bytes);
   });
 
+  it('shades equal corners once and keeps every corner of the hull', () => {
+    const K = D.FPTankKit;
+    let corners = 0, shaded = 0;
+    for (const m of models) for (const l of [0, 1]) {
+      const g = m.all[0].children[0].levels[l].object.geometry, from = g.userData.tankKit.from, I = g.index.array;
+      const bits = Object.values(g.attributes).map((a) => [new Uint32Array(a.array.buffer, a.array.byteOffset, a.array.length), a.itemSize]);
+      for (let i = 0; i < from; i++) {
+        if (I[i] > i) assert.fail('corner ' + i + ' points ahead');
+        if (I[i] === i) continue;
+        for (const [b, k] of bits) for (let c = 0; c < k; c++) if (b[I[i] * k + c] !== b[i * k + c]) assert.fail('corner ' + i + ' changed');
+      }
+      for (let i = from; i < I.length; i++) if (I[i] < from) assert.fail('a fitting points into the hull');
+      corners += I.length; shaded += new Set(I).size;
+    }
+    assert.ok(shaded < corners * 0.75, shaded + ' of ' + corners);
+  });
+
   it('keeps two wreck variants for all loads of a model', () => {
     const K = D.FPTankKit, H = D.FPHulk, m = models[3], v0 = H.stats.variants, l0 = H.stats.loads, sizes = new Set();
     for (let i = 0; i < 40; i++) {

@@ -13,7 +13,7 @@
   'use strict';
   const D = (global.Dune2 = global.Dune2 || {});
   const TAU = Math.PI * 2, UP = [0, 1, 0], LOADS = 5;
-  const stats = { built: 0, failed: 0, ahead: 0, late: 0, ms: 0, longest: 0, worn: 0, full: 0, skipped: 0, bytes: 0, waiting: 0, longestFrame: 0, longestFit: 0, eased: 0, snapped: 0, bare: 0, models: {} };
+  const stats = { built: 0, failed: 0, ahead: 0, late: 0, ms: 0, longest: 0, worn: 0, full: 0, skipped: 0, bytes: 0, waiting: 0, longestFrame: 0, longestFit: 0, eased: 0, snapped: 0, bare: 0, corners: 0, welded: 0, models: {} };
   let off = false;
   try { if (global.location && /[?&]tankkit=0\b/.test(global.location.search || '')) off = true; } catch (e) { /* on */ }
 
@@ -970,6 +970,48 @@
     return [lod.levels[0].object, lod.levels[1].object];
   }
 
+  /**
+   * For each corner, the first corner in the same stretch that is equal to it bit for bit. The index points
+   * there, so the GPU shades it once. The shared buffer and the order of the triangles stay as they were.
+   */
+  function* twins(shared, cuts) {
+    const arrs = [], sizes = [];
+    for (const k in shared.attributes) {
+      const a = shared.attributes[k], f = a.array;
+      arrs.push(new Int32Array(f.buffer, f.byteOffset, f.length));
+      sizes.push(a.itemSize);
+    }
+    const whole = cuts[cuts.length - 1], out = new Uint32Array(whole);
+    let size = 1;
+    while (size < whole * 2) size <<= 1;
+    const table = new Int32Array(size).fill(-1), used = new Int32Array(whole), P = arrs[0], Q = arrs[1];
+    const same = (a, b) => {
+      for (let n = 0; n < arrs.length; n++) {
+        const x = arrs[n], k = sizes[n];
+        for (let c = 0; c < k; c++) if (x[a * k + c] !== x[b * k + c]) return false;
+      }
+      return true;
+    };
+    let welded = 0;
+    for (let s = 0; s + 1 < cuts.length; s++) {
+      const a = cuts[s], b = cuts[s + 1];
+      let n = 0;
+      for (let i = a; i < b; i++) {
+        let h = Math.imul(P[i * 3], 0x9e3779b1) ^ Math.imul(P[i * 3 + 1], 0x85ebca6b) ^ Math.imul(P[i * 3 + 2], 0xc2b2ae35) ^ Math.imul(Q[i * 3] ^ (Q[i * 3 + 1] >>> 3) ^ (Q[i * 3 + 2] >>> 7), 0x27d4eb2f);
+        h = (h ^ (h >>> 15)) & (size - 1);
+        for (;; h = (h + 1) & (size - 1)) {
+          const j = table[h];
+          if (j < 0) { table[h] = i; used[n++] = h; out[i] = i; break; }
+          if (same(i, j)) { out[i] = j; welded++; break; }
+        }
+        if ((i & 8191) === 8191) yield;
+      }
+      for (let i = 0; i < n; i++) table[used[i]] = -1;
+    }
+    stats.corners += whole; stats.welded += welded;
+    return out;
+  }
+
   function* rebuild(geo, plan, N, C, far) {
     const A = geo.attributes, P = A.position.array, Sf = A.surf.array, R = A.run ? A.run.array : null;
     const S = new K.Sink(far ? 4000 : 14000);
@@ -1051,13 +1093,16 @@
     core.computeBoundingBox();
     core.computeBoundingSphere();
     const Q = shared.attributes.position.array, out = [];
+    const cuts = [0, from, fixed];
+    for (const l of loads) { for (const h of l.held) cuts.push(h.a, h.b); cuts.push(l.at + l.n); }
+    const twin = yield* twins(shared, cuts.sort((a, b) => a - b));
     for (let v = 0; v < LOADS; v++) {
       const { list, end, at, n, held } = loads[v], g = new THREE.BufferGeometry();
       const I = whole < 65535 ? new Uint16Array(fixed + n) : new Uint32Array(fixed + n);
-      for (let i = 0; i < from; i++) I[i] = i;
+      for (let i = 0; i < from; i++) I[i] = twin[i];
       for (let t = 0; t < end.order.length; t++) {
         const e = end.order[t] * 3, k = e < n0 ? from + e : at + e - n0, o = from + t * 3;
-        I[o] = k; I[o + 1] = k + 1; I[o + 2] = k + 2;
+        I[o] = twin[k]; I[o + 1] = twin[k + 1]; I[o + 2] = twin[k + 2];
       }
       for (const name in shared.attributes) g.setAttribute(name, shared.attributes[name]);
       g.setIndex(new THREE.BufferAttribute(I, 1));
