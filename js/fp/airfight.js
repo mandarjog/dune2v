@@ -500,6 +500,7 @@
       S.gap = clamp(cd, 0.5, 8);
       for (const M of S.men) M.shotIn = M.i ? 0.25 + M.i * 0.3 + rnd() * 0.4 : 0;
       if (S.shOn && D.AirShock) S.men[D.AirShock.shooter(S)].shotIn = 0;
+      if (D.AirTrigger) D.AirTrigger.fired(S, u);
     }
     // Escorts and others who fire without an order keep their stance between shots.
     if (aiming || fired) S.fight = Math.max(S.fight, fired ? Math.min(5, S.gap + 0.8) : 1.2); else S.fight = Math.max(0, S.fight - dt);
@@ -513,6 +514,7 @@
     S.mode = mode;
     spread(S, Q, dt, fresh);
     S.calm = mode === 'idle' && S.hot <= 0 ? S.calm + dt : 0;
+    const trig = D.AirTrigger; if (trig) trig.squad(S, Q, u, dt, fresh, cd);
 
     for (let i = 0; i < S.men.length; i++) {
       const M = S.men[i], P = Q.men[i];
@@ -526,12 +528,13 @@
       }
       if (S.shOn && M.sh && D.AirShock && D.AirShock.man(S, Q, M, P, dt, run, T, moves, pace)) continue;
       // Shots.
-      if (M.shotIn >= 0 && (M.shotIn -= dt) <= 0) {
+      if (M.shotIn >= 0 && !(trig && trig.later(S, M, dt)) && (M.shotIn -= dt) <= 0) {
         M.shotIn = -1; M.kick = 1;
         if (mode === 'fight' && !far) { M.actIn = 0.3 + rnd() * 0.15; M.rounds--; }
       }
       if (M.kick > 0) M.kick = Math.max(0, M.kick - dt / 0.28);
-      const due = !M.i && cd > 0 ? cd : 9;
+      let due = !M.i && cd > 0 ? cd : 9;
+      if (trig) due = trig.due(S, M, cd, due);
 
       if (aside) {
         if (M.lie) { M.lieAgain = M.keepLie; getUp(M); if (M.lieAgain) M.cool = 0.5; }
@@ -562,10 +565,11 @@
       if (due < 0.5 && M.u >= 1) M.hug = 0;
 
       // Facing: a man on the ground swings slowly.
-      const want = P.b && P.b.face != null ? P.b.face : P.yaw + M.turn;
+      let want = P.b && P.b.face != null ? P.b.face : P.yaw + M.turn;
+      if (trig) want = trig.face(S, M, P, want, dt, aside);
       if (fresh) M.yaw = want;
       else {
-        const d = wrap(want - M.yaw), lim = (M.u > 0.3 && !aside ? 0.9 : 14) * dt;
+        const d = wrap(want - M.yaw), l0 = (M.u > 0.3 && !aside ? 0.9 : 14) * dt, lim = trig ? trig.limit(S, M, l0, d, dt) : l0;
         M.yaw = wrap(M.yaw + clamp(d, -lim, lim));
       }
       M.turn += clamp(M.turnTo - M.turn, -1.6 * dt, 1.6 * dt);
@@ -1081,6 +1085,7 @@
       if (!W && three) { W = new THREE.Matrix4(); W2 = new THREE.Matrix4(); nrm = new THREE.Vector3(); qt = new THREE.Quaternion(); qy = new THREE.Quaternion(); Y = new THREE.Vector3(0, 1, 0); pos = new THREE.Vector3(); scl = new THREE.Vector3(); tip = new THREE.Vector3(); }
       near = 0;
       if (D.AirShock) D.AirShock.begin(0);
+      if (D.AirTrigger) D.AirTrigger.begin();
       if (lib && !unheard) listen(game(), clock);
     },
     /** Meshes made ahead so their shaders compile before they are needed. */
@@ -1088,7 +1093,7 @@
       if (!API.on || !eye || !ready(owner)) return [];
       return [fullSet({ owner, heavy: false }).mesh, lightSet(owner).mesh];
     },
-    leave() { if (D.AirShock) D.AirShock.leave(); eye = null; open = false; log = []; field = null; hullN = 0; hullsAt = -1; for (const k in sets) { sets[k].n = 0; sets[k].mesh.count = 0; sets[k].mesh.visible = false; } },
+    leave() { if (D.AirShock) D.AirShock.leave(); if (D.AirTrigger) D.AirTrigger.leave(); eye = null; open = false; log = []; field = null; hullN = 0; hullsAt = -1; for (const k in sets) { sets[k].n = 0; sets[k].mesh.count = 0; sets[k].mesh.visible = false; } },
     stats: () => ({ ready: !!lib, bakeMs: Math.round(bakeMs), rows: lib ? lib.rows : 0, full: count.full, light: count.light, lightTris: light ? light.idx.length / 3 : 0 }),
     table: () => lib && lib.clips,
     /** Where a man's head and hips are drawn, in his own frame. For inspection. */
@@ -1152,6 +1157,7 @@
         const sp = Math.hypot(Q.vx, Q.vz), stride = (D.FPSoldiers.gait && D.FPSoldiers.gait.GAIT.stride) || 3.6;
         const pace = clamp((sp * lib.clips.run.dur) / (stride * C.s), 0.8, 1.9);
         if (!S.held) think(S, Q, u, dt, Q.run, Q.aim > 0, fresh || away, far, pace);
+        if (D.AirTrigger) D.AirTrigger.drawn(S, v);
       }
 
       // Detail eases in and out.
@@ -1211,7 +1217,7 @@
     },
 
     end(dt) {
-      if (open) { clock += Math.max(0, dt || 0); if (D.AirShock) D.AirShock.end(Math.max(0, dt || 0)); }
+      if (open) { clock += Math.max(0, dt || 0); if (D.AirShock) D.AirShock.end(Math.max(0, dt || 0)); if (D.AirTrigger) D.AirTrigger.end(Math.max(0, dt || 0)); }
       if (count.f || count.l) { count.full = count.f; count.light = count.l; }
       count.f = count.l = 0;
       for (const k in sets) {

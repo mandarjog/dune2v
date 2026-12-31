@@ -567,6 +567,7 @@
               if (S) {
                 w.airTurn = ((w.airTurn || 0) + 1 + Math.floor(rand() * 2)) % 997;
                 B.man = chestOf(w, S, w.airTurn % S.men.length, cam);
+                if (D.AirTrigger && !D.AirTrigger.off) { B.trigMan = w.airTurn % S.men.length; B.trigTo = w; }
                 if (ok(B.man)) { cx = B.man.x; cz = B.man.z; } else B.man = null;
               }
               // Rounds kick up the ground close about the man, never on him.
@@ -584,6 +585,7 @@
         const to = B.to || copy(end);
         api.seq++;
         api.last = { to, strike: B.mine || B.held ? to : null, B };
+        if (B.light && D.AirTrigger && !D.AirTrigger.off && squadOf(src)) D.AirTrigger.take(B, squadOf(src), B.trigTo || tgt, to, dur, trig);
         if (lit) {
           // In a thick fight fewer of the rounds burn.
           const keep = kind === 'rocket' ? 1 : Math.max(0.55, 1 - Math.max(0, fire - 6) / 30);
@@ -592,8 +594,9 @@
           else {
             const K = LOOK[kind] || LOOK.bullet;
             stats.tracers++;
-            const from = B.light && squadOf(src) && D.AirFight.bore && D.AirFight.bore(src, D.AirShock ? D.AirShock.shooter(squadOf(src)) : 0, tip);
-            shots.push({ a: ok(from) ? copy(from) : B.a, b: to, held: B.held || (B.spots && B.spots[0]), dur, t: 0, K, tail: Math.min(K.most, (l / dur) * K.tail * rr(0.7, 1.3)) / l * dur, gain: K.gain * rr(0.75, 1.15) * (0.7 + 0.3 * keep), core: K.core * rr(0.85, 1.15) });
+            const from = B.light && squadOf(src) && D.AirFight.bore && D.AirFight.bore(src, B.trig >= 0 ? B.trig : D.AirShock ? D.AirShock.shooter(squadOf(src)) : 0, tip);
+            const tr = { a: ok(from) ? copy(from) : B.a, b: to, held: B.held || (B.spots && B.spots[0]), dur, t: 0, K, tail: Math.min(K.most, (l / dur) * K.tail * rr(0.7, 1.3)) / l * dur, gain: K.gain * rr(0.75, 1.15) * (0.7 + 0.3 * keep), core: K.core * rr(0.85, 1.15) };
+            if (B.trig < 0) B.trigW.tr = tr; else shots.push(tr);
           }
         }
       }
@@ -643,6 +646,7 @@
         if (t) { dx = t.x - p.x; dy = t.y - p.y; dz = t.z - p.z; } else { dx = B.dx; dy = B.dy; dz = B.dz; }
       }
       last = null;
+      if (B && B.trig < 0) { if (B.trigW.state === 'wait') B.trigW.flash = { p: copy(p), dir: { x: dir.x, y: dir.y, z: dir.z }, kind, light }; return; }
       const dl = Math.hypot(dx, dy, dz);
       if (!(dl > 1e-3) || !fin(dl)) return;
       dx /= dl; dy /= dl; dz /= dl;
@@ -654,7 +658,7 @@
         const t = tipOfGun(src.parts.muzzle);
         if (Math.abs(t.x - x) + Math.abs(t.y - y) + Math.abs(t.z - z) < 0.1) gun = src.parts.muzzle;
       }
-      if (light && squadOf(src) && seated(src, D.AirShock ? D.AirShock.shooter(squadOf(src)) : 0, dx, dy, dz, size, gain, false)) { x = tip.x; y = tip.y; z = tip.z; }
+      if (light && squadOf(src) && seated(src, B.trig >= 0 ? B.trig : D.AirShock ? D.AirShock.shooter(squadOf(src)) : 0, dx, dy, dz, size, gain, false)) { x = tip.x; y = tip.y; z = tip.z; }
       else flash(x, y, z, dx, dy, dz, size, gain, gun);
       load += 0.5;
       // The later rounds of a machine gun's burst, in step with their strikes.
@@ -663,7 +667,7 @@
         const S = squadOf(src);
         const was = mates.findIndex((q) => q.S === S);
         if (was >= 0) mates.splice(was, 1);
-        if (S && S.men.length > 1) mates.push({ v: src, S, t: 2.2, dx, dy, dz, size: size * 0.85, gain: gain * 0.9, was: S.men.map((M) => M.kick) });
+        if (S && S.men.length > 1) mates.push({ v: src, S, t: 2.2, dx, dy, dz, size: size * 0.85, gain: gain * 0.9, was: S.men.map((M) => M.kick), by: B.trig });
       }
       // A scrap of smoke that stalls and lifts away.
       if (d > 200 || (!heavy && rand() > rm * 0.7)) return;
@@ -743,6 +747,7 @@
       cam = eye;
       const { B, i } = p.air;
       if (B.d > 420) return;
+      if (B.trigW && (B.trigW.t > 0 || B.trig < 0)) { if (B.trigW.state === 'wait') { B.trigW.strikes.push(p, what); return; } if (B.trigW.state === 'go' && !B.trigW.done) { trigLater.push({ t: B.trigW.t, p, what }); return; } }
       // A rifle's shot reads as one or two strikes, a machine gun's as three.
       if (i > 0) {
         if (B.kicks && what === 'soft' ? i === 1 || (B.light && rand() > 0.3 + 0.5 * room()) : B.light && i === 2) return;
@@ -863,6 +868,11 @@
       load *= Math.exp(-dt * 1.2);
       fire *= Math.exp(-dt * 1.5);
 
+      if (D.AirTrigger) {
+        D.AirTrigger.bind(trig);
+        D.AirTrigger.update(dt);
+        for (let i = trigLater.length - 1; i >= 0; i--) { const q = trigLater[i]; if ((q.t -= dt) > 0) continue; if (q.f) { if (!q.f() && (q.n = (q.n || 0) + 1) < 10) continue; trigLater.splice(i, 1); continue; } trigLater.splice(i, 1); if (q.k) { host.guns.hit(place(q.p.air.B.held, {}), q.k, cam); continue; } const W = q.p.air.B.trigW; W.done = true; hit(q.p, q.what, cam); W.done = false; }
+      }
       for (let i = queue.length - 1; i >= 0; i--) {
         const q = queue[i];
         if ((q.t -= dt) > 0) continue;
@@ -873,9 +883,9 @@
       for (let i = mates.length - 1; i >= 0; i--) {
         const q = mates[i], S = q.S;
         if ((q.t -= dt) <= 0 || S.dead || squadOf(q.v) !== S) { mates.splice(i, 1); continue; }
-        for (let j = 1; j < S.men.length; j++) {
+        for (let j = q.by > 0 ? 0 : 1; j < S.men.length; j++) {
           const M = S.men[j];
-          if (M.kick > q.was[j] + 0.3 && aiming(M)) {
+          if (j !== q.by && M.kick > q.was[j] + 0.3 && aiming(M)) {
             if (D.AirFight.bore) { if (seated(q.v, j, q.dx, q.dy, q.dz, q.size, q.gain, true)) stats.mates++; }
             else { const t = tipOf(q.v, S, j, cam); stats.mates++; flash(t.x, t.y, t.z, q.dx, q.dy, q.dz, q.size, q.gain, null); }
           }
@@ -990,13 +1000,57 @@
       for (let i = 0, j = 0; i < nKept; i++, j += 12) emit(kept[j], kept[j + 1], kept[j + 2], kept[j + 3], kept[j + 4], kept[j + 5], kept[j + 6], kept[j + 7], kept[j + 8], kept[j + 9], kept[j + 10], kept[j + 11]);
     }
     function clear() {
-      list.length = shots.length = queue.length = mates.length = 0;
+      list.length = shots.length = queue.length = mates.length = trigLater.length = 0;
+      if (D.AirTrigger) D.AirTrigger.clear();
       flown.clear(); live.clear(); liveAt = -1;
       geo.instanceCount = 0; nKept = 0; load = fire = 0; burst = last = null; heard = new WeakSet();
     }
 
-    return Object.assign(api, { round, muzzle, takes, hit, shell, endShells, strike, update, keep, legacy, clear, begin() { nKept = 0; },
-      get load() { return load; }, get busy() { return list.length + shots.length + queue.length + mates.length + flown.size + nKept > 0; } });
+    // Rounds that wait for a man of the squad to be ready (js/fp/airtrigger.js).
+    const trigLater = [];
+    const trig = {
+      cam: () => cam, ground, burst: () => !!host.burst && host.burst(),
+      loose(W) {
+        const B = W.B, from = D.AirFight.bore && D.AirFight.bore(B.src, W.i, tip);
+        if (W.tr) { W.tr.a = ok(from) ? copy(from) : B.a; shots.push(W.tr); }
+        if (W.flash) { const was = last; last = B; muzzle(W.flash.p, W.flash.dir, W.flash.kind, W.flash.light, cam); last = was; }
+        trigStrikes(W, W.dur);
+      },
+      drop(W) { if (W.tr) { stats.tracers--; W.tr = null; } trigStrikes(W, 0); },
+    };
+    function defer(p, struck, k) {
+      const W = p.air.B.trigW;
+      if (W && W.state !== 'drop' && typeof k === 'function') {
+        if (W.state === 'wait') { W.f = k; return true; }
+        if (!(W.t > 0)) return false;
+        trigLater.push({ t: W.t, f: k });
+        return true;
+      }
+      if (!W || !p.air.B.held || W.state === 'drop') return false;
+      if (W.state === 'wait') { W.k = k; W.strikes.push(p, null); return true; }
+      if (!(W.t > 0)) return false;
+      trigLater.push({ t: W.t, p, k });
+      return true;
+    }
+    function trigStrikes(W, t) {
+      if (W.f) { trigLater.push({ t, f: W.f }); W.f = null; return; }
+      if (W.k) {
+        const p = W.strikes[0];
+        if (t > 0) trigLater.push({ t, p, k: W.k }); else host.guns.hit(place(W.B.held, {}), W.k, cam);
+        W.strikes.length = 0;
+        return;
+      }
+      for (let i = 0; i < W.strikes.length; i += 2) {
+        const p = W.strikes[i];
+        if (t > 0) trigLater.push({ t: t + p.air.i * 0.08, p, what: W.strikes[i + 1] });
+        else { W.done = true; hit(p, W.strikes[i + 1], cam); W.done = false; }
+      }
+      W.strikes.length = 0;
+    }
+    if (D.AirTrigger) D.AirTrigger.bind(trig);
+
+    return Object.assign(api, { round, muzzle, takes, hit, defer, shell, endShells, strike, update, keep, legacy, clear, begin() { nKept = 0; },
+      get load() { return load; }, get busy() { return list.length + shots.length + queue.length + mates.length + trigLater.length + flown.size + nKept > 0; } });
   }
 
   D.FPAirRounds = { create, plate, skinOf, hold, place, chestOf, tipOf, squadOf, LOOK, STREAK, SPARK, TONGUE, GLINT, DUST, GRAIN, SPARK_LEN, off: false, reseed: (n) => { dice = n || 9174; } };

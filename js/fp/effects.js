@@ -1865,7 +1865,7 @@ const DUST = [0.75, 0.52, 0.32];
       }) : null;
       const airGunOn = () => !!airGuns && !!K.air && !K.on && !D.FPAirGuns.off && !!D.FPBlastFire.tex && !!D.FPGunfire.tex;
       // js/fp/airrounds.js: rounds in flight and small-arms fire seen from the ornithopter.
-      const airRounds = D.FPAirRounds && airGuns ? D.FPAirRounds.create(THREE, group, Object.assign({ scale: glow.U.scale }, smoke.U), { budget, groundAt, dust: () => DUST, guns: airGuns, wind: windV,
+      const airRounds = D.FPAirRounds && airGuns ? D.FPAirRounds.create(THREE, group, Object.assign({ scale: glow.U.scale }, smoke.U), { budget, groundAt, dust: () => DUST, guns: airGuns, wind: windV, burst: () => !!airBurst && !BURST.off && !!WAKE.tex && smoke.U.airOn.value > 0,
         // A round striking the ground raises the usual spurt of earth, where that round came down.
         kick: (x, g, z, vx, vy, vz, s, a, life) => {
           if (smoke.list.length > 2300) return;
@@ -3111,7 +3111,7 @@ const DUST = [0.75, 0.52, 0.32];
           const struck = !lane && hit === 'armor' && (kind === 'shell' || kind === 'rocket') && airGunOn() ? (airRoundOn() && airRounds.strike(p, kind, heavy)) || airGuns.aim(p, kind, heavy) : null;
           if (struck) {
             forInset(() => plain.impact(p, kind, heavy, hit));
-            airGuns.used = true; airGuns.hit(struck, kind === 'rocket' ? 0.55 : heavy ? 1.25 : 1, cam);
+            airGuns.used = true; if (!(p.air && airRounds && airRounds.defer && airRounds.defer(p, struck, kind === 'rocket' ? 0.55 : heavy ? 1.25 : 1))) airGuns.hit(struck, kind === 'rocket' ? 0.55 : heavy ? 1.25 : 1, cam);
             return;
           }
           if (kind === 'bullet' && !lane && armsOn()) {
@@ -3125,6 +3125,7 @@ const DUST = [0.75, 0.52, 0.32];
             return;
           }
           const g = groundAt(p.x, p.z, p.y - 0.6);
+          if (kind === 'rocket' && p.air && airRounds && airRounds.defer && airBurst && !lane && hit !== 'armor' && !BURST.off && airGunOn() && WAKE.tex && smoke.U.airOn.value > 0 && airRounds.defer(p, null, () => airBurst.burst(p.x, g, p.z, 0.55, cam))) { forInset(() => plain.impact(p, kind, heavy, hit)); airGuns.used = true; return; }
           if (airBurst && !lane && kind !== 'bullet' && hit !== 'armor' && !BURST.off && airGunOn() && WAKE.tex && smoke.U.airOn.value > 0 && airBurst.burst(p.x, g, p.z, kind === 'rocket' ? 0.55 : heavy ? 1.5 : 1, cam)) { forInset(() => plain.impact(p, kind, heavy, hit)); airGuns.used = true; return; }
           if (kind === 'bullet') {
             if (hit === 'armor') {
