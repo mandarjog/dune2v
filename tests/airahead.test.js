@@ -40,7 +40,7 @@ const camera = (x = 0, y = 30, z = 60) => { const c = new THREE.PerspectiveCamer
 
 describe('work done ahead during flight', () => {
   it('is loaded after airshade and hooked into flight only', () => {
-    assert.match(read('index.html'), /airshade\.js"><\/script>\s*<script src="js\/fp\/airahead\.js">/);
+    assert.match(read('index.html'), /airshade\.js"><\/script>\s*(<script src="js\/fp\/airsmokeshade\.js"><\/script>\s*)?<script src="js\/fp\/airahead\.js">/);
     for (const h of ['enter', 'prepare', 'leave']) assert.ok(read('js/fp/flyover.js').includes(`D.AirAhead.${h}(`), h);
     assert.ok(!read('js/fp/command.js').includes('AirAhead') && !read('js/fp/view.js').includes('AirAhead'));
   });

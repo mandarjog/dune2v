@@ -3545,6 +3545,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (ejecta && ejecta.held) { if (breachOn() && !D.FPEjecta.off) ejecta.update(dt, cam); else ejecta.drop(); }
           if (settle) { if (!settleOn()) settle.clear(); else if (settle.busy) settle.update(dt, cam); }
           smoke.update(dt, cam);
+          if (K.air && D.AirSmokeShade) D.AirSmokeShade.update(dt);
           glow.update(dt);
 
           let pn = 0;
@@ -3626,6 +3627,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (stacks) stacks.clear();
           if (columns) columns.clear();
           if (D.FPSmokeShade) D.FPSmokeShade.clear();
+          if (D.AirSmokeShade) D.AirSmokeShade.clear();
           if (trail) trail.clear();
           if (spiceDust) spiceDust.clear();
           if (airPlume) airPlume.clear();
@@ -3651,6 +3653,7 @@ const DUST = [0.75, 0.52, 0.32];
       const plain = { muzzle: api.muzzle, impact: api.impact };
       plain.wallHit = api.wallHit; plain.burn = api.burn; plain.fume = api.fume; plain.wake = api.wake; plain.tread = api.tread; plain.sandKick = api.sandKick; plain.dirt = api.dirt;
       if (D.FPSmokeShade) D.FPSmokeShade.lend({ columns, on: closeUp });
+      if (D.AirSmokeShade) D.AirSmokeShade.lend(smoke, windV, () => !!K.air && !K.on);
       if (D.FPAftermath) api.kept = D.FPAftermath.lend(api, { THREE, craters, BEDS, smoke, fires, fuel, columns, columnOn, wind: windV, marks, ruts, layRuts, view: () => ({ cam, ground, under: !K.on && !K.air ? under : null }) });
       return api;
     },

@@ -246,6 +246,7 @@
     m.onBeforeCompile = (sh, r) => {
       prev.call(m, sh, r);
       sh.uniforms.uMurk = murk;
+      if (D.AirSmokeShade) D.AirSmokeShade.unit(sh);
       sh.fragmentShader = sh.fragmentShader
         .replace('#include <common>', '#include <common>\nuniform float uMurk;')
         .replace('#include <fog_fragment>', `if (uMurk > 0.0) {

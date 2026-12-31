@@ -144,7 +144,7 @@
   /** Mark a puff of wreck smoke, or of a cook-off. Draws no random numbers. */
   function mark(p, kind, x, z) {
     const sd = ((++count) * 0.6180339887 + Math.abs(x * 0.137 + z * 0.291)) % 1;
-    p.air = { kind, sd, a: hash(sd, 3.91) * TAU, r: 0.3 + 0.7 * hash(sd, 9.17), pick: (count * 0.7548776662) % 1 };
+    p.air = { kind, sd, x, z, col: null, tick: 0, a: hash(sd, 3.91) * TAU, r: 0.3 + 0.7 * hash(sd, 9.17), pick: (count * 0.7548776662) % 1 };
     return p;
   }
 

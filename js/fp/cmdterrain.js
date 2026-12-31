@@ -351,7 +351,7 @@
         .replace('#include <project_vertex>', `#include <project_vertex>
           vW = (modelMatrix * vec4(transformed, 1.0)).xyz; vWN = normalize(mat3(modelMatrix) * objectNormal); ${vertBody}`);
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>' + GLSL_COMMON + (W ? W.wetGLSL : '') + fragHead)
+        .replace('#include <common>', '#define ASMK_OFF\n#include <common>' + GLSL_COMMON + (W ? W.wetGLSL : '') + fragHead)
         .replace('#include <map_fragment>', fragBody)
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gR;')
         .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(normalize(gN), 0.0)).xyz);')

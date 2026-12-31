@@ -365,6 +365,9 @@ if (afA.x > 0.0) {
   float afFull = max(afPow * RECIPROCAL_PI, 0.05);
   float afNl = max(dot(afN, afL), 0.0);
   float afLit = clamp(afDir / afFull, 0.0, 1.2);
+  #ifdef ASMK_KEEP
+  afLit = clamp(afDir / (afFull * max(asmkKeep, 0.3)), 0.0, 1.2);
+  #endif
 
   // The baked field.
   vec3 afF = vec3(0.8, 0.5, 0.0);
@@ -434,6 +437,7 @@ if (afA.x > 0.0) {
     sh.fragmentShader = f
       .replace('#include <common>', '#include <common>' + PARS)
       .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>' + body(keep, hole));
+    if (D.AirSmokeShade) D.AirSmokeShade.unit(sh);
     return true;
   }
   const slot = () => ({ lo: v4(0, 0, 0, 0), hi: v4(1, 1, 1, 0) });
@@ -461,7 +465,7 @@ if (afA.x > 0.0) {
   const api = {
     U, stats, broken: false, off: false, bake, prepare, bakeTile, install, VIEWS,
     /** On only while the flight view draws. */
-    set(v) { on = !!v; U.afA.value[0] = on && !api.off ? 1 : 0; },
+    set(v) { on = !!v; U.afA.value[0] = on && !api.off ? 1 : 0; if (D.AirSmokeShade) D.AirSmokeShade.setAir(on); },
     /** Wrecks of js/fp/airfield.js: the hull keeps its field, loose turrets do without. */
     wreck(sh, live) {
       const F = (live && live.userData && live.userData.airForm) || slot();

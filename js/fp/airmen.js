@@ -248,6 +248,7 @@
     };
     m.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, uni);
+      if (D.AirSmokeShade) D.AirSmokeShade.unit(sh);
       sh.vertexShader = sh.vertexShader
         .replace('#include <common>', '#include <common>\n' + (skin || SKIN) + '\nattribute vec4 region; attribute vec4 look; varying vec4 vR; varying vec3 vRest; varying vec4 vLook; varying vec3 vSide;')
         .replace('#include <color_vertex>', 'vColor = vec3(color.rgb); vSide = instanceColor; vLook = look; vR = region; vRest = position;')

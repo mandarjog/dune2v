@@ -196,6 +196,7 @@
     const prev = m.onBeforeCompile;
     m.onBeforeCompile = (sh) => {
       prev(sh);
+      if (D.AirSmokeShade) sh.fragmentShader = D.AirSmokeShade.land(m.customProgramCacheKey(), sh.fragmentShader);
       let L = D.FP.debug().THREE.ShaderChunk.lights_fragment_begin;
       L = L.replace(/directLight\.color \*= \( directLight\.visible && receiveShadow \) \? (getShadow\( directionalShadowMap\[ i \][^\n]*) : 1\.0;/,
         `if ( directLight.visible && receiveShadow ) {
@@ -843,6 +844,7 @@
       if (sky.hor.uniforms.uRange) { const R = sky.hor.uniforms.uRange.value; R.y = veil; R.z = k; }
       if (world.rock) D.AirRock.light(k, st + wet);
       if (D.AirShade) D.AirShade.light(k, st + wet);
+      if (D.AirSmokeShade) D.AirSmokeShade.light(k, st + wet, S.sun);
       if (sky.sky.uniforms.uSky) {
         // Panoramas that arrive in mid-flight fade in.
         const U = sky.sky.uniforms, now = performance.now();
@@ -1074,6 +1076,7 @@
       if (D.AirGust) D.AirGust.enter(THREE, { game, world: W, scene: S.scene, camera: S.camera, weather: S.weather, sun: S.sun, hemi: S.hemi });
       if (W.scrub) D.AirScrub.enter(THREE, { game, world: W, scene: S.scene, camera: S.camera, renderer: S.renderer, composer: S.composer, fx: S.fx, sun: S.sun, units: S.units, remains: D.FP.command.handles().remains });
       if (D.AirShade) D.AirShade.enter(THREE, { game, world: W, scene: S.scene, camera: S.camera, renderer: S.renderer, composer: S.composer, k: D.FP.command.mood().k });
+      if (D.AirSmokeShade) D.AirSmokeShade.enter(THREE, { world: W, scene: S.scene, camera: S.camera, renderer: S.renderer, composer: S.composer, ao: S.ao, dir, k: D.FP.command.mood().k });
       if (D.AirAhead) D.AirAhead.enter(THREE, { game, camera: S.camera, units: S.units, buildings: S.buildings });
       return owner;
     },
@@ -1121,11 +1124,13 @@
         return s;
       });
       W.ground.kit.far.visible = true;
+      if (D.AirSmokeShade) D.AirSmokeShade.undress(true);
       return {
         worms: layer,
         done() {
           W.parts.forEach((P, i) => ([P.o.material, P.o.customDepthMaterial, P.o.castShadow, P.o.visible] = was[i]));
           W.ground.kit.far.visible = false;
+          if (D.AirSmokeShade) D.AirSmokeShade.undress(false);
         },
       };
     },
@@ -1148,6 +1153,7 @@
       D.CmdUnits.end(0);
       if (D.AirAhead) D.AirAhead.leave();
       if (D.AirShade) D.AirShade.leave();
+      if (D.AirSmokeShade) D.AirSmokeShade.leave();
       if (W.scrub) D.AirScrub.leave();
       if (D.AirGust) D.AirGust.leave();
       if (W.rock) D.AirRock.leave();
