@@ -2279,7 +2279,7 @@
     if (kind === 'stray') return;
     const y = p.y + (p.y - terrain.heightAt(p.x, p.z) < 1 ? 1 : 0);
     fx.sparks(p.x, y, p.z, kind === 'track' ? 10 : 30, 12);
-    if (kind === 'critical') fx.cookOff(p.x, y + 0.5, p.z);
+    if (kind === 'critical') { if (D.FPTankCookOff) D.FPTankCookOff.critical(); fx.cookOff(p.x, y + 0.5, p.z); }
   }
 
   function consumeFx() {

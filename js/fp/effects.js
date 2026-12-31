@@ -1909,8 +1909,10 @@ const DUST = [0.75, 0.52, 0.32];
         scene.add(l);
         lights.push({ l, life: 0, max: 1, peak: 0, glow: 0, span: 1, power: 0, y: 0, up: 0, now: 0 });
       }
+      const tankCook = D.FPTankCookOff && gunfire && fires && fuel ? D.FPTankCookOff.create({ smoke, glow, guns: gunfire, fires, fuel, wind: windV, budget, groundAt, lights, shown: () => gunOn() && fuel.on() && smoke.U.fuelOn.value > 0, plain: (x, y, z) => api.cookOff(x, y, z) }) : null; // js/fp/tankcookoff.js
       function flash(x, y, z, peak, life) {
         if (distTo(x, z) > 120) return;
+        if (tankCook) tankCook.liftAll();
         let s = lights[0];
         for (const o of lights) if (o.peak * (o.life / o.max) < s.peak * (s.life / s.max)) s = o;
         // A muzzle flash leaves a burning blast its lamp while another is free.
@@ -1920,6 +1922,7 @@ const DUST = [0.75, 0.52, 0.32];
         s.life = s.max = life;
         s.peak = peak * K.light;
         s.hold = false;
+        if (tankCook) tankCook.lamp(s);
         return s;
       }
 
@@ -1947,6 +1950,7 @@ const DUST = [0.75, 0.52, 0.32];
           if ((o.glow ? o.now : o.peak * (o.life / o.max)) < (s.glow ? s.now : s.peak * (s.life / s.max))) s = o;
         }
         if (s.glow > 0 && s.now > power) return;
+        if (tankCook) tankCook.liftAll();
         s.y = Math.max(y, groundAt(x, z, y) + 3);
         s.up = groundAt(x, z, y) + up;
         s.l.position.set(x, s.up, z);
@@ -1960,6 +1964,7 @@ const DUST = [0.75, 0.52, 0.32];
         s.l.decay = 1.3;
         s.l.distance = reach;
         s.l.color.copy(LAMP_HOT);
+        if (tankCook) tankCook.lamp(s);
       }
 
       // ---------- scorch marks draped over the ground ----------
@@ -2587,6 +2592,7 @@ const DUST = [0.75, 0.52, 0.32];
 
         /** Enlarge effects so they read from the command camera. */
         setOverhead(on) {
+          if (tankCook && on) tankCook.restore();
           K.on = !!on;
           K.smoke = on ? 1.45 : 1;
           K.spark = on ? 5.5 : 1;
@@ -2607,6 +2613,7 @@ const DUST = [0.75, 0.52, 0.32];
           const was = { K: Object.assign({}, K), over: marks.U.overhead.value, sunK: marks.U.sunK.value, pull: U.pull.value, fog: U.fogDen.value, scale: glow.U.scale.value, dir: U.sunDir.value.clone(), sun: U.sunCol.value.clone(), amb: U.ambCol.value.clone() };
           const flat = [];
           if (!decals) for (const o of group.children) if (o.visible && o.material.polygonOffset) (o.visible = false), flat.push(o);
+          if (tankCook) tankCook.inset(true);
           // The inset sees the plain flash.
           const lit = [];
           for (const o of lights) if (o.glow > 0) {
@@ -2642,6 +2649,7 @@ const DUST = [0.75, 0.52, 0.32];
               if (airGuns) airGuns.mesh.visible = true;
               if (airRounds) airRounds.mesh.visible = true;
               if (airCook) airCook.inset(false);
+              if (tankCook) tankCook.inset(false);
               if (airWall) airWall.inset(false);
               glow.scale(1 / spark[0], 1 / spark[1]);
               glow.U.scale.value = was.scale;
@@ -2661,6 +2669,7 @@ const DUST = [0.75, 0.52, 0.32];
 
         /** Effects seen from the ornithopter grow gently with distance. */
         setAir(on) {
+          if (tankCook && on) tankCook.restore();
           if (!on && airEngine) { try { airEngine.restore(); } catch (e) { /* landing goes on */ } airEngine = null; }
           K.air = on ? cam : null;
           if (on && AIR) D.FPBlastFire.load(THREE);
@@ -3375,6 +3384,7 @@ const DUST = [0.75, 0.52, 0.32];
         /** Rounds cooking off inside a burning wreck. */
         cookOff(x, y, z) {
           if (airCook && !lane && K.air && airCook.cook(x, y, z, cam)) return;
+          if (tankCook && !lane && !K.air && !K.on && tankCook.cook(x, y, z, cam)) return;
           api.sparks(x, y, z, 14, 8);
           const rich = fires && fires.flare(x, z);
           for (let i = 0; i < 4; i++) {
@@ -3467,12 +3477,14 @@ const DUST = [0.75, 0.52, 0.32];
         firelight(x, y, z, k) {
           const s = lights[3];
           if (s.life > 0.05 && !s.hold && s.peak > 50) return;
+          if (tankCook) tankCook.liftAll();
           s.l.position.set(x, y, z);
           s.peak = (K.on ? 150 : 22) * k * (0.8 + 0.12 * Math.sin(clock * 11) + 0.08 * Math.sin(clock * 17.3 + 1));
           const fire = fires && !K.on && fires.glowAt(x, z);
           if (fire) s.peak = 26 * k * (0.45 + 0.4 * Math.min(1.8, fire.light)) * (0.93 + 0.07 * Math.sin(clock * 9.1));
           s.life = s.max = 0.2;
           s.hold = true;
+          if (tankCook) tankCook.relay();
         },
 
         /** Whether rounds in flight are drawn close up, on paths from D.FPRounds. */
@@ -3523,6 +3535,7 @@ const DUST = [0.75, 0.52, 0.32];
         },
 
         update(dt) {
+          if (tankCook) tankCook.liftAll(true);
           if (scene.fog) {
             smoke.U.fogCol.value.copy(scene.fog.color);
             smoke.U.fogDen.value = marks.U.fogDen.value = scene.fog.density;
@@ -3583,6 +3596,7 @@ const DUST = [0.75, 0.52, 0.32];
           }
           if (rounds && closeUp()) rounds.update(dt, budget());
           if (arms) { if (armsOn()) arms.update(dt, cam); else if (arms.busy) arms.clear(); }
+          if (tankCook) tankCook.before(dt, cam);
           if (gunfire) {
             smoke.gun = glow.hide = gunOn();
             if (smoke.gun) gunfire.update(dt, cam); else if (gunfire.list.length) gunfire.clear();
@@ -3597,6 +3611,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (airRounds) { if (flying) airRounds.update(dt, cam); else if (airRounds.busy) airRounds.clear(); }
           if (fires) fires.update(dt, cam);
           if (airCook) airCook.update(dt, cam);
+          if (tankCook) tankCook.update(dt, cam);
           if (breach) { if (breachOn()) breach.update(dt, cam); else if (breach.busy) breach.clear(); }
           if (plume) { if (plumeOn()) { smoke.U.plumeTex.value = PLUME.tex; smoke.U.plumeFire.value = PLUME.fireTex; if (plume.busy) plume.update(dt, cam); } else if (plume.busy) plume.clear(); }
           if (columns && columns.busy) { if (columnOn()) columns.update(dt, cam); else columns.clear(); }
@@ -3679,9 +3694,11 @@ const DUST = [0.75, 0.52, 0.32];
             s.l.intensity = s.peak * (s.hold ? (s.life > 0 ? 1 : 0) : s.life / s.max);
             if (!s.life) s.hold = false;
           }
+          if (tankCook) tankCook.after();
         },
 
         clear() {
+          if (tankCook) tankCook.clear();
           if (D.FPTrigger) D.FPTrigger.clear();
           if (fires) fires.clear();
           smoke.clear();
