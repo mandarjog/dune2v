@@ -290,6 +290,7 @@
           return;
         }
         if (D.FPLightKit && !D.FPLightKit.wears(c.obj)) { if (!D.FPLightKit.prepare(kit.THREE, c.obj, 1)) return; D.FPLightKit.fit(kit.THREE, c.obj); }
+        if (D.FPTankKit && !D.FPTankKit.wears(c.obj)) { if (!D.FPTankKit.prepare(kit.THREE, c.obj, 1)) return; D.FPTankKit.fit(kit.THREE, c.obj, c.id); }
         if (H.ready(c.obj, c.id) || H.prepare(kit.THREE, c.obj, c.id, 1)) chore = null;
       });
     } catch (e) { chores.length = 0; chore = null; api.noAhead = true; }
@@ -795,6 +796,7 @@
       H.scene.add(obj);
       const r = { v, man: false, age: c.age, left: c.left, y: obj.position.y, fall: 0, emit: 0, sink: 0, out: 0, bang: Infinity, restored: true };
       if (D.FPLightKit) D.FPLightKit.fit(THREE, obj);
+      if (D.FPTankKit) D.FPTankKit.restore(THREE, obj, w.id);
       D.FPWW1.wreck(obj);
       obj.rotation.z += (rnd() - 0.5) * 0.12;
       obj.rotation.x -= rnd() * 0.05;

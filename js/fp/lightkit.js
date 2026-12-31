@@ -1440,5 +1440,12 @@
     plain: (geo) => source.get(geo) || null,
     shown,
     keys: Object.keys(PLANS),
+    /** The lean parts and their thinning, for js/fp/tankkit.js. */
+    kit: (S, N, spots, low) => {
+      if (!kit()) return null;
+      lean(S);
+      return casters(S, parts(S, K.fittings(S, N, spots), !!low));
+    },
+    mark, sort,
   });
 })(typeof window !== 'undefined' ? window : globalThis);

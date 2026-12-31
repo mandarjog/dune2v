@@ -102,8 +102,8 @@
         const u = v.u, o = v.obj;
         if (!u || v.driven || !o.visible || !o.userData.nation) continue;
         const d = Math.hypot(o.position.x - cam.x, o.position.z - cam.z);
-        if (d > HULK_REACH || H.ready(o, u.id)) continue;
-        add(100 + (u.hpMax ? u.hp / u.hpMax : 1) * 400 + d, (ms) => !o.parent || H.prepare(THREE, o, u.id, ms));
+        if (d > HULK_REACH || (D.FPTankKit && D.FPTankKit.waiting(o)) || H.ready(o, u.id)) continue;
+        add(100 + (u.hpMax ? u.hp / u.hpMax : 1) * 400 + d, (ms) => !o.parent || !!(D.FPTankKit && D.FPTankKit.waiting(o)) || H.prepare(THREE, o, u.id, ms));
       }
     }
     if (S.buildings && (R || Dr)) {

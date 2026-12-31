@@ -96,11 +96,53 @@ float lodCell(vec2 p) {
   const rank = (S) => S.rank * (S.x ? 0.8 : 1);
   const byRank = (a, b) => rank(a) - rank(b);
 
+  // ---------- a kit built late ----------
+  const EASE = 0.6, EASING = 6, PATIENCE = 1.5;
+  const lent = [];
+  let dice = 259;
+  const rnd = () => ((dice = (Math.imul(dice, 1664525) + 1013904223) >>> 0) / 4294967296);
+  function own(fn) { const r = Math.random; Math.random = rnd; try { return fn(); } finally { Math.random = r; } }
+  /** The plain hull, drawn beside the fitted one while the kit comes in. */
+  function sibling(m, g) {
+    return own(() => {
+      const s = new THREE.Mesh(g, m.material);
+      s.matrixAutoUpdate = false;
+      s.raycast = () => {};
+      s.onBeforeRender = (r, sc, c, geo, mat, grp) => (m.onBeforeRender === m.tankKitHook ? m.tankKitWas : m.onBeforeRender).call(m, r, sc, c, geo, mat, grp);
+      return s;
+    });
+  }
+  function ease(E, m, src, kit) {
+    if (!E.sibs) E.sibs = E.list.map(([q, g]) => sibling(q, g));
+    const s = E.sibs[E.list.findIndex((q) => q[0] === m)];
+    const mat = m.material, cast = m.castShadow, twin = own(() => twinOf(mat));
+    if (m.matrixAutoUpdate) m.updateMatrix();
+    s.matrix.copy(m.matrix);
+    s.matrixWorld.copy(m.matrixWorld);
+    s.matrixWorldNeedsUpdate = true;
+    s.receiveShadow = m.receiveShadow;
+    s.frustumCulled = m.frustumCulled;
+    s.renderOrder = m.renderOrder;
+    s.layers.mask = m.layers.mask;
+    s.userData = m.userData;
+    s.material = twin;
+    s.lodFade = E.plain;
+    s.castShadow = cast && E.k < 0.5;
+    s.visible = true;
+    m.material = twin;
+    m.lodFade = E.kit;
+    m.castShadow = cast && E.k >= 0.5;
+    lesser.push(m);
+    m.parent.add(s);
+    lent.push({ m, s, mat, cast, kit });
+  }
+
   const api = {
     OUT, IN, FADE, EXTRA, CROWD, FADING, MOST, choose, stretch,
     off: false,
+    eases: true,
     always: false, // dissolve even before the shaders are warm
-    stats: { near: 0, fading: 0, extra: 0 },
+    stats: { near: 0, fading: 0, extra: 0, easing: 0 },
     warmed: warm,
 
     /** Stand-ins that get the dissolving shaders ready ahead of need. */
@@ -121,7 +163,11 @@ float lodCell(vec2 p) {
 
     /** Before a ground-view frame is drawn. `units` holds the views of view.js. */
     begin(three, renderer, camera, units, zoom, dt) {
-      if (api.off) return;
+      if (api.off) {
+        const K = D.FPTankKit;
+        if (K && K.easing && K.easing.size) for (const obj of [...K.easing.keys()]) K.eased(obj, true);
+        return;
+      }
       THREE = three;
       if (!fwd) fwd = new THREE.Vector3();
       clock += dt;
@@ -130,13 +176,18 @@ float lodCell(vec2 p) {
       const P = camera.projectionMatrix.elements, half = Math.atan(1 / P[0]);
       const z = stretch(zoom), c = camera.position;
       list.length = extra.length = 0;
+      const K = D.FPTankKit && D.FPTankKit.easing ? D.FPTankKit : null;
       let crowd = 0;
       for (const v of units.values()) {
         const obj = v.obj;
-        if (!obj.visible || !v.parts || !v.parts.mounts || obj.charred || obj.broken) continue;
+        if (!obj.visible || !v.parts || !v.parts.mounts || obj.charred || obj.broken) {
+          if (K && K.easing.size && K.easing.has(obj)) K.eased(obj, true);
+          continue;
+        }
         const S = stateOf(obj);
         if (!S) continue;
         const dx = obj.position.x - c.x, dz = obj.position.z - c.z;
+        S.dx = dx; S.dz = dz;
         S.d = Math.hypot(dx, obj.position.y - c.y, dz);
         if (clock - S.seen > STALE) { S.far = S.d > (IN + OUT) / 2; S.k = S.far ? 1 : 0; S.x = false; }
         S.e = S.d;
@@ -155,13 +206,46 @@ float lodCell(vec2 p) {
         for (let i = room; i < extra.length; i++) extra[i].e = extra[i].d;
         extra.length = room;
       }
-      let near = 0, fading = 0;
+      let near = 0, fading = 0, easing = 0;
       for (const S of list) {
         const fresh = clock - S.seen > STALE;
+        const unseen = S.seen < 0;
         S.seen = clock;
         S.x = S.e < S.d;
         S.far = fresh ? S.e > (IN + OUT) / 2 : choose(S.far, S.e);
-        const want = S.far ? 1 : 0;
+        const want = S.far ? 1 : 0, E = K && K.easing.size ? K.easing.get(S.obj) : null, obj = S.obj, dx = S.dx, dz = S.dz;
+        if (E) {
+          if (!E.kit) { E.kit = { S: E, far: 1 }; E.plain = { S: E, far: 0 }; }
+          const m = E.list[S.k < 0.5 ? 0 : 1][0], kind = kindOf(m.material);
+          const along = (dx * fx + dz * fz) / (Math.hypot(dx, dz) || 1);
+          const hidden = along < Math.cos(Math.min(Math.PI, half + Math.atan(6 / Math.max(S.d, 1)) + 0.05)) || !obj.visible;
+          if (E.k === 0 && (hidden || unseen || !kind)) K.eased(obj, true);
+          else if (S.k === 0 || S.k === 1) {
+            if (!ready(renderer, kind)) {
+              E.waited += dt;
+              if (E.waited > PATIENCE) K.eased(obj, true);
+            } else if (E.k > 0 || easing < EASING) {
+              E.k += Math.min(dt, 0.1) / EASE;
+              if (E.k >= 1) K.eased(obj, false);
+              else easing++;
+            }
+            if (K.easing.has(obj)) {
+              for (let i = 0; i < S.hooks.length; i++) {
+                const H = S.hooks[i];
+                H.o.autoUpdate = false;
+                H.mesh.visible = H.far === S.k;
+              }
+              const l = E.list[S.k];
+              if (S.k === 0) near++;
+              if (E.k > 0) ease(E, l[0], l[1], l[2]);
+              else { l[0].geometry = l[1]; lent.push({ m: l[0], kit: l[2], src: l[1] }); }
+              continue;
+            }
+          }
+        }
+        if (E && K.easing.has(obj) && E.k === 0 && S.k > 0 && S.k < 1) {
+          for (const l of E.list) { l[0].geometry = l[1]; lent.push({ m: l[0], kit: l[2], src: l[1] }); }
+        }
         if (S.k !== want) {
           let ok = !fresh && (fading < FADING || (S.k > 0 && S.k < 1));
           for (let i = 0; ok && i < S.hooks.length; i++) { const kind = kindOf(S.hooks[i].mesh.material); ok = !!kind && ready(renderer, kind); }
@@ -182,7 +266,7 @@ float lodCell(vec2 p) {
           swapped.push(H);
         }
       }
-      api.stats.near = near; api.stats.fading = fading; api.stats.extra = extra.length;
+      api.stats.near = near; api.stats.fading = fading; api.stats.extra = extra.length; api.stats.easing = easing;
       on = true;
     },
 
@@ -195,6 +279,13 @@ float lodCell(vec2 p) {
         m.material = H.mat; m.castShadow = H.cast; m.lodFade = null; H.mat = null;
         m.visible = H.far === (H.S.k < 0.5 ? 0 : 1);
       }
+      for (let i = 0; i < lent.length; i++) {
+        const L = lent[i];
+        if (L.src) { if (L.m.geometry === L.src) L.m.geometry = L.kit; continue; }
+        L.m.material = L.mat; L.m.castShadow = L.cast; L.m.lodFade = null;
+        if (L.s.parent) L.s.parent.remove(L.s);
+      }
+      lent.length = 0;
       swapped.length = lesser.length = 0;
       for (let i = 0; i < list.length; i++) { const L = list[i].lods; for (let j = 0; j < L.length; j++) L[j].autoUpdate = true; }
       list.length = extra.length = 0;

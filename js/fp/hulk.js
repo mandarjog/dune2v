@@ -142,13 +142,19 @@
     const g = new THREE.BufferGeometry(), { src, keep, S, bent } = B;
     let off = 0;
     for (const [name, k] of ATTR) {
-      const a = new Float32Array((B.count + L.n) * k), from = src.attributes[name].array;
-      for (let r = 0, o = 0; r < keep.length; r += 2) {
+      const a = new Float32Array((B.count + (B.loaded || 0) + L.n) * k), from = src.attributes[name].array;
+      let o = 0;
+      for (let r = 0; r < keep.length; r += 2) {
         const i0 = keep[r] * k, i1 = keep[r + 1] * k;
         if (i1 - i0 > 192) { a.set(from.subarray(i0, i1), o); o += i1 - i0; } else for (let i = i0; i < i1; i++) a[o++] = from[i];
       }
       S.put(a, B.kept, off, k);
-      L.put(a, B.count, off, k);
+      if (B.load) {
+        const l = B.load.attributes[name].array;
+        o = B.count * k;
+        for (const h of B.held) { a.set(l.subarray(h.a * k, h.b * k), o); o += (h.b - h.a) * k; }
+      }
+      L.put(a, B.count + (B.loaded || 0), off, k);
       if (bent && (name === 'position' || name === 'normal')) {
         const q = name === 'position' ? 1 : 4;
         for (let i = 0; i < bent.length; i += 7) { const o = bent[i] * 3; a[o] = bent[i + q]; a[o + 1] = bent[i + q + 1]; a[o + 2] = bent[i + q + 2]; }
@@ -638,10 +644,33 @@
   }
   const variantOf = (rnd) => (rnd() < 0.5 ? 0 : 1);
 
+  const stats = { variants: 0, fitted: 0, ms: 0, fittedMs: 0, loads: 0, torn: 0 };
+  const shareOf = (g) => (g.userData.tankKit && D.FPTankKit && D.FPTankKit.share ? D.FPTankKit.share(g) : null);
+  /** All loads of a fitted model share one pair of variants. */
+  const coreOf = (g) => { const s = shareOf(g); return s ? s.core : g; };
+  const late = (obj) => !!(obj.parent && !obj.charred && D.FPTankKit && !D.FPTankKit.off && D.FPTankKit.waiting && D.FPTankKit.waiting(obj));
+  function store(V, v, B, fitted, ms) {
+    V[v] = B;
+    stats.variants++; stats.ms += ms;
+    if (fitted) { stats.fitted++; stats.fittedMs += ms; }
+  }
+  /** The load of this wreck, without what the breaches tore off. */
+  function loaded(B, share) {
+    const held = share.held.filter((h) => {
+      const b = h.box;
+      return !B.holes.some((H) => {
+        const x0 = H.sg > 0 ? b[0] : -b[3], x1 = H.sg > 0 ? b[3] : -b[0], d = Math.abs(H.x);
+        return x1 > d - 0.3 && x0 < d + 0.3 && b[2] < H.z + H.R * 1.2 && b[5] > H.z - H.R * 1.2 && b[1] < H.y + H.R * 0.9 && b[4] > H.y - H.R * 0.9;
+      });
+    });
+    stats.loads += held.length; stats.torn += share.held.length - held.length;
+    return Object.assign({}, B, { load: share.shared, held, loaded: held.reduce((n, h) => n + h.b - h.a, 0) });
+  }
+
   function hullOf(obj) {
     const lod = obj.children[0];
     if (!lod || !lod.isLOD || obj.broken) return null;
-    const src = lod.levels[0].object.geometry;
+    const src = coreOf((D.FPTankKit && D.FPTankKit.kitOf && D.FPTankKit.kitOf(obj)) || lod.levels[0].object.geometry);
     return src.attributes.rim && src.attributes.surf ? src : null;
   }
 
@@ -649,6 +678,7 @@
   function ready(obj, seed) {
     const src = hullOf(obj);
     if (!src || !Number.isFinite(seed)) return true;
+    if (late(obj)) return false;
     const V = cache.get(src);
     return !!(V && V[variantOf(rng(seed))]);
   }
@@ -660,14 +690,16 @@
   function prepare(THREE, obj, seed, ms) {
     const src = hullOf(obj);
     if (!src || !Number.isFinite(seed)) return true;
+    if (late(obj)) return false;
     const V = variants(src), v = variantOf(rng(seed));
     if (V[v]) return true;
-    if (!job || job.src !== src || job.v !== v) job = { src, v, work: damage(src, obj.userData, D.FPWW1.mounts(obj), v) };
-    const end = performance.now() + ms;
+    if (!job || job.src !== src || job.v !== v) job = { src, v, ms: 0, work: damage(src, obj.userData, D.FPWW1.mounts(obj), v) };
+    const t0 = performance.now(), end = t0 + ms;
     for (;;) {
       const s = job.work.next();
-      if (s.done) { V[v] = s.value; job = null; return true; }
-      if (performance.now() > end) return false;
+      if (s.done) { store(V, v, s.value, src !== obj.children[0].levels[0].object.geometry, job.ms + performance.now() - t0); job = null; return true; }
+      const t = performance.now();
+      if (t > end) { job.ms += t - t0; return false; }
     }
   }
   const forget = () => { job = null; };
@@ -681,19 +713,20 @@
     sweep();
     const lod = obj.children[0];
     if (!lod || !lod.isLOD || obj.broken) return null;
-    const hull = lod.levels[0].object, src = hull.geometry;
+    const hull = lod.levels[0].object, share = shareOf(hull.geometry), src = share ? share.core : hull.geometry;
     if (!src.attributes.rim || !src.attributes.surf) return null;
     const rnd = rng(Number.isFinite(seed) ? seed : Math.floor(Math.random() * 1e6) + 1);
     const mounts = D.FPWW1.mounts(obj), U = obj.userData;
     const V = variants(src), v = variantOf(rnd);
     if (!V[v]) {
-      let work = damage(src, U, mounts, v);
-      if (job && job.src === src && job.v === v) (work = job.work), (job = null);
+      let work = damage(src, U, mounts, v), ms = 0;
+      if (job && job.src === src && job.v === v) (work = job.work), (ms = job.ms), (job = null);
       let s;
+      const t0 = performance.now();
       do s = work.next(); while (!s.done);
-      V[v] = s.value;
+      store(V, v, s.value, !!share, ms + performance.now() - t0);
     }
-    const B = V[v];
+    const B = share ? loaded(V[v], share) : V[v];
 
     // A turret lifted off its ring and dropped back askew.
     for (const m of mounts) {
@@ -714,7 +747,7 @@
       return p.applyMatrix4(inv).y;
     };
     // One mesh with the hull, so the wreck costs no extra draw calls.
-    const from = B.count;
+    const from = B.count + (B.loaded || 0);
     const L = litter(B, U, g, rnd), geo = assemble(THREE, B, L);
     hull.geometry = geo;
     live.push({ obj, geo });
@@ -724,5 +757,5 @@
     return obj.broken;
   }
 
-  D.FPHulk = { make, sweep, ready, prepare, forget };
+  D.FPHulk = { stats, make, sweep, ready, prepare, forget };
 })(typeof window !== 'undefined' ? window : globalThis);

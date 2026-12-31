@@ -279,7 +279,7 @@
       const G = SIDES.map(() => new Float32Array(nu * nv).fill(-1e9));
       let any = false;
       for (const [l, ox, oy, oz] of parts) {
-        const g = l.levels[l.levels.length - 1].object.geometry, A = g && g.attributes;
+        const g0 = l.levels[l.levels.length - 1].object.geometry, g = (D.FPTankKit && D.FPTankKit.plain(g0)) || g0, A = g && g.attributes;
         if (!A || !A.position || g.index) continue;
         const P = A.position.array, S = A.surf && A.surf.array;
         for (let i = 0; i + 8 < P.length; i += 9) {

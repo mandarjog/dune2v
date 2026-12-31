@@ -319,7 +319,7 @@
     const G = SIDES.map(() => ({ d: new Float32Array(nu * nv).fill(-1e9), k: new Int8Array(nu * nv).fill(-1), h: new Int8Array(nu * nv), f: new Float32Array(nu * nv) }));
     const track = { z0: 1e9, z1: -1e9, top: 0 };
     hosts.forEach((H, hi) => {
-      const g = H.lod.levels[H.lod.levels.length - 1].object.geometry, A = g.attributes;
+      const g0 = H.lod.levels[H.lod.levels.length - 1].object.geometry, g = (D.FPTankKit && D.FPTankKit.plain(g0)) || g0, A = g.attributes;
       if (!A.surf || g.index) return;
       const P = A.position.array, S = A.surf.array, o = H.at;
       for (let i = 0, n = P.length / 3; i < n; i += 3) {
@@ -349,7 +349,7 @@
     });
     // Thin fittings such as fixed guns can slip between samples: mark the cells their corners fall in.
     hosts.forEach((H) => {
-      const g = H.lod.levels[H.lod.levels.length - 1].object.geometry, A = g.attributes;
+      const g0 = H.lod.levels[H.lod.levels.length - 1].object.geometry, g = (D.FPTankKit && D.FPTankKit.plain(g0)) || g0, A = g.attributes;
       if (!A.surf || g.index) return;
       const P = A.position.array, S = A.surf.array, o = H.at, w = [0, 0, 0];
       for (let i = 0, n = P.length / 3; i < n; i++) {

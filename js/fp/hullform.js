@@ -204,7 +204,7 @@
 
   const posOf = (g) => (g && !g.index && g.attributes && g.attributes.position && g.attributes.position.array.length ? g.attributes.position.array : null);
   const lodIn = (o) => o && o.children.find((c) => c.isLOD && c.levels && c.levels.length);
-  const farOf = (L) => { const g = L.levels[L.levels.length - 1].object.geometry; return posOf((D.FPLightKit && D.FPLightKit.plain(g)) || g); };
+  const farOf = (L) => { const g = L.levels[L.levels.length - 1].object.geometry; return posOf((D.FPLightKit && D.FPLightKit.plain(g)) || (D.FPTankKit && D.FPTankKit.plain(g)) || g); };
 
   const keyOf = (u) => u.nation + ':' + String(u.key).split(':')[1];
   function shapeOf(root, P) {

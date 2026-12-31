@@ -119,6 +119,7 @@
     let geo = null;
     if (obj.crowd && obj.crowd.K) geo = obj.crowd.K.parts[0].geo;
     else if (obj.children[0] && obj.children[0].isLOD) geo = obj.children[0].levels[obj.children[0].levels.length - 1].object.geometry;
+    if (geo && D.FPTankKit) geo = D.FPTankKit.plain(geo) || geo;
     const deck = geo && geo.attributes.surf ? deckOf(geo) : () => -1;
     const L = U.len || 6, H = U.height || 2.5, half = U.half || 1.5;
     const on = (x, z) => { const y = deck(x, z); return [x, y > 0.3 ? y : H * 0.7, z]; };

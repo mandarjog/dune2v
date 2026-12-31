@@ -40,6 +40,7 @@
     if (D.FPHullForm && D.FPHullForm.prepare && !D.FPHullForm.prepare(obj, THREE, ms)) return false;
     if (!piloted && type === 'harvester' && D.FPGather && D.FPGather.prepare && !D.FPGather.prepare(THREE, obj, ms)) return false;
     if (D.FPLightKit && !D.FPLightKit.prepare(THREE, obj, ms)) return false;
+    if (D.FPTankKit && !D.FPTankKit.prepare(THREE, obj, ms)) return false;
     models.delete(key);
     stats.hulls++;
     if (type === 'harvester') stats.gear++;
