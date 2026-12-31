@@ -2053,6 +2053,7 @@
           if (v.indoors) D.FPRollout.roll(v, x, z, dt);
           else tankTrail(v, x, y, z, mps, dirSign, speed01, dist, isMe, dt, ground);
           if (!cmd && dist < 80 && !v.indoors) runTracks(v, x, z, dt, isMe, topSpeed);
+          if (!cmd && !st.flight && fx.engine) fx.engine(v, mps, dirSign, speed01, isMe, dt, inChase(), st.zoom);
           // Cloth streams with the air going past it.
           const d = F().dir(v.hull);
           const wx = breeze.x - d.x * dirSign * mps * 0.6, wz = breeze.z - d.z * dirSign * mps * 0.6;

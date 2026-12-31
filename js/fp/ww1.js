@@ -208,8 +208,14 @@
   /** Turned solid running aft (+z). */
   const aft = (k, mat, pts, x, y, z, seg) => k.fore(mat, pts.map(([r, f]) => [r, -f]).reverse(), x, y, z, seg);
 
+  /** Every mouth the exhaust leaves by, for js/fp/exhaust.js. */
+  function mouthOf(k, at, dir, r) {
+    const l = Math.hypot(dir[0], dir[1], dir[2]);
+    if (l > 0 && isFinite(l + at[0] + at[1] + at[2] + r)) (k.pipes || (k.pipes = [])).push({ at: at.slice(), dir: dir.map((c) => c / l), r });
+  }
   /** Open mouth of an exhaust pipe ending at `at`, facing `dir`. */
   function outlet(k, N, r, at, dir, seg) {
+    mouthOf(k, at, dir, r);
     seg = seg || 12;
     turnAlong(k, N.gun, [[r * 0.98, -r * 1.6], [r * 1.12, -r * 1.4], [r * 1.12, -r * 0.15], [r * 1.02, 0], [r * 0.8, 0]], at, dir, seg);
     turnAlong(k, N.hole, [[r * 0.8, 0], [r * 0.8, -r * 1.5], [0, -r * 1.5]], at, dir, seg);
@@ -243,6 +249,7 @@
   }
   /** Upright stack from y0 to y1 with a base flange, a band and a rolled, open crown. */
   function stack(k, N, x, z, y0, y1, r0, r1, crown) {
+    mouthOf(k, [x, y1, z], [0, 1, 0], r1);
     const C = crown || r1 * 1.15, lip = crown ? 0.1 : 0.06;
     k.spun(N.rust, [[r0, y0], [r1, y1 - lip]], x, 0, z, 16);
     k.spun(N.gun, [[r0 * 1.5, y0 - 0.02], [r0 * 1.5, y0 + 0.03], [r0 * 1.4, y0 + 0.05], [r0 * 1.08, y0 + 0.06], [r0, y0 + 0.14]], x, 0, z, 16);
@@ -1585,6 +1592,7 @@
       hatch(V, k, face, s * W, 1.4, 0.5 * s, 0.6, 1.1);
       k.box(N.hole, 0.9, 0.04, 1.0, s * 0.6, top + 0.01, 1.7, 0, 0, 0, 0);
       for (let i = 0; i < 8; i++) k.bit(N.trim, 0.9, 0.05, 0.05, s * 0.6, top + 0.04, 1.25 + i * 0.13);
+      mouthOf(k, [s * 0.6, top + 0.07, 1.7], [0, 1, 0], 0.14);
     });
     slit(V, k, 'f', 0, 2.08, -L / 2, 0.5);
     V.exhaust = [0, top + 0.1, 1.7];
@@ -2264,7 +2272,7 @@
     const hull = yield* V.k.building('hull');
     root.add(hull);
     if (V.mounts[0]) V.mounts[0].name = 'turret';
-    return { root, info, vents: V.vents, treads: V.treads, run: V.run, staff: V.staff || null, exhaust: V.exhaust || [0, info.height * 0.7, info.len / 2] };
+    return { root, info, vents: V.vents, treads: V.treads, run: V.run, staff: V.staff || null, exhaust: V.exhaust || [0, info.height * 0.7, info.len / 2], pipes: V.k.pipes || null };
   }
 
   function contactShadow(w, l) {
@@ -2611,7 +2619,7 @@
     zones.set(id + type, hitZones(id, type, hi.treads));
     const low = Math.min(...hi.treads[0].pts.map((q) => q[1]));
     const grip = hi.treads[0].pts.filter((q) => q[1] < low + 0.2).map((q) => q[0]);
-    root.userData = Object.assign({ key, peek: built.get(key).peek || null, grip: [Math.min(...grip), Math.max(...grip)], tread: hi.treads[0].x, treadW: hi.treads[0].w, model: BUILD[id][type][0], nation: id, vents: hi.vents, exhaust: hi.exhaust, staff: hi.staff, flag: flag.toArray(), half: (box.max.x - box.min.x) / 2 }, hi.info);
+    root.userData = Object.assign({ key, peek: built.get(key).peek || null, grip: [Math.min(...grip), Math.max(...grip)], tread: hi.treads[0].x, treadW: hi.treads[0].w, model: BUILD[id][type][0], nation: id, vents: hi.vents, exhaust: hi.exhaust, pipes: hi.pipes, staff: hi.staff, flag: flag.toArray(), half: (box.max.x - box.min.x) / 2 }, hi.info);
     if (piloted && D.FPOwnHull) {
       // The tank being driven gets richer tracks and fittings, laid around its numbers.
       if (lazy && D.FPOwnHull.fits(id, type)) while (!D.FPNumbers.prepare(key, root.userData, spotSource(root), 3)) yield;
