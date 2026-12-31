@@ -421,7 +421,8 @@
       if (!had) poses = { nb: R.model.getObjectByName('soldierBody').skeleton.bones.length };
       let geo;
       try { geo = figure(R, heavy ? D.FPSoldiers.rig(owner, 'trooper') : null); } finally { poses = had; }
-      return { geo, mat: material(R, R.uniform, tex, skin, dither) };
+      const mat = material(R, R.uniform, tex, skin, dither);
+      return { geo, mat: D.AirKit ? D.AirKit.paint(mat, THREE) : mat };
     },
     leave() { if (D.AirBerth) D.AirBerth.leave(); if (D.AirFight) D.AirFight.leave(); eye = null; asked.length = askedT.length = 0; reach = REACH; reachT = TANK_REACH; },
     stats: () => ({ reach, tris: body ? body.idx.length / 3 : 0, drawn: Object.values(sets).reduce((n, s) => n + s.mesh.count, 0) }),

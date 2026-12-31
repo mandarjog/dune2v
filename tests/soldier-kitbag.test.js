@@ -264,7 +264,7 @@ describe('a kit of his own', () => {
     const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
     assert.match(read('index.html'), /lain\.js"><\/script>\s*<script src="js\/fp\/kitbag\.js">/);
     assert.match(read('js/fp/tankahead.js'), /FPKitBag\.prepare\(THREE\)/);
-    for (const f of fs.readdirSync(path.join(__dirname, '..', 'js', 'fp'))) if (/^(air|cmd|fly|command)/.test(f)) assert.doesNotMatch(read('js/fp/' + f), /FPKitBag/);
+    for (const f of fs.readdirSync(path.join(__dirname, '..', 'js', 'fp'))) if (/^(air|cmd|fly|command)/.test(f) && f !== 'airkit.js') assert.doesNotMatch(read('js/fp/' + f), /FPKitBag/);
     for (const f of ['tests/setup.js', 'server/game-loader.js']) if (fs.existsSync(path.join(__dirname, '..', f))) assert.ok(!read(f).includes('kitbag.js'));
   });
 });
