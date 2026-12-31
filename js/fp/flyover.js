@@ -1033,6 +1033,7 @@
       const W = world, K = W.ground.kit, sc = S.sun.shadow.camera;
       saved = { ao: S.ao.enabled, bias: S.sun.shadow.bias, nb: S.sun.shadow.normalBias, size: S.sun.shadow.mapSize.x, fog: W.ground.U.uFogOn.value, near: S.camera.near, far: S.camera.far };
       own(() => D.CmdUnits.init(THREE, S.scene));
+      if (D.AirPaint) D.AirPaint.enter(THREE, S.renderer);
       D.CmdUnits.setAir(S.camera.position);
       D.CmdUnits.group().visible = true;
       D.CmdWorms.init(THREE, layer);
@@ -1190,6 +1191,7 @@
       if (D.AirRoofs) D.AirRoofs.leave();
       if (D.AirWorks) D.AirWorks.leave();
       D.CmdUnits.setAir(null);
+      if (D.AirPaint) D.AirPaint.leave();
       D.CmdUnits.group().visible = false;
       S.fx.setAir(false);
       S.fx.setOverhead(false);

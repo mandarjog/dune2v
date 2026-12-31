@@ -57,6 +57,7 @@ float lodCell(vec2 p) {
     const key = kindOf(src) + '-airsteady';
     t.customProgramCacheKey = () => key;
     twins.set(src, t);
+    if (D.AirPaint && t.userData.airPaint) D.AirPaint.note(t);
     return t;
   }
 
@@ -86,7 +87,7 @@ float lodCell(vec2 p) {
     root.add(m);
     const all = [m.instanceMatrix, lod].concat(m.instanceColor ? [m.instanceColor] : [], extra.map((e) => e[1]));
     const H = {
-      m, n: 0, lod, extra, src,
+      m, n: 0, lod, extra, src, ap: g.attributes.aPaint,
       put(m4, col, k) {
         const i = H.n++;
         if (!i) live.push(H);
@@ -128,11 +129,12 @@ float lodCell(vec2 p) {
         add(m4, col) {
           const a = A.put(m4, col, X.k), b = B.put(m4, col, X.k);
           // Damage is written by the source batch itself, so it stays bound as it was.
-          if (A.extra.length && !nb.set) {
+          if (A.extra.length > (A.ap ? 1 : 0) && !nb.set) {
             const j = nb.n;
             nb.add(m4, col);
             if (nb.n > j) { A.take(j, a); B.take(j, b); nb.n = j; }
           }
+          if (A.ap && B.ap && !nb.set && D.AirPaint) D.AirPaint.fade(A.ap, B.ap, a, b, i);
           X.b = b;
           return a;
         },

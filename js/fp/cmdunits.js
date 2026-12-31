@@ -82,7 +82,7 @@
       B.n = 0;
     };
     batches.push(B);
-    return B;
+    return colored && mat.userData.airPaint && D.AirPaint ? D.AirPaint.batch(B, geo, mat) : B;
   }
 
   // ---------- vehicles ----------
@@ -145,6 +145,7 @@
         if (g) K.parts.push({ path: [K.tree.children.length - 1], batch: batch(g, mat([0.2, 0.8, 0, 0.42]), true, true), geo: g });
       }
     });
+    if (D.AirPaint) D.AirPaint.parts(K.parts);
     if (D.AirRide) D.AirRide.rig(K, src, mounts, K.parts.map((p) => p.geo), null);
     // Found only once a flight comes close enough to see them.
     const spotKey = 'far:' + info.nation + ':' + type, spotSrc = () => ({
@@ -236,6 +237,7 @@
       const p = K.parts[i];
       return { path: p.path, geo: g, batch: liteShadow(batch(g, p.batch.mesh.material, true, true)) };
     });
+    if (D.AirPaint) D.AirPaint.parts(parts);
     return { parts, marks: D.FPWW1.numberSpots(src, true) };
   }
 
@@ -1122,6 +1124,7 @@
     setAir(eye) {
       air = eye || null;
       if (D.AirForm) D.AirForm.set(air);
+      if (D.AirPaint) D.AirPaint.set(air);
       murk.value = air ? 0 : murkK;
       paints.forEach(paint);
       drawn.blob.mesh.material.opacity = air ? 0.75 : 0.9;
@@ -1198,6 +1201,7 @@
       else if (air && dt > 0) airFrame++;
       drawn.U.uT.value = (drawn.U.uT.value + dt) % 1000;
       for (const b of batches) b.end();
+      if (air && D.AirPaint) D.AirPaint.end();
       if (air && D.AirGather) D.AirGather.end(dt);
       if (D.AirMen) D.AirMen.end(dt);
       numbers.end();
@@ -1238,6 +1242,7 @@
       const C = v.obj.crowd;
       if (C.men) { C.dead = 0; return; }
       C.wreck = true;
+      if (D.AirPaint) D.AirPaint.keep(v, C);
       wreckMat = wreckMat || D.FPArmor.material({ burnt: true });
       C.burnt = C.K.parts.map((p) => {
         if (!wrecks.has(p)) wrecks.set(p, batch(p.geo, wreckMat, true));
@@ -1281,7 +1286,8 @@
     if (air && C.K && v.airRoll && D.AirRollout) { if (v.airRoll.hidden) return; o.scale.setScalar(D.AirRollout.scale(v.airRoll, o.scale.x)); }
     o.updateMatrixWorld(true);
     if (air && C.K && D.AirForm && !C.K.airForm) D.AirForm.bake(C.K, THREE);
-    if (air && D.AirField) { if (!C.wreck) D.AirField.alive(v, o, C); else if (D.AirField.draw(v, o, C, dt, nearKind, D.AirShade ? D.AirShade.wreck(C.K, drawn.blob.add) : drawn.blob.add)) return; }
+    if (air && C.K && D.AirPaint) D.AirPaint.use(v, C);
+    if (air && D.AirField) { if (!C.wreck) D.AirField.alive(v, o, C); else if (D.AirField.draw(v, o, C, dt, nearKind, D.AirShade ? D.AirShade.wreck(C.K, drawn.blob.add) : drawn.blob.add)) { if (D.AirPaint) D.AirPaint.done(); return; } }
     if (!air) {
       if (C.wreck) return drawBroken(v, o, C, dt);
       if (!v.aloft && !(C.dead >= 0)) {
@@ -1305,6 +1311,7 @@
       const hurt = air && !C.wreck && D.AirHurt ? D.AirHurt.take(v, o, C, N, dt) : null;
       const fade = air && !C.wreck && !v.aloft && D.AirSteady ? D.AirSteady.hull(C, N, hurt, dt) : null;
       (N || C.K).parts.forEach((p, i) => (C.wreck ? burnt[i] : fade ? fade[i] : hurt ? hurt[i] : p.batch).add(p.path.length ? o.children[p.path[0]].matrixWorld : o.matrixWorld, air && C.K.airGuns ? D.AirRide.tint(v, C, i) : C.wear));
+      if (air && D.AirPaint) D.AirPaint.done();
       if (air && !C.wreck && v.u && air.distanceTo(o.position) < 70) {
         for (const s of N ? N.marks : C.K.marks()) if (!s.host || C.K.parts[s.host]) numbers.add(s.host ? o.children[C.K.parts[s.host].path[0]].matrixWorld : o.matrixWorld, s, v.u.id, air);
       }

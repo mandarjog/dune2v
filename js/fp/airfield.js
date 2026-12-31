@@ -226,7 +226,7 @@
       if (D.AirForm) D.AirForm.wreck(sh, live);
     };
     m.customProgramCacheKey = () => 'air-hulk';
-    return m;
+    return D.AirPaint ? D.AirPaint.hulk(m) : m;
   }
 
   function depthMaterial() {
@@ -271,7 +271,8 @@
   const HULL = ['aW', 'aH', 'aG', 'aK'];
   function hullBatches(parts, mat, cap) {
     return parts.map((p, i) => {
-      const g = lend(p.geo), b = batch(g, mat, cap, true, HULL), cut = p.geo.userData && p.geo.userData.split;
+      const g = lend(p.geo); g.deleteAttribute('aPaint');
+      const b = batch(g, mat, cap, true, D.AirPaint ? D.AirPaint.HULL(HULL) : HULL), cut = p.geo.userData && p.geo.userData.split;
       if (!i) b.m.customDepthMaterial = kit.depth;
       // The light tail of a detailed model casts its shadow.
       if (cut) { b.m.onBeforeShadow = () => g.setDrawRange(cut[0], cut[1]); b.m.onAfterShadow = () => g.setDrawRange(0, cut[0]); }
@@ -775,6 +776,7 @@
   }
 
   const none = () => null;
+  const paint = (b, i, k, B) => { if (B.parts[k].A.length > 4 && D.AirPaint) b.set(i, 4, D.AirPaint.row(k), 0, 0, 0); };
   /** Draw a wreck. False leaves it to the plain hull. */
   function draw(v, o, crowd, dt, near, shade) {
     if (!C || api.off || api.broken || !crowd.K) return false;
@@ -826,7 +828,7 @@
     hb.set(i0, 0, heat, W.seed, burn, bend);
     hb.set(i0, 1, a[0], a[1], a[2], a[3]);
     hb.set(i0, 2, g[0], g[1], g[2], g[3]);
-    hb.set(i0, 3, W.side, W.end, H, L);
+    hb.set(i0, 3, W.side, W.end, H, L); paint(hb, i0, 0, B);
     stats.drawn++;
     const own_ = W.K.shade;
     if (shade && own_) shade(T.makeScale(own_[0], 1, own_[1]).setPosition(0, 0.25 - sinkBy, own_[2]).premultiply(G));
@@ -838,10 +840,10 @@
       const tb = parts[1], i1 = tb.add(U);
       tb.set(i1, 0, 0, W.seed, Math.min(1, burn + 0.1) * (R.thrown ? 0.8 : 1), 1);
       tb.set(i1, 1, 0, -0.5, 0, 0.9 * (R.thrown ? 0.6 : 1));
-      tb.set(i1, 2, 0, 0, 0, 0); tb.set(i1, 3, 0, 0, 0, 0);
+      tb.set(i1, 2, 0, 0, 0, 0); tb.set(i1, 3, 0, 0, 0, 0); paint(tb, i1, 1, B);
       for (let i = 2; i < parts.length; i++) {
         const b = parts[i], j = b.add(T.multiplyMatrices(M, o.children[W.K.parts[i].path[0]].matrix));
-        b.set(j, 0, 0, W.seed, burn, 1); b.set(j, 1, 0, 0, 0, 0.8); b.set(j, 2, 0, 0, 0, 0); b.set(j, 3, 0, 0, 0, 0);
+        b.set(j, 0, 0, W.seed, burn, 1); b.set(j, 1, 0, 0, 0, 0.8); b.set(j, 2, 0, 0, 0, 0); b.set(j, 3, 0, 0, 0, 0); paint(b, j, i, B);
       }
     }
     if (gone >= 1) return true;
@@ -902,7 +904,7 @@
     // Stand-ins drawn once with nothing to show, so that the first kill compiles no shader.
     const g = new THREE.BufferGeometry();
     for (const [k, n] of [['position', 3], ['normal', 3], ['uv', 2], ['color', 3], ['surf', 4], ['occ', 1]]) g.setAttribute(k, new THREE.Float32BufferAttribute(new Float32Array(n * 3), n));
-    const probe = batch(g, hullMaterial(null), 1, true, HULL);
+    const probe = batch(g, hullMaterial(null), 1, true, D.AirPaint ? D.AirPaint.HULL(HULL) : HULL);
     probe.m.customDepthMaterial = kit.depth;
     const scrapProbe = batch(g, sm_, 1, true, ['aS']);
     const zero = new THREE.Matrix4().makeScale(0, 0, 0);

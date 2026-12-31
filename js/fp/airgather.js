@@ -56,8 +56,9 @@
     const body = G().RUN_BODY.replace(/if \(run\.w > 5\.5\) \{[\s\S]*?\} else if/, 'if');
     PARS = `
       attribute vec4 run; attribute vec4 look; uniform highp sampler2D runPath; uniform float agFloor;
+      vec4 agLook() { return vec4(look.xyz, look.w - 2.0 * floor(look.w * 0.5)); } // js/fp/airpaint.js
       vec2 runTurn(vec2 p, vec2 c) { return vec2(p.x * c.x - p.y * c.y, p.x * c.y + p.y * c.x); }
-      #define runGear look
+      #define runGear agLook()
       ${run}`;
     BODY = `
       vec2 runTo = position.zy; vec2 runC = vec2(1.0, 0.0);
@@ -66,11 +67,11 @@
         float agT = clamp((look.z - run.x) / ${SPREAD.toFixed(2)}, 0.0, 1.0);
         agK = agT * agT * (3.0 - 2.0 * agT);
         float agH = position.y - surf.y - agFloor;
-        runTo = vec2(position.z, agFloor + agH * look.w * agK + surf.y * agK - 0.14 * (1.0 - smoothstep(0.0, 0.12, agK)));
+        runTo = vec2(position.z, agFloor + agH * agLook().w * agK + surf.y * agK - 0.14 * (1.0 - smoothstep(0.0, 0.12, agK)));
         vec2 agG = vec2(0.0);
         ${'#ifndef AG_DEPTH'}
         agG = -objectNormal.xz / max(objectNormal.y, 0.25);
-        agG = look.w * (agK * agG - agH * (6.0 * agT * (1.0 - agT) / ${SPREAD.toFixed(2)}) * run.yz);
+        agG = agLook().w * (agK * agG - agH * (6.0 * agT * (1.0 - agT) / ${SPREAD.toFixed(2)}) * run.yz);
         objectNormal = surf.y != 0.0 ? normalize(objectNormal) : normalize(vec3(-agG.x, 1.0, -agG.y));
         ${'#endif'}
       } else if (run.w > 2.5) {
@@ -130,6 +131,7 @@
     if (live.userData.airForm) m.userData.airForm = F;
     m.onBeforeCompile = (sh, r) => {
       live.onBeforeCompile(sh, r);
+      if (D.AirPaint) D.AirPaint.geared(sh);
       if (sh.uniforms.afLo) { sh.uniforms.afLo = F.lo; sh.uniforms.afHi = F.hi; }
       if (!splice(sh, B.U)) api.broken = true;
     };
@@ -440,13 +442,17 @@
     dress();
     B.mesh.visible = false;
     const add = B.add;
-    B.add = (m4, col, dim) => { add(m4, col, dim, pose); dress(); };
+    B.add = (m4, col, dim) => {
+      const w = pose[3], k = D.AirPaint ? D.AirPaint.pack(B) : 0;
+      if (k) pose[3] = w + k;
+      add(m4, col, dim, pose); pose[3] = w; dress();
+    };
     const gear = (b, cap) => {
       const m = b.m, L = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4).setUsage(THREE.DynamicDrawUsage);
       m.geometry.setAttribute('look', L);
       m.customDepthMaterial = Q.depth;
       const a = b.add, e = b.end;
-      b.add = (m4, col) => { const i = b.n; a(m4, col); if (b.n > i) L.array.set(pose, i * 4); };
+      b.add = (m4, col) => { const i = b.n; a(m4, col); if (b.n > i) { L.array.set(pose, i * 4); if (D.AirPaint) L.array[i * 4 + 3] += D.AirPaint.pack(b); } };
       b.end = () => {
         if (b.n) { L.clearUpdateRanges(); L.addUpdateRange(0, b.n * 4); L.needsUpdate = true; }
         e();

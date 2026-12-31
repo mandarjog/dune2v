@@ -383,6 +383,7 @@
   function waiting() {
     const out = [], F = D.AirForm, R = D.AirRoofs;
     if (D.AirUsed) D.AirUsed.know(B.game);
+    if (D.AirPaint && !D.AirPaint.ready) out.push((ms) => D.AirPaint.prepare(B.three, B.game, ms, B.view && B.view.renderer));
     const kits = () => {
     if (D.AirGather && D.AirGather.chores && B.units) D.AirGather.chores(B.units, null, out, (list, fn) => then(list, fn));
     if (D.AirUnload && D.AirUnload.chores && B.buildings) D.AirUnload.chores(B.three, B.game, B.buildings, null, out, (list, fn) => then(list, fn));

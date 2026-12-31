@@ -330,11 +330,11 @@
         B.n = 0;
       },
     };
-    return B;
+    return D.AirPaint ? D.AirPaint.batch(B, g, mat, cap) : B;
   }
 
   function batches(parts, mats, cap) {
-    return parts.map((p, i) => { const b = batch(p.geo, mats[i], cap); b.row = i ? 1 : 0; if (p.gear) p.gear(b, cap); return b; });
+    return parts.map((p, i) => { const b = batch(p.geo, mats[i], cap); b.row = i ? 1 : 0; if (b.ap) b.ap.i = i; if (p.gear) p.gear(b, cap); return b; });
   }
 
   function kindOf(K) {
