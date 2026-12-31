@@ -355,6 +355,7 @@
     const W = B.world, Sh = D.AirShade, Fi = D.AirFight, Si = D.AirSite, Fd = D.AirField, g = B.game;
     askMaps();
     const Wr = D.AirWreck;
+    if (D.AirGates) out.push(() => D.AirGates.prepare(g));
     if (D.AirUsed && !D.AirUsed.ready()) out.push(() => D.AirUsed.prepare());
     if (D.AirSlabs && !D.AirSlabs.ready()) out.push((ms) => { const end = performance.now() + Math.min(ms, 1); return D.AirSlabs.prepare(end); });
     if (Wr && Wr.probe) out.push(() => { B.todo.splice(1, 0, ...links(Wr.probe(B.three))); return true; });

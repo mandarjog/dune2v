@@ -293,14 +293,16 @@
         sh.fragmentShader = s;
         if (D.AirUsed) D.AirUsed.patch(sh, U.kind, key === 'surf-slab', m);
         if (D.AirSlabs) D.AirSlabs.patch(sh, key, m);
+        if (D.AirGates) D.AirGates.patch(sh, key, m);
         if (D.AirFacade) D.AirFacade.patch(sh, U.kind, key === 'surf-slab');
         if (D.AirWreck) sh.fragmentShader = D.AirWreck.patch(sh.fragmentShader, U.kind, sh);
         if (D.AirShade) sh.fragmentShader = D.AirShade.building(sh.fragmentShader, sh);
       };
-      m.customProgramCacheKey = () => key + '-air' + (D.AirSlabs ? D.AirSlabs.key() : '') + (D.AirUsed ? D.AirUsed.key() : '');
+      m.customProgramCacheKey = () => key + '-air' + (D.AirSlabs ? D.AirSlabs.key() : '') + (D.AirUsed ? D.AirUsed.key() : '') + (D.AirGates && key === 'surf-bsteel' ? D.AirGates.key() : '');
       D.FPScars.guard(m);
       if (D.AirSlabs) D.AirSlabs.guard(m, key);
       if (D.AirUsed) D.AirUsed.guard(m);
+      if (D.AirGates) D.AirGates.guard(m, key);
     }
     skins.set(src, m);
     skins.set(m, m); // already a flight copy, as on a site (js/fp/airsite.js)
@@ -1218,6 +1220,7 @@
     /** Prepare what buildings still out of sight will wear, one model a frame, so none changes as it comes into view. */
     tend(three, game, views) {
       THREE = three;
+      if (D.AirGates) D.AirGates.tend(game, views);
       if (D.AirUsed) D.AirUsed.tend(game);
       if (D.AirSlabs) D.AirSlabs.tend();
       if (game !== lastGame) (lastGame = game), (opened = performance.now()), (next = 0);
@@ -1275,6 +1278,7 @@
       for (const v of live) { wear(v.airRoof, false); v.obj.removeEventListener('added', v.airRoof.hook); delete v.airRoof; }
       live = new Set();
       lastGame = null, next = 0;
+      if (D.AirGates) D.AirGates.leave();
       if (D.AirSlabs) D.AirSlabs.leave();
       if (D.AirUsed) D.AirUsed.leave();
     },

@@ -397,6 +397,7 @@
     }
     if (v.airWreck && S && D.AirWreck && D.AirWreck.refit) D.AirWreck.refit(v);
     if (G.door) G.M.spares.push(G.door.geometry);
+    if (D.AirGates) D.AirGates.lift(G, 0, true);
     if (G.spill) G.M.spills.push(G.spill.material);
     if (G.lit) G.lit.dispose();
     for (const R of G.list) if (R.gate === G) R.gate = null;
@@ -429,6 +430,7 @@
     G.inner.visible = e > 0 || G.ramp > 0;
     liftRamp(G.R, G.ramp);
     if (G.door.worn !== G.steel.worn) G.door.worn = G.steel.worn;
+    if (D.AirGates) D.AirGates.lift(G, hurt * 0.5 * Math.sin(PI * e));
   }
   function stepGate(G, dt) {
     const b = G.b, H = G.H;

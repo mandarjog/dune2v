@@ -266,7 +266,7 @@
   function refused() {
     const dbg = D.FP && D.FP.debug && D.FP.debug(), r = dbg && dbg.renderer;
     if (!r || !r.info || !r.info.programs) return false;
-    for (const p of r.info.programs) if (p.diagnostics && p.diagnostics.runnable === false && /surf-(slab|wall|bsteel)-air/.test(p.cacheKey) && !p.cacheKey.includes('-airease') && (!D.AirUsed || !D.AirUsed.key() || p.cacheKey.includes(D.AirUsed.key()))) return true;
+    for (const p of r.info.programs) if (p.diagnostics && p.diagnostics.runnable === false && /surf-(slab|wall|bsteel)-air/.test(p.cacheKey) && !p.cacheKey.includes('-airease') && (!D.AirGates || !D.AirGates.key() || !p.cacheKey.includes('surf-bsteel-air') || p.cacheKey.includes(D.AirGates.key())) && (!D.AirUsed || !D.AirUsed.key() || p.cacheKey.includes(D.AirUsed.key()))) return true;
     return false;
   }
 

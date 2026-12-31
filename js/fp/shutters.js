@@ -529,6 +529,7 @@
 
   D.FPShutters = {
     U, stats, LOOKS, sources, surface, prepare, know, look, tend, site, send, lift, fail,
+    text: { pars: PARS, body: BODY, houseOf, gateOf, seedOf },
     get off() { return off; },
     set off(v) { off = !!v; U.uShOn.value = off || broken ? 0 : 1; },
     ready: () => (made ? 1 : 0),
