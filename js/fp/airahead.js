@@ -72,6 +72,7 @@
       } });
     }
     if (D.AirGather && D.AirGather.chores && C.units) D.AirGather.chores(C.units, cam, out);
+    if (D.AirUnload && D.AirUnload.chores && C.buildings) D.AirUnload.chores(C.three, C.game, C.buildings, cam, out);
     return out.sort((a, b) => a.rank - b.rank);
   }
 
@@ -258,6 +259,7 @@
       }
     }
     if (D.AirGather && D.AirGather.chores && B.units) D.AirGather.chores(B.units, null, out, (list, fn) => then(list, fn));
+    if (D.AirUnload && D.AirUnload.chores && B.buildings) D.AirUnload.chores(B.three, B.game, B.buildings, null, out, (list, fn) => then(list, fn));
     if (R && R.prepare && B.buildings && walled < WALLS) {
       const me = D.Game && D.Game.me ? D.Game.me(B.game) : null, list = [];
       for (const b of B.game.buildings || []) {
@@ -321,7 +323,7 @@
       settle();
       api.leave();
       if (B) (B.todo = []), (B.idle = 0);
-      if (ctx && ctx.game && ctx.camera) C = Object.assign({ wait: SETTLE, idle: 0, todo: [], model: null }, ctx);
+      if (ctx && ctx.game && ctx.camera) C = Object.assign({ wait: SETTLE, idle: 0, todo: [], model: null, three }, ctx);
     },
     prepare() {
       if (!C || api.off) return;

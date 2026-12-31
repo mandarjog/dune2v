@@ -144,7 +144,7 @@
         const u = units[i], h = u.harvest;
         if (!h) continue;
         if (h.state === 'unload') unloading.add(h.refineryId);
-        const ph = phase(game, u);
+        const ph = D.AirUnload && D.AirUnload.claims(u.id) ? '' : phase(game, u);
         if (!ph) continue;
         const v = host.units && host.units.get(u.id);
         if (v && (v.aloft || v.held || v.fallen)) continue;
@@ -619,7 +619,7 @@
       }
       drawn = 0;
       for (const [id, M] of mills) {
-        if (M.want && phase(game, M.u) !== M.want) { M.want = ''; scan = 0; }
+        if (M.want && (phase(game, M.u) !== M.want || (D.AirUnload && D.AirUnload.claims(id)))) { M.want = ''; scan = 0; }
         place(M);
         if (M.v && (M.v.aloft || M.v.held || M.v.fallen)) { M.want = ''; M.gone = true; }
         M.show = M.gone ? Math.max(0, M.show - dt * 2) : Math.min(1, M.show + dt);

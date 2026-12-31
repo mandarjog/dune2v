@@ -652,6 +652,7 @@
       src = stowed;
       S.idle = 99;
     } else if (h.tileX != null && u.x != null) gap = Math.hypot(h.tileX + 0.5 - u.x, h.tileY + 0.5 - u.y) * 10;
+    if (D.AirUnload) D.AirUnload.hold(R, u, v);
     G().step(S, src, dt, gap);
     S.go += dt * smooth(0, 1, S.spin) * (0.92 + 0.08 * Math.sin(S.t * 1.3));
     if (S.go > 4000) S.go -= 4000;
@@ -875,6 +876,7 @@
         n++;
       }
     }
+    if (D.AirUnload) n = D.AirUnload.streams(cam, out, host, zoom, colours, deep, pale, unseen, share, pool, n, texIn);
     raw.length = 0;
     G().begin();
     stats.cards = n;
@@ -886,6 +888,8 @@
     prepare: (K, ms) => { THREE = THREE || D.CmdUnits.kit.three(); return ahead(K, ms == null ? Infinity : ms); },
     twin: (K) => twins.get(K) || null,
     rig: (id) => rigs.get(id) || null,
+    built: () => built,
+    shown: (id) => { const R = rigs.get(id); return R && R.seen === frame - 1 ? R : null; },
     stats: () => Object.assign({}, stats),
     /** ctx: { game, camera, scene, renderer, composer, units }. */
     enter(three, ctx) {

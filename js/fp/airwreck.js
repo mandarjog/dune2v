@@ -633,7 +633,7 @@
     A.mask = mask;
     for (const F of A.fit) {
       const { s0, n, parts } = fittings(F.e.g1);
-      const gone = parts.filter((q) => q.w < 7 && A.holes.some((h, i) => (mask >> i) & 1 && h.style < 2 && q.y > h.y - (h.style ? 1.4 : 0.3) && q.top < h.y + 3.5 && Math.hypot(q.x - h.x, q.z - h.z) < h.r * 0.85 + q.w * 0.25));
+      const gone = parts.filter((q) => q.w < 7 && !(q.s >= F.e.g1.userData.unload) && A.holes.some((h, i) => (mask >> i) & 1 && h.style < 2 && q.y > h.y - (h.style ? 1.4 : 0.3) && q.top < h.y + 3.5 && Math.hypot(q.x - h.x, q.z - h.z) < h.r * 0.85 + q.w * 0.25));
       if (!gone.length) { if (F.g) { F.g = null; } continue; }
       if (!F.own) {
         const g = (F.own = new THREE.BufferGeometry()), src = F.e.g1;
@@ -645,7 +645,7 @@
       }
       let at = s0, from = s0;
       for (const q of gone.concat([{ s: n, e: n }])) { for (let i = from; i < q.s; i++) F.idx[at++] = i; from = q.e; }
-      F.own.setDrawRange(0, at); F.own.index.needsUpdate = true;
+      F.all = at; F.own.setDrawRange(0, F.e.g1.drawRange.count === F.e.g1.userData.arm ? at - (n - F.e.g1.userData.arm) : at); F.own.index.needsUpdate = true;
       F.g = F.own;
     }
     if (A.on) wear(A, true);
@@ -964,6 +964,16 @@
       readied = false; laying = [];
       if (probe) probe.removeFromParent();
       C = null;
+    },
+    /** The fittings of `v` have changed (js/fp/airunload.js). */
+    refit(v) {
+      const A = v.airWreck;
+      if (!A) return;
+      wear(A, false);
+      const body = v.obj.children.find((c) => c.name === 'body');
+      A.fit = A.holes.length ? A.S.list.filter((e) => e.o.parent === body && e.g1.userData.added && !e.g1.index).map((e) => ({ e, g: null, own: null })) : [];
+      A.mask = 0; A.rev = -1;
+      A.hook();
     },
     /** For comparison. */
     toggle(on) {

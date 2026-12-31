@@ -115,6 +115,7 @@
   /** The intake of a station: foot of the lift, its head and the hood on the silo or wall. */
   function intakeOf(S, L) {
     const R = S.r || G.hop;
+    if (S.wall && S.north) { const [wx, wz] = S.wall; return { foot: [S.x - 0.3, 1.75, S.z + 0.1], head: [wx + 0.2, 5.6, wz - 0.85], n: [0, 0, -1], deep: 1.1, R }; }
     if (S.wall) {
       const [wx, wz] = S.wall;
       return { foot: [S.x - 0.3, 1.75, S.z - 0.1], head: [wx + 0.2, 5.6, wz + 0.85], n: [0, 0, 1], deep: 1.1, R };
@@ -1214,6 +1215,11 @@
   const api = (D.FPUnload = {
     T, G, STATIONS, HOLDS, off: false, fits, fit, attach, sync, draw, clear, reaches, stationFor, dockOf,
     init: (three) => { THREE = three; },
+    /** What the arm seen in flight is built with (js/fp/airunload.js). */
+    kit: {
+      colours, helix, cage, intakeOf, pedestal, section, slew, tip, elevator, auger, run, hopperLoad, join, axis, follow, bearing, lay, silosFull,
+      cards(R, x, f) { const u0 = used, x0 = X, f0 = fade, y0 = floorY; used = 0; X = x; fade = f; drawRig(R); used = u0; X = x0; fade = f0; floorY = y0; },
+    },
     busy: () => live > 0 && !api.off,
     /** Whether the arm has taken charge of this harvester's load. */
     claims: (id) => !api.hushed && claims.has(id),

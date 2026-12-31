@@ -965,6 +965,8 @@
 
   const api = {
     stats, off: false,
+    /** For the unloading arm seen in flight (js/fp/airunload.js). */
+    kit(three) { THREE = THREE || three; return { Kit, merge, paints }; },
     /**
      * Lay out ahead the fittings building `b` will wear once it stands, about `ms`
      * milliseconds at a time. True once there is nothing left to do for it.
