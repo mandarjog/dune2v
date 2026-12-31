@@ -3,6 +3,8 @@
  * A gust of wind seen from a tank: soft veils of sand skimming the ground in travelling gusts,
  * thicker over crests and open sand and thinner over rock, low billows of dust lifted off the
  * strongest gusts that catch a low sun, and hopping grains near the eye. Other views and other weather keep weather.js.
+ *
+ * Off by default, because its broad veils looked too heavy for a gentle wind. ?gust=1 turns it on.
  */
 (function (global) {
   'use strict';
@@ -474,5 +476,8 @@
     return api;
   }
 
-  D.FPGust = { create, level, supply, crest, REACH, ARCS };
+  let on = false;
+  try { on = new URLSearchParams(global.location.search).get('gust') === '1'; } catch (e) { on = false; }
+
+  D.FPGust = { off: !on, create, level, supply, crest, REACH, ARCS };
 })(typeof window !== 'undefined' ? window : globalThis);

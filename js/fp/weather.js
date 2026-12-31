@@ -527,7 +527,7 @@
       const rain = D.FPRain.create(THREE, group, tex);
       const haboob = D.FPHaboob ? D.FPHaboob.create(THREE, group, { sunDir: light.sunDir, sunCol: light.sunCol, sunK }) : null;
       const airHaboob = D.FPAirHaboob ? D.FPAirHaboob.create(THREE, group, { sunDir: light.sunDir, sunCol: light.sunCol, sunK }) : null;
-      const gust = D.FPGust ? D.FPGust.create(THREE, group, { sunDir: light.sunDir, sunCol: light.sunCol, sunK }) : null;
+      const gust = D.FPGust && !D.FPGust.off ? D.FPGust.create(THREE, group, { sunDir: light.sunDir, sunCol: light.sunCol, sunK }) : null;
 
       function fill(L, s, cam, terrain, o) {
         const n = Math.min(L.max, Math.round(o.count));
@@ -624,7 +624,7 @@
           let own = haboob ? haboob.update(s, cam, terrain, !air, dt) : -1, inside = haboob;
           // And from the ornithopter by airhaboob.js.
           if (airHaboob) { const aloft = airHaboob.update(s, cam, terrain, !!air, dt); if (air) { own = aloft; inside = airHaboob; } }
-          // Ordinary gusts seen from a tank are drawn by gust.js.
+          // With ?gust=1, ordinary gusts seen from a tank are drawn by gust.js.
           const keep = (own < 0 ? 1 : 1 - own) * (gust ? 1 - gust.update(s, cam, terrain, !air, dt, dust) : 1) * (D.AirGust ? 1 - D.AirGust.update(s, cam, !!air, dt) : 1);
 
           // A thin haze of dust drifts even in still air.

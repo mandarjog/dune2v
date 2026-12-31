@@ -56,3 +56,17 @@ test('lifted dust is sliced through the middle distance, back to front', () => {
   assert.ok(A.length >= 6 && A[0] <= 85 && A[A.length - 1] >= 15);
   for (let i = 1; i < A.length; i++) assert.ok(A[i] < A[i - 1] && A[i - 1] / A[i] < 1.3);
 });
+
+test('ordinary gusts keep the earlier, lighter look unless asked for', () => {
+  const fs = require('fs'), vm = require('vm');
+  const load = (search) => {
+    const ctx = { URLSearchParams, location: { search } };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'js', 'fp', 'gust.js'), 'utf8'), ctx);
+    return ctx.Dune2.FPGust;
+  };
+  assert.strictEqual(Gust.off, true);
+  assert.strictEqual(load('').off, true);
+  assert.strictEqual(load('?gust=0').off, true);
+  assert.strictEqual(load('?gust=1').off, false);
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'js', 'fp', 'weather.js'), 'utf8'), /D\.FPGust && !D\.FPGust\.off \? D\.FPGust\.create\(/);
+});
