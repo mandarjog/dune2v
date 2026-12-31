@@ -408,6 +408,7 @@
       if (root === A.link.kept.far) { warm(root, { bare: true }); return false; }
       const list = root.isGroup ? root.children.slice() : [root];
       const todo = [];
+      if (D.FPHandover && list.some((c) => c.handWarm)) for (const c of list) if (c.handWarm && !linked.has(keyOf(c))) { linked.add(keyOf(c)); J.gpu.splice(1, 0, once('handover', () => { try { warm(c, { force: true, bare: true }); } catch (e) { D.FPHandover.drop(e); } })); }
       for (const c of list) {
         if (!c.material || !c.material.isMaterial || !c.geometry) continue;
         const k = keyOf(c);

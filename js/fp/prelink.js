@@ -404,7 +404,7 @@
       /** One stand-in for each material the buildings on the map wear. */
       function* built(S) {
         if (!S.buildings) return;
-        const done = new Set(), types = new Set();
+        const done = new Set(), types = new Set(), hand = new Set();
         for (const b of S.game.buildings || []) {
           const v = S.buildings.get(b.id), key = b.type + ':' + b.owner;
           if (!v || !v.obj || v.site || types.has(key)) continue;
@@ -418,6 +418,8 @@
             s.castShadow = false;
             if (m.isMeshBasicMaterial) m.needsUpdate = true;
             list.push(s);
+            const h = S.ground && D.FPHandover && D.FPHandover.warmFit(THREE, o, hand);
+            if (h) list.push(h);
           });
           for (const s of list) yield s;
         }
@@ -471,6 +473,8 @@
           if (D.FPSoldiers.blob) kept.far.add(D.FPSoldiers.blob());
         }
         if (kept.far.children.length) yield kept.far;
+        const h = D.FPHandover && D.FPHandover.warmMen(THREE, kept.soldier);
+        if (h) yield h;
       }
 
       /** Everything a view may need later. Yields a root to warm, or nothing to wait a frame. */
@@ -533,6 +537,7 @@
         }
         if (S.ahead) yield null;
         if (v && S.ground && D.FPDetail) for (const s of D.FPDetail.warm(THREE, v, kept.run)) first.add(s);
+        if (v && S.ground && D.FPHandover) for (const s of D.FPHandover.warm(THREE, v, kept.hulk)) first.add(s);
         yield first;
         if (S.weather) yield S.weather;
         if (S.extra) yield S.extra;
