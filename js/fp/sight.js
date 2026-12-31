@@ -114,6 +114,7 @@
 
     /** Before a ground-view frame is drawn. */
     begin(three, camera, units, buildings, remains, terrain, zoom, dt, target) {
+      if (D.FPSightGravel) D.FPSightGravel.begin(camera, zoom, dt);
       if (api.off) { k = 0; z = 1; focus = -1; return; }
       dt = clamp(dt || 0, 0, 0.1);
       const want = share(zoom), step = dt / EASE;
@@ -233,6 +234,7 @@
 
     /** After that frame: hand everything back. */
     end() {
+      if (D.FPSightGravel) D.FPSightGravel.end();
       if (!lens.on) return;
       lens.on = false;
       for (let i = 0; i < casters.length; i++) casters[i].castShadow = false;

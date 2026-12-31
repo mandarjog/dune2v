@@ -170,16 +170,16 @@ const SMALL = 0.12;
   const f = (x) => x.toFixed(5);
 
   function material(THREE, U, colorGLSL, fine) {
-    const T = D.FPAssets.tex, W = D.FPRain, K = shared(THREE);
+    const T = D.FPAssets.tex, W = D.FPRain, K = shared(THREE), Z = D.FPSightGravel;
     const mat = new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0 });
-    mat.customProgramCacheKey = () => 'fp-stones-' + (fine ? 'near' : 'far');
+    mat.customProgramCacheKey = () => 'fp-stones-' + (fine ? 'near' : 'far') + (Z ? '-sight' : '');
     mat.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, W.wetU, U, K, {
         tSand: { value: T.dsand.diff }, tGround: { value: T.gravel.diff }, tRock: { value: T.drock.diff }, tBed: { value: T.rock.diff },
       });
       sh.vertexShader = sh.vertexShader
         .replace('#include <common>', `#include <common>
-          ${COMMON}
+          ${Z ? Z.common(COMMON) : COMMON}
           ${GND}
           uniform sampler2D tSand, tGround, tRock, tBed; uniform highp sampler2D tPts;
           varying vec3 vUnder; varying vec3 vStone; varying vec4 vS; varying vec3 vWP; varying vec3 vWN; varying vec3 vGN;
@@ -280,6 +280,7 @@ const SMALL = 0.12;
           reflectedLight.indirectDiffuse *= sAO; reflectedLight.indirectSpecular *= sAO;
           reflectedLight.directDiffuse *= sDir; reflectedLight.directSpecular *= sDir;
           if (uWet.x > 0.0) reflectedLight.indirectSpecular += wetSky(normalize(cameraPosition - vWP), normalize(mix(wn, vGN, 0.5)), 0.7) * wetSheen;`);
+      if (Z) { sh.vertexShader = Z.patch(sh.vertexShader, false); sh.fragmentShader = Z.patch(sh.fragmentShader, false); }
     };
     return mat;
   }
@@ -342,6 +343,7 @@ const SMALL = 0.12;
     U.tGnd = { value: null }; U.uGnd = { value: new THREE.Vector3(1, 2, 2) };
     const NEAR = 1200;
     const shadeMat = shadeMaterial(THREE, U);
+    if (D.FPSightGravel) for (const k of ['vertexShader', 'fragmentShader']) shadeMat[k] = D.FPSightGravel.patch(shadeMat[k].replace(COMMON, () => D.FPSightGravel.common(COMMON)), true);
     const set = (n, cap, fine) => {
       const data = new Float32Array(cap * STRIDE);
       const buf = new THREE.InstancedInterleavedBuffer(data, STRIDE).setUsage(THREE.DynamicDrawUsage);
@@ -365,6 +367,7 @@ const SMALL = 0.12;
       return o;
     };
     const far = set(COARSE, MAX, false), near = set(FINE, NEAR, true);
+    if (D.FPSightGravel) D.FPSightGravel.attach(THREE, U, [far, near]);
     let lens = 1;
     return {
       far, near, meshes: [far.stones, far.shade, near.stones, near.shade],

@@ -69,7 +69,7 @@
   }
 
   /** The stones of one cell, as a packed array. `blocked(x, z)` keeps them out of buildings. */
-  function scatterCell(G, cx, cz, blocked) {
+  function scatterCell(G, cx, cz, blocked, beyond) {
     const out = [];
     const x0 = cx * CELL, z0 = cz * CELL;
     let n = 0;
@@ -77,7 +77,7 @@
 
     function put(x, z, r, tall, flat) {
       const yaw = rnd() * 6.2832, stretch = 0.62 + rnd() * 0.38, seed = rnd(), vary = 0.85 + rnd() * 0.3;
-      if (x < 1 || z < 1 || x > G.W - 1 || z > G.H - 1) return;
+      if (beyond ? !G.grows(x, z) : x < 1 || z < 1 || x > G.W - 1 || z > G.H - 1) return;
       if (blocked && blocked(x, z, r)) return;
       const g = G.at(x, z);
       if (g.cliff > 0.05 || Math.hypot(g.gx, g.gz) > 0.6) return;
@@ -439,6 +439,7 @@
           scan.put(laidData, i, dist, STEP);
         }
       }
+      if (lend) { lend.laidFar = scan.far.n; lend.laidNear = scan.near.n; lend.gen++; }
       const R = REACH + STEP, c0x = Math.floor((x - R) / CELL), c1x = Math.floor((x + R) / CELL);
       const c0z = Math.floor((z - R) / CELL), c1z = Math.floor((z + R) / CELL);
       if (cells.size > 900) cells = new Map();
@@ -477,18 +478,27 @@
       buf.needsUpdate = true;
     }
 
+    // What js/fp/sightgravel.js needs to carry these stones farther through the sight.
+    const lend = scan ? {
+      scan, epoch: 0, ver: 0, gen: 0, laidFar: 0, laidNear: 0, ground: null, G: null, blocks: [],
+      blocked: () => (blocks.length ? blocked : null),
+      restore() { if (at) { gather(at[0], at[1], at[2], at[3], at[4]); for (const o of [scan.far, scan.near]) o.stones.visible = o.shade.visible = o.n > 0; } },
+      shown() { for (const o of [scan.far, scan.near]) o.stones.visible = o.shade.visible = o.n > 0; if (scan.count() > 0) group.visible = true; },
+    } : null;
+
     return {
-      group, stones, scrub, scan,
+      group, stones, scrub, scan, lend,
       show(terrain, game) {
         const p = camera.position;
         let dirty = false;
-        if (terrain !== ground) { ground = terrain; G = reader(terrain); sig = ''; seen = G.version(); blocks = []; cells = new Map(); checked = 0; dirty = true; adopt(); if (scan) scan.ground(terrain); }
+        if (terrain !== ground) { ground = terrain; G = reader(terrain); sig = ''; seen = G.version(); blocks = []; cells = new Map(); checked = 0; dirty = true; adopt(); if (scan) scan.ground(terrain); if (lend) { lend.epoch++; lend.ground = ground; lend.G = G; } }
         if (checked-- <= 0) {
           checked = 30;
           if (laid.length && laid.map((o) => o.instanceMatrix.version).join() !== laidSig) { adopt(); dirty = true; }
           // Only the cells under a change of spice or buildings are laid out again.
           if (G.version() !== seen) {
             seen = G.version();
+            if (lend) lend.ver++;
             for (const [k, e] of cells) if (Math.abs(spiceOf(e.cx, e.cz) - e.spice) > 0.2) { cells.delete(k); dirty = true; }
           }
           const bs = (game && game.buildings) || [];
@@ -498,6 +508,7 @@
             sig = s;
             const T = D.FPFrame.TILE, old = blocks;
             blocks = bs.map((b) => [(b.tileX + b.tileW / 2) * T, (b.tileY + b.tileH / 2) * T, (b.tileW * T) / 2 + 0.3, (b.tileH * T) / 2 + 0.3, b.id]);
+            if (lend) { lend.blocks = blocks; lend.ver++; }
             const was = new Set(old.map((b) => b[4])), now = new Set(blocks.map((b) => b[4]));
             const moved = old.filter((b) => !now.has(b[4])).concat(blocks.filter((b) => !was.has(b[4])));
             for (const [k, e] of cells) if (moved.some((b) => touches(e, b))) { cells.delete(k); dirty = true; }
@@ -508,9 +519,9 @@
         if (scan && scan.lens(camera)) dirty = true;
         if (D.FPYard && D.FPYard.stones !== yardV) { yardV = D.FPYard.stones; dirty = true; }
         if (dirty || !at || Math.hypot(p.x - at[0], p.z - at[1]) > STEP || ((fx || fz || at[2] || at[3]) && fx * at[2] + fz * at[3] < Math.cos(TURN))) {
-          at = [p.x, p.z, fx, fz];
           const wide = Math.atan(Math.tan((Math.max(70, camera.fov || 70) * Math.PI) / 360) * (camera.aspect || 1.6));
-          gather(p.x, p.z, fx, fz, fx || fz ? Math.min(3.2, wide + TURN + 0.25) : 3.2);
+          at = [p.x, p.z, fx, fz, fx || fz ? Math.min(3.2, wide + TURN + 0.25) : 3.2];
+          gather(p.x, p.z, fx, fz, at[4]);
         }
         U.uEye.value.set(p.x, p.y, p.z, U.uEye.value.w);
         dir.subVectors(sun.position, sun.target.position).normalize();
@@ -547,7 +558,7 @@
         return out;
       },
       hide() { group.visible = false; for (const o of laid) o.visible = true; },
-      renew() { ground = null; if (scrub) scrub.renew(); },
+      renew() { ground = null; if (lend) lend.ground = null; if (scrub) scrub.renew(); },
     };
   }
 
