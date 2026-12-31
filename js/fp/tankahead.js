@@ -322,6 +322,7 @@
     if (D.FPExhaust) add('exhaust', () => { try { for (const o of D.FPExhaust.prepare(S.fx && S.fx.group)) queue(o, { bare: true }); } catch (e) { fail(e, { chore: 'exhaust' }); try { D.FPExhaust.drop(e); } catch (e2) { /* exhaust stays as it was */ } } });
     if (D.FPChimney) add('chimney', () => { try { for (const o of D.FPChimney.prepare(S.fx && S.fx.group)) queue(o, { bare: true }); } catch (e) { fail(e, { chore: 'chimney' }); try { D.FPChimney.drop(e); } catch (e2) { /* chimney smoke stays as it was */ } } });
     if (D.FPSparks) add('sparks', () => { try { for (const o of D.FPSparks.prepare(S.fx && S.fx.group)) queue(o, { bare: true }); } catch (e) { fail(e, { chore: 'sparks' }); try { D.FPSparks.drop(e); } catch (e2) { /* sparks stay as they were */ } } });
+    if (D.FPLain) add('lain', () => { try { D.FPLain.prepare(THREE); } catch (e) { fail(e, { chore: 'lain' }); try { D.FPLain.drop(e); } catch (e2) { /* men keep the stock shade */ } } });
     const types = new Set();
     for (const b of J.game.buildings || []) {
       const k = b.type + ':' + b.owner;
