@@ -3176,6 +3176,7 @@
     else {
       if (D.FPScatter) D.FPScatter.show(THREE, scene, camera, sun, terrain, game);
       if (D.FPDrench) D.FPDrench.pass(weather.rain);
+      if (D.FPFieldPaint) D.FPFieldPaint.begin();
       if (D.FPFarFolk) D.FPFarFolk.begin(camera);
       if (D.FPSight) D.FPSight.begin(THREE, camera, units, buildings, remains, terrain, st.zoom, dt, st.aim && st.aim.targetId);
       if (D.FPDetail) D.FPDetail.begin(THREE, renderer, camera, units, st.zoom, dt);
@@ -3183,6 +3184,7 @@
       if (D.FPSight) D.FPSight.end();
       if (D.FPFarFolk) D.FPFarFolk.end();
       if (D.FPDetail) D.FPDetail.end();
+      if (D.FPFieldPaint) D.FPFieldPaint.end();
       if (D.FPDrench) D.FPDrench.pass(null);
       if (D.FPScatter) D.FPScatter.hide();
     }

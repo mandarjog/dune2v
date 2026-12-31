@@ -285,6 +285,7 @@
     m.userData.scorch = U;
     m.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, U);
+      const fpBody = D.FPFieldPaint ? D.FPFieldPaint.wreck(sh, BODY, THREE) : BODY;
       sh.vertexShader = sh.vertexShader
         .replace('#include <common>', '#include <common>\nattribute vec4 surf; attribute float occ; attribute vec4 rim; uniform mat4 scInv; varying vec4 vS; varying float vOcc; varying vec3 vP; varying vec3 vN; varying vec4 vE; varying vec3 vWP; varying vec3 vWN; varying vec3 vH; varying vec3 vHN;')
         .replace('#include <begin_vertex>', `#include <begin_vertex>
@@ -292,9 +293,9 @@
          vWP = (modelMatrix * vec4(transformed, 1.0)).xyz; vWN = mat3(modelMatrix) * objectNormal;
          vH = (scInv * vec4(vWP, 1.0)).xyz; vHN = mat3(scInv) * vWN;`);
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>' + noise + PARS + (WD ? WD.WRECK_PARS : ''))
+        .replace('#include <common>', '#include <common>' + noise + PARS + (fpBody !== BODY ? D.FPFieldPaint.pars() : '') + (WD ? WD.WRECK_PARS : ''))
         .replace('#include <map_fragment>', '')
-        .replace('#include <color_fragment>', '#include <color_fragment>' + (WD ? BODY.replace('float ao = clamp(vOcc, 0.0, 1.0);', () => WD.WRECK + '\nfloat ao = clamp(vOcc, 0.0, 1.0);') : BODY))
+        .replace('#include <color_fragment>', '#include <color_fragment>' + (WD ? fpBody.replace('float ao = clamp(vOcc, 0.0, 1.0);', () => WD.WRECK + '\nfloat ao = clamp(vOcc, 0.0, 1.0);') : fpBody))
         .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(max(kR, 0.25 + kFar * 0.35), 0.2, 1.0);')
         .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = kM;')
         .replace('#include <normal_fragment_maps>', `vec3 mapN = texture2D(normalMap, vMapUv).xyz * 2.0 - 1.0;
@@ -305,6 +306,7 @@
         .replace('#include <aomap_fragment>', LIGHT);
     };
     m.customProgramCacheKey = () => 'ww1-armor-scorch';
+    if (D.FPFieldPaint) D.FPFieldPaint.wreckUniforms(U, m);
     return m;
   }
 
@@ -369,6 +371,7 @@
     if (camo) { su.camoA.value.set(camo[0]); su.camoB.value.set(camo[1]); }
     su.camoK.value = camo ? camo[2] : 0;
     if (D.FPWounds && D.FPWounds.inherit) D.FPWounds.inherit(su, stood && stood.wounds);
+    if (D.FPFieldPaint) D.FPFieldPaint.inherit(su, obj);
     const plan = D.FPWreckFire && D.FPWreckFire.plan(obj);
     su.scFire.value.forEach((u, i) => {
       const v = plan && plan.vents[i];

@@ -699,16 +699,19 @@
     const v = new THREE.Vector4(r(1), r(2), r(3), r(4));
     const HF = D.FPHullForm;
     if (HF) HF.bind(obj, THREE);
+    const FP = D.FPFieldPaint;
+    if (FP) FP.bind(obj, id, THREE);
     const set = function (renderer, scene, camera, geo, m) {
       const u = m.userData.vary;
-      if (!u) return;
+      if (!u) { if (FP && geo) FP.burnt(this, m, renderer, obj); return; }
       u.value.copy(v);
       const at = HF && geo ? HF.at(this) : null;
+      const lay = FP && geo ? FP.at(this, m, renderer, obj) : null;
       if (!renderer || !renderer.state || (D.FPPrelink && D.FPPrelink.walking)) return;
       // With its program already bound, three.js may skip the upload: send this one value now.
       // Otherwise binding the program makes three.js upload everything itself.
       const B = bound(renderer), p = renderer.properties.get(m).currentProgram;
-      if (p && p.program && B.program === p.program) { p.getUniforms().setValue(B.gl, 'vary', v); if (at) p.getUniforms().setValue(B.gl, 'hfAt', at); }
+      if (p && p.program && B.program === p.program) { p.getUniforms().setValue(B.gl, 'vary', v); if (at) p.getUniforms().setValue(B.gl, 'hfAt', at); if (lay) { p.getUniforms().setValue(B.gl, 'fpL', lay); p.getUniforms().setValue(B.gl, 'fpOn', FP.U.fpOn.value); } }
     };
     obj.traverse((o) => {
       if (o.isMesh && o.geometry.attributes.rim) o.onBeforeRender = set;
@@ -801,10 +804,11 @@
           .replace('#include <begin_vertex>', `#include <begin_vertex>
            vS = surf; vOcc = occ; vP = position; vN = objectNormal; vE = rim;` + (scheme.run ? ' vS.z += transformed.y - position.y; if (run.w > 0.5 && run.w < 1.5) vOcc = mix(vOcc, 0.85, 0.75);' : ''));
         const hfLight = D.FPHullForm ? D.FPHullForm.dress(sh) : '';
+        const fpBody = D.FPFieldPaint ? D.FPFieldPaint.dress(sh, GROUND_BODY, THREE) : GROUND_BODY;
         sh.fragmentShader = sh.fragmentShader
-          .replace('#include <common>', '#include <common>' + GROUND_PARS + (WD ? WD.PARS : ''))
+          .replace('#include <common>', '#include <common>' + GROUND_PARS + (fpBody !== GROUND_BODY ? D.FPFieldPaint.pars() : '') + (WD ? WD.PARS : ''))
           .replace('#include <map_fragment>', '')
-          .replace('#include <color_fragment>', '#include <color_fragment>' + (WD ? GROUND_BODY.replace('float ao = clamp(vOcc, 0.0, 1.0);', () => WD.BODY + '\nfloat ao = clamp(vOcc, 0.0, 1.0);') : GROUND_BODY))
+          .replace('#include <color_fragment>', '#include <color_fragment>' + (WD ? fpBody.replace('float ao = clamp(vOcc, 0.0, 1.0);', () => WD.BODY + '\nfloat ao = clamp(vOcc, 0.0, 1.0);') : fpBody))
           .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>' + (WD ? WD.GLOW : ''))
           .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(max(kR, 0.25 + kFar * 0.35), 0.2, 1.0);')
           .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = kM;')
@@ -992,6 +996,7 @@
         );
     };
     m.customProgramCacheKey = () => (scheme.run ? 'ww1-armor-run' : 'ww1-armor') + (ground ? '-ground' : '') + (scheme.side ? '-far' : '');
+    if (ground && D.FPFieldPaint) D.FPFieldPaint.uniforms(U, m);
     return m;
   }
 
