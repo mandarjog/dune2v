@@ -497,15 +497,19 @@
         if (f.type !== 'tracer' || (f.wk || 'bullet') !== kind || heard.has(f)) continue;
         const v = W.units.get(f.src);
         if (!v || !v.obj) continue;
-        const da = Math.hypot(v.obj.position.x - a.x, v.obj.position.z - a.z);
+        const man = D.AirBerth && v.info && v.info.infantry ? D.AirBerth.shiftOf(v) : null;
+        const da = Math.hypot(v.obj.position.x + (man ? man.x : 0) - a.x, v.obj.position.z + (man ? man.z : 0) - a.z);
         if (da > 9) continue;
-        const db = Math.hypot(f.x1 * TILE - b.x, f.y1 * TILE - b.z);
+        const at = D.AirBerth && D.AirBerth.live() ? D.AirBerth.shotAt(f.x1, f.y1) : null;
+        const db = Math.hypot(f.x1 * TILE + (at ? at.x : 0) - b.x, f.y1 * TILE + (at ? at.z : 0) - b.z);
         if (da * 2 + db < bs) { bs = da * 2 + db; best = f; }
       }
       if (best) heard.add(best);
       return best;
     }
     function unitAt(W, mx, my) {
+      const man = D.AirBerth && D.AirBerth.live() ? D.AirBerth.squadAt(mx, my) : null;
+      if (man) return man;
       const at = (w) => w && w.u && Math.abs(w.u.x - mx) < 0.25 && Math.abs(w.u.y - my) < 0.25;
       for (const w of W.units.values()) if (at(w)) return w;
       // Killed by this very shot.
@@ -517,7 +521,8 @@
       let best = null, bd = 3;
       for (const w of W.units.values()) {
         if (!w.info || !w.info.infantry || !w.obj) continue;
-        const d = Math.hypot(w.obj.position.x - x, w.obj.position.z - z);
+        const man = D.AirBerth && D.AirBerth.live() ? D.AirBerth.shiftOf(w) : null;
+        const d = Math.hypot(w.obj.position.x + (man ? man.x : 0) - x, w.obj.position.z + (man ? man.z : 0) - z);
         if (d < bd) { bd = d; best = w; }
       }
       return best;
@@ -768,6 +773,7 @@
       const s = F.s, v = F.v;
       let x = s.tx * TILE, z = s.ty * TILE;
       if (v && v.drive && fin(v.drive.x + v.sx)) { x += v.drive.x - v.sx; z += v.drive.z - v.sz; }
+      else if (v && D.AirBerth) { const man = D.AirBerth.shiftOf(v); if (man) { x += man.x; z += man.z; } }
       F.ox = x; F.oz = z;
       if (F.held) place(F.held, F.end);
       else { F.end.x = x; F.end.z = z; F.end.y = ground(x, z, F.m.y - 1.5) + LOW; }

@@ -837,6 +837,7 @@
   /** Take up a squad again that was out of sight: its men stand as they stood. */
   function resume(C, Q, x, z, yaw) {
     Object.assign(Q, { x, z, vx: 0, vz: 0, run: false, go: 0, dwell: 1, aim: 0, head: yaw, want: yaw, held: 0, course: yaw, steady: 0 });
+    if (Q.berth && D.AirBerth) D.AirBerth.drop(Q);
     Q.men.forEach((M, i) => { M.yaw = yaw + C.men[i].yaw; M.tx = M.ox; M.tz = M.oz; M.dx = M.dz = M.step = M.drift = 0; M.hull = null; M.w = null; });
     return Q;
   }
@@ -997,13 +998,17 @@
   const spanOf = (K) => K.pad * 4;
   function roundRocks(Q, dt, F) {
     const K = F.K, vx = Q.run ? Q.vx : 0, vz = Q.run ? Q.vz : 0;
-    const R = K.roam * 1.2 + spanOf(K) + Math.min(K.roam * 2, Math.sqrt(vx * vx + vz * vz) * K.look);
+    const R = K.roam * 1.2 + spanOf(K) + Math.min(K.roam * 2, Math.sqrt(vx * vx + vz * vz) * K.look) + (Q.adrift ? 5 : 0);
     const rocks = D.FPDetour.about(F, Q.near || (Q.near = {}), Q.x + vx * 0.3, Q.z + vz * 0.3, R);
     for (let i = 0; i < Q.men.length; i++) {
       const M = Q.men[i], fresh = !M.w || M.w.F !== F;
       if (fresh) (M.w = D.FPDetour.walker(Math.floor(M.id))), (M.w.F = F);
       const hx = Q.x + M.ox + M.dx, hz = Q.z + M.oz + M.dz;
+      M.w.hull = M.b && M.b.on && Q.berthNear && D.AirBerth ? D.AirBerth.stoneCost : null;
+      const ox = M.w.ox, oz = M.w.oz;
       D.FPDetour.step(F, M.w, rocks, hx, hz, vx, vz, dt, fresh, mates, i);
+      if (M.b && M.b.on && !fresh && dt > 0 && (M.w.ox !== ox || M.w.oz !== oz) && D.AirBerth) D.AirBerth.settle(M, ox, oz, dt, rocks);
+      else if (M.w.hull && fresh) D.AirBerth.placed(M, ox, oz, rocks);
       if (i < 3) (mates[i * 2] = hx + M.w.tx), (mates[i * 2 + 1] = hz + M.w.tz);
       M.dx += M.w.ox; M.dz += M.w.oz;
       if (!M.w.vx && !M.w.vz && !M.w.turn) continue;
@@ -1011,14 +1016,15 @@
       if (!Q.run && sp > K.speed * 0.25) M.step += (1 - M.step) * Math.min(1, dt * 16);
       // Face the way he is really going while he steps round.
       let turn = 0;
-      if (Q.run && sp > 0.3) turn = wrap(yawOf(vx + M.w.vx, vz + M.w.vz) - yawOf(vx, vz));
+      if (M.b && M.b.go) turn = 0;
+      else if (Q.run && sp > 0.3) turn = M.b && M.b.face != null ? wrap(yawOf(M.b.vx + M.w.vx, M.b.vz + M.w.vz) - yawOf(M.b.vx, M.b.vz)) : wrap(yawOf(vx + M.w.vx, vz + M.w.vz) - yawOf(vx, vz));
       else if (!Q.run && sp > K.speed * 0.25 && Q.aim <= 0) turn = wrap(yawOf(M.w.vx, M.w.vz) - M.yaw);
       const was = M.w.turn || 0;
       M.w.turn = was + wrap(turn - was) * Math.min(1, dt * 8);
       if (Math.abs(M.w.turn) < 1e-3 && !turn) M.w.turn = 0;
     }
   }
-  const yawNow = (M) => (M.w && M.w.turn ? M.yaw + M.w.turn : M.yaw);
+  const yawNow = (M) => (M.w && M.w.turn ? M.yaw + M.w.turn : M.yaw) + (M.b ? M.b.turn : 0);
   /** Feet on top of the bedrock plates rather than inside them. */
   function feet(F, M, x, z, y, dt) {
     if (!F || !F.floor || !M.w) return y;
@@ -1180,6 +1186,7 @@
       W.t = r.age; W.sink = r.sink;
     },
     end(dt) {
+      if (air && D.AirBerth) D.AirBerth.end();
       burnClock.value = (burnClock.value + dt) % 1000;
       fields[0] = fields[1] = undefined;
       aliveN = 0; wrecksSeen = wreckN; wreckN = 0;
@@ -1236,6 +1243,7 @@
     draw(v, dt) {
       const o = v.obj, C = o.crowd;
       if (!C) return;
+      if (air && C.owner && D.AirBerth && D.AirBerth.later(v, dt)) return;
       if (D.CmdWorms && !v.fallen) D.CmdWorms.carry(v, dt);
       const sh = v.shift;
       if (sh) {
@@ -1308,15 +1316,18 @@
       }
       return;
     }
+    if (C.q && C.q.berth && D.AirBerth && (!air || !D.AirBerth.live())) D.AirBerth.drop(C.q);
     if (!air && !C.owner && !v.held && !v.aloft && !v.fallen) return drawSquad(v, o, C, dt);
     // Seen from the air, or taken by a sandworm: each man is where he stood on his own.
     const Q = C.q || muster(C, o.position.x, o.position.z, o.rotation.y);
     if (C.dead >= 0) C.dead += dt;
     const F = air && C.owner && !v.held && !v.aloft && !v.fallen ? rocksHere() : null;
-    if (F && C.dead < 0) {
+    const berth = air && C.owner && !v.held && !v.aloft && !v.fallen && D.AirBerth && D.AirBerth.live();
+    if ((F || berth) && C.dead < 0) {
       unshift(Q);
       for (let i = 0; i < Q.men.length; i++) { const M = Q.men[i]; M.dx = M.dz = 0; M.step *= Math.max(0, 1 - dt * 8); }
-      roundRocks(Q, Math.max(0, dt), F);
+      if (berth) D.AirBerth.squad(C, Q, Math.max(0, dt), F, reach(o.position, 300, 1.7) > 1.2);
+      if (F) roundRocks(Q, Math.max(0, dt), F);
     }
     if (air && C.owner && !v.held && !v.aloft && !v.fallen && D.AirFight && D.AirFight.draw(v, o, C, Q, dt, reach(o.position, 300, 1.7), F, drawn.foot.add)) return;
     const name = C.dead >= 0 ? 'die' : C.anim;
@@ -1326,7 +1337,7 @@
     for (let i = 0; i < C.men.length; i++) {
       const m = C.men[i], M = Q.men[i];
       let f;
-      const stepping = F && C.dead < 0 && !Q.run && M.step > 0.5, pose = stepping ? 'run' : name;
+      const stepping = (F || berth) && C.dead < 0 && !Q.run && M.step > 0.5, pose = stepping ? 'run' : name;
       if (C.dead >= 0) f = Math.max(0, Math.min(list.length - 1, Math.floor(((C.dead - m.delay) / (dur * 0.8)) * list.length)));
       else if (stepping) f = Math.floor(((m.t / crowd.dur.run) % 1) * C.set.run.length) % C.set.run.length;
       else f = Math.floor(((m.t / dur) % 1) * list.length) % list.length;

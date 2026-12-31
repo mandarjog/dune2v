@@ -2105,6 +2105,7 @@
   /** What a shot aimed at this spot in the simulation strikes. */
   function struck(mx, my) {
     if (D.FPIdle && D.FPIdle.hulls && D.FPIdle.shotAt(F().toWorldX(mx), F().toWorldZ(my), true)) return 'soft';
+    if (cmd && cmd.air && D.AirBerth && D.AirBerth.squadAt(mx, my)) return 'soft';
     for (const v of units.values()) {
       if (Math.abs(v.u.x - mx) < 0.25 && Math.abs(v.u.y - my) < 0.25) return v.info.infantry ? 'soft' : 'armor';
     }
@@ -2242,7 +2243,7 @@
     let best = null;
     let bd = 3;
     // A soldier who has stepped round a hull is struck where he is drawn.
-    const man = D.FPIdle && D.FPIdle.hulls && D.FPIdle.shotAt(x, z);
+    const man = (D.FPIdle && D.FPIdle.hulls && D.FPIdle.shotAt(x, z)) || (cmd && cmd.air && D.AirBerth && D.AirBerth.shotAt(mx, my));
     if (man) return new THREE.Vector3(x + man.x, terrain.heightAt(x + man.x, z + man.z) + (lift || 0), z + man.z);
     const near = (v) => {
       if (!v.drive) return;
@@ -2377,6 +2378,9 @@
     else if (tv && D.FPIdle && D.FPIdle.hulls) {
       const man = D.FPIdle.shellAt(s, tv.u);
       if (man) { end.x += man.x; end.z += man.z; }
+    } else if (tv && cmd && cmd.air && D.AirBerth) {
+      const man = D.AirBerth.shiftOf(tv);
+      if (man) { end.x += man.x; end.z += man.z; }
     }
     const was = D.FPShotLine && !wall ? D.FPShotLine.shellEnd(game, s, start, tv, spot, end, terrain.heightAt) : null;
     let f = start.flight;
@@ -2428,6 +2432,9 @@
         p.z += (tv.drive.z - tv.sz) * k;
       } else if (tv && D.FPIdle && D.FPIdle.hulls) {
         const man = D.FPIdle.shellAt(s, tv.u);
+        if (man) { p.x += man.x * k; p.z += man.z * k; }
+      } else if (tv && cmd && cmd.air && D.AirBerth) {
+        const man = D.AirBerth.shiftOf(tv);
         if (man) { p.x += man.x * k; p.z += man.z * k; }
       }
       if (wall) {

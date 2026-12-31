@@ -162,6 +162,7 @@
           if (t0s[i] > reach || t1s[i] < -tail) continue;
           if (o > lo[i] && o < hi[i]) { free = false; break; }
         }
+        if (free && W.hull) { k += W.hull(hx + nx * o, hz + nz * o, fx, fz); if (k >= cost) continue; }
         if (free) (cost = k), (best = o);
       }
       if (best === best) return best;
@@ -188,7 +189,7 @@
           continue;
         }
         // A spot on the side he already stands on is cheaper than one across the stone.
-        const k = r + hyp(x - px, z - pz) * 0.6;
+        const k = r + hyp(x - px, z - pz) * 0.6 + (W.hull ? W.hull(x, z, 0, 0) : 0);
         if (k < best) (best = k), (W.rx = x), (W.rz = z), (found = true);
       }
     }
@@ -226,7 +227,7 @@
         const px = hx + W.ox, pz = hz + W.oz;
         // Keep the spot he has while it still serves, so shuffles do not send him back and forth.
         const keep = W.held && W.ver === F.version && (W.rx !== W.hx || W.rz !== W.hz) && blocked(L, hx, hz, K.rest * 1.1) && hyp(W.rx - hx, W.rz - hz) < K.roam * 1.2 && !blocked(L, W.rx, W.rz, K.pad);
-        if (!keep && !spot(F, W, L, hx, hz, px, pz, mates, nm || 0)) W.soft = 1;
+        if ((!keep || (W.hull && W.hull(W.rx, W.rz, 0, 0) > 0)) && !spot(F, W, L, hx, hz, px, pz, mates, nm || 0)) W.soft = 1;
         W.held = true; W.hx = hx; W.hz = hz; W.ver = F.version;
       }
       const still = W.rx === W.hx && W.rz === W.hz;

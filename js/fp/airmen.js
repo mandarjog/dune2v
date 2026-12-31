@@ -404,7 +404,7 @@
       poses = had;
       return { geo, mat: material(R, R.uniform, tex, skin, dither) };
     },
-    leave() { if (D.AirFight) D.AirFight.leave(); eye = null; asked.length = askedT.length = 0; reach = REACH; reachT = TANK_REACH; },
+    leave() { if (D.AirBerth) D.AirBerth.leave(); if (D.AirFight) D.AirFight.leave(); eye = null; asked.length = askedT.length = 0; reach = REACH; reachT = TANK_REACH; },
     stats: () => ({ reach, tris: body ? body.idx.length / 3 : 0, drawn: Object.values(sets).reduce((n, s) => n + s.mesh.count, 0) }),
 
     /** Whether this squad is drawn in full this frame. */

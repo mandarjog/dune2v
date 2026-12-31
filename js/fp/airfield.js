@@ -760,7 +760,8 @@
   function alive(v, o, crowd) {
     if (!C || !C.live.size || v.aloft || crowd.dead >= 0) return;
     const A = C.alive[C.aliveN] || (C.alive[C.aliveN] = [0, 0, 0]);
-    A[0] = o.position.x; A[1] = o.position.z; A[2] = crowd.K ? v.info.len * 0.4 : 2.2;
+    const man = !crowd.K && D.AirBerth && D.AirBerth.live() ? D.AirBerth.shiftOf(v) : null;
+    A[0] = o.position.x + (man ? man.x : 0); A[1] = o.position.z + (man ? man.z : 0); A[2] = crowd.K ? v.info.len * 0.4 : !crowd.K && D.AirBerth && D.AirBerth.live() ? -1.2 : 2.2;
     C.aliveN++;
   }
 

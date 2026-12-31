@@ -470,10 +470,11 @@
       const M = S.men[i], P = Q.men[i];
       let dx = P.ox - cx, dz = P.oz - cz; const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
       // Close in again while stepping round a stone.
-      const want = P.dx || P.dz ? 0 : 1;
+      const want = P.dx || P.dz ? (P.b && P.b.on && P.dx === P.b.ox && P.dz === P.b.oz ? 1 : 0) : 1;
       M.open = fresh ? want : M.open + clamp(want - M.open, -dt, dt * 0.7);
       const r = S.k * (0.3 + M.nerve * 0.25) * sm(M.open);
       M.ex = dx * r; M.ez = dz * r;
+      if (P.b && P.b.guess && D.AirBerth) D.AirBerth.spread(P, M.ex, M.ez);
     }
   }
 
@@ -506,6 +507,7 @@
     for (let i = 0; i < S.men.length; i++) {
       const M = S.men[i], P = Q.men[i];
       M.cool -= dt;
+      const aside = !run && !!P.b && P.b.go; // stepping clear of a hull (js/fp/airberth.js)
       if (changed) {
         M.acting = false; M.actIn = -1; M.want = null; M.duck = 0; M.habit = 0;
         if (mode === 'fight') { if (M.lie || M.u > 0) { M.keepLie = M.keepLie || (M.lie && !S.men.some((o) => o.keepLie) && rnd() < 0.4); M.stay = rr(8, 16); } else enlistFight(S, M, fresh); }
@@ -520,6 +522,19 @@
       if (M.kick > 0) M.kick = Math.max(0, M.kick - dt / 0.28);
       const due = !M.i && cd > 0 ? cd : 9;
 
+      if (aside) {
+        if (M.lie) { M.lieAgain = M.keepLie; getUp(M); if (M.lieAgain) M.cool = 0.5; }
+        M.acting = false; M.duck = 0; M.rest = null; M.habit = 0; M.turnTo = 0; M.aside = true;
+      } else if (M.aside) {
+        M.aside = false;
+        if (mode === 'fight') {
+          if (M.lieAgain && (!S.room || S.room(M)) && !S.men.some((o) => o !== M && o.lie)) { lieDown(M, 0.2 + M.lag * 0.4, false); M.keepLie = true; }
+          else if (!M.want && (!M.stance || M.stance === 'stand')) { M.want = chooseStance(S, M, null); M.wait = 0.1 + M.lag * 0.5; }
+          if (!M.stance) M.stance = 'stand';
+        }
+        M.lieAgain = false;
+      }
+
       // The way down and up.
       if (M.lie) {
         M.lain = (M.lain || 0) + dt;
@@ -531,22 +546,22 @@
       const down = M.lie && !M.turnUp;
       if (down) {
         if (M.u > 0 || (M.wait -= dt) <= 0) M.u = Math.min(1, M.u + (dt * M.pace * (M.u < 0.25 && (M.stance === 'kneel' || M.stance === 'heel') ? 2 : 1)) / (M.dive ? 0.95 : 1.45));
-      } else if (M.u > 0) M.u = Math.max(0, M.u - (dt * M.pace) / (run ? 0.55 : M.turnUp ? 0.8 : 1.3));
+      } else if (M.u > 0) M.u = Math.max(0, M.u - (dt * M.pace) / (run || aside ? 0.55 : M.turnUp ? 0.8 : 1.3));
       if (M.u >= 0.8 && M.hug > 0) M.hug -= dt;
       if (due < 0.5 && M.u >= 1) M.hug = 0;
 
       // Facing: a man on the ground swings slowly.
-      const want = P.yaw + M.turn;
+      const want = P.b && P.b.face != null ? P.b.face : P.yaw + M.turn;
       if (fresh) M.yaw = want;
       else {
-        const d = wrap(want - M.yaw), lim = (M.u > 0.3 ? 0.9 : 14) * dt;
+        const d = wrap(want - M.yaw), lim = (M.u > 0.3 && !aside ? 0.9 : 14) * dt;
         M.yaw = wrap(M.yaw + clamp(d, -lim, lim));
       }
       M.turn += clamp(M.turnTo - M.turn, -1.6 * dt, 1.6 * dt);
 
       if (M.rest && mode !== 'idle') M.rest = null;
       if (M.rest) M.seat = Math.min(1, M.seat + (dt * M.pace) / 1.7);
-      else if (M.seat > 0) M.seat = Math.max(0, M.seat - dt / (mode === 'idle' && S.hot <= 0 ? 1.4 : 0.55));
+      else if (M.seat > 0) M.seat = Math.max(0, M.seat - dt / (mode === 'idle' && S.hot <= 0 && !aside ? 1.4 : 0.55));
       // Which clip.
       let c = M.c, t = M.t, fade = 0.35;
       if (M.acting) {
@@ -562,11 +577,15 @@
           if (M.actIn >= 0 && (M.actIn -= dt) < 0 && due > 1.5 && M.k >= 1) { start(M, way, T['prone' + M.way + (rnd() < 0.6 ? ':bolt' : ':peer')], true); c = M.c; t = 0; }
           else { c = way; t = 1; fade = 0.4; }
         }
+      } else if (aside) {
+        M.low = S.hot > 0;
+        M.phase += dt * clamp(P.b.sp * 0.22, 0.5, 1.7) * M.rate;
+        c = T[(M.low ? 'rush' : 'run') + M.gait]; t = M.phase; fade = 0.25;
       } else if (mode === 'run') {
         const low = S.hot > 0;
         M.runIn -= dt;
         if (low !== M.low && (fresh || M.runIn <= -0.05 - M.lag * 0.4)) M.low = low;
-        M.phase += dt * pace * M.rate;
+        M.phase += dt * (P.b && P.b.on && (P.b.ox || P.b.oz) ? clamp((pace * P.b.sp) / Math.max(1, Math.hypot(Q.vx, Q.vz)), 0.6, 1.9) : pace) * M.rate;
         if (M.runIn <= 0 || !M.c || M.c.way) { c = T[(M.low ? 'rush' : 'run') + M.gait]; t = M.phase; fade = M.c && !M.c.once ? 0.5 : 0.28; }
       } else if (M.duck > 0 && (M.duckIn -= dt) <= 0) {
         M.duck -= dt; M.acting = false; c = T.duck; t = 0; fade = 0.22;
@@ -634,6 +653,7 @@
     for (let i = 0; i < S.men.length; i++) {
       const M = S.men[i], P = Q.men[i], k = S.k;
       const x = Q.x + P.ox + P.dx + M.ex, z = Q.z + P.oz + P.dz + M.ez;
+      const B2 = P.b && P.b.on && P.b.go && !Q.run ? P.b : null, sp = B2 ? B2.sp : speed;
       let dx = B ? B.dx : 0, dz = B ? B.dz : 0;
       const blast = !!B && B.kind === 'blast';
       if (blast) {
@@ -643,8 +663,8 @@
       const l = Math.hypot(dx, dz);
       if (l > 1e-3) { dx /= l; dz /= l; }
       const prone = M.u > 0.45;
-      const kind = prone ? 'slump' : blast ? 'blast' : speed > 2.5 ? 'dive' : 'shot';
-      if (kind === 'dive') { dx = Q.vx / speed + dx * 0.3; dz = Q.vz / speed + dz * 0.3; }
+      const kind = prone ? 'slump' : blast ? 'blast' : sp > 2.5 ? 'dive' : 'shot';
+      if (kind === 'dive') { dx = (B2 ? B2.vx : Q.vx) / sp + dx * 0.3; dz = (B2 ? B2.vz : Q.vz) / sp + dz * 0.3; }
       if (l < 1e-3 && kind !== 'dive') { const a = M.yaw + Math.PI + rr(-0.8, 0.8); dx = -Math.sin(a); dz = -Math.cos(a); }
       let c, twist = 0;
       if (prone) c = T['slump' + M.way];
@@ -1003,6 +1023,7 @@
   }
   let hullsAt = -1;
   function hullRoom(x, z) {
+    if (D.AirBerth && D.AirBerth.live()) return D.AirBerth.room(x, z);
     if (hullsAt !== frame) { hullsAt = frame; gatherHulls(field); }
     let r = 9;
     for (let i = 0; i < hullN; i++) {
@@ -1090,7 +1111,7 @@
               const O = Q.men[j], ox = Q.x + O.ox + O.dx + S.men[j].ex, oz = Q.z + O.oz + O.dz + S.men[j].ez, lies = S.men[j].lie;
               if (Math.hypot(ex - ox, ez - oz) < (lies ? 1.0 : 0.6) * S.k) return false;
             }
-            if (hullRoom(ex, ez) < 0.6) return false;
+            if (hullRoom(ex, ez) < (D.AirBerth && D.AirBerth.live() ? 0.25 : 0.6)) return false;
             if (S.F && D.FPDetour.room(S.F.near(ex, ez, 2, rocks), ex, ez, 1) < 0.3) return false;
           }
           return true;
