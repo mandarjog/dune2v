@@ -1886,7 +1886,8 @@ const DUST = [0.75, 0.52, 0.32];
       let airDust = null; // js/fp/airdust.js
       let airBase = null; // js/fp/airbase.js
       const plumeOn = () => !!plume && !PLUME.off && !!PLUME.tex && breachOn();
-      const stacks = plume && D.FPStacks ? D.FPStacks.create({ wind: windV, budget, out: smoke.flames, sun: smoke.U.sunCol.value }) : null; // js/fp/stacks.js
+      const stacks = plume && D.FPStacks ? D.FPStacks.create({ wind: windV, budget, out: smoke.flames, sun: smoke.U.sunCol.value, shown: () => closeUp() && smoke.gun && !!smoke.U.wisps.value, redraw: () => smoke.update(0, cam) }) : null; // js/fp/stacks.js
+      if (stacks && D.FPChimney) try { D.FPChimney.watch(group.children.find((o) => o.material && o.material.uniforms === smoke.U)); } catch (e) { try { D.FPChimney.drop(e); } catch (e2) { /* the old plumes stay */ } }
       let engine = null; // js/fp/exhaust.js
       let airEngine = null; // js/fp/airexhaust.js
       if (D.FPExhaust && STACK && plume) try { engine = D.FPExhaust.create({ wind: windV, budget, out: smoke.flames, puffs: smoke.list, shown: () => breachOn() && smoke.gun && !!smoke.U.wisps.value, groundAt: (x, z, y) => groundAt(x, z, y), look: () => (engineEye ? engineEye.matrixWorld.elements : null), sun: smoke.U.sunCol.value, redraw: () => smoke.update(0, cam) }); } catch (e) { try { D.FPExhaust.drop(e); } catch (e2) { /* exhaust stays as it was */ } }

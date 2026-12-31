@@ -143,6 +143,7 @@
       }`;
 
   function put(p, m, A) {
+    if (p.chimney) { D.FPChimney.put(p, m, A); return; }
     const j = m * 4;
     A.iPos[m * 3] = p.x; A.iPos[m * 3 + 1] = p.y; A.iPos[m * 3 + 2] = p.z;
     A.iA[j] = p.ax; A.iA[j + 1] = p.ay; A.iA[j + 2] = p.az; A.iA[j + 3] = p.L;
@@ -154,7 +155,7 @@
   }
 
   function card() {
-    return { fuel: true, stack: true, x: 0, y: 0, z: 0, key: 0, ax: 0, ay: 1, az: 0, L: 1, sx: 1, sy: 0, sz: 0, W: 1,
+    return { fuel: true, stack: true, stackOwn: true, x: 0, y: 0, z: 0, key: 0, ax: 0, ay: 1, az: 0, L: 1, sx: 1, sy: 0, sz: 0, W: 1,
       cell: 0, turn: 0, tear: 0, floor: 0, ox: 0, oy: 0, oz: 0, r: 0, g: 0, b: 0, a: 0, age: 0, glow: 0, pull: 0, flip: 1 };
   }
 
@@ -166,7 +167,7 @@
     const stacks = new Map();
     const unloading = new Set();
     const found = [];
-    let count = 0, scan = 0, fresh = 1, fed = 0, live = 0;
+    let count = 0, scan = 0, fresh = 1, fed = 0, live = 0, blowX = 0, blowZ = 0, blowS = 0, lastCam = null, drawing = false, again = false;
 
     function stack(key, b, v, M) {
       const o = v.obj.position;
@@ -285,6 +286,7 @@
       // Under cloud, pale vapour is held down toward the lit cloud tops.
       const sun = host.sun, grey = sun ? 1 - smooth(0.32, 0.62, sun.x) : 0;
       const dim = mix(1, K.dim, grey), deep = mix(1, K.thin, grey);
+      if (D.FPChimney && drawn(S, cam, out, fade, grey)) return; // js/fp/chimney.js
       for (let i = 0; i < m; i++) {
         const q = N[i], t = q.age / q.life;
         // As billows swell, every other one melts into its neighbours.
@@ -348,6 +350,9 @@
       fed += dt;
       const ws = Math.hypot(W.x, W.z), cap = Math.min(1, 9 / Math.max(ws, 1e-3)) * T.blow;
       const wx = W.x * cap, wz = W.z * cap;
+      blowX = wx; blowZ = wz; blowS = ws; lastCam = cam;
+      const ch0 = D.FPChimney && D.FPChimney.stats ? D.FPChimney.stats.cards : 0;
+      drawing = true; again = false;
       const rate = Math.max(0.6, Math.min(1, 5 / Math.max(1, live))) * (0.7 + 0.3 * host.budget());
       for (const [key, S] of stacks) {
         if (fed > 1) S.on = false;
@@ -364,7 +369,33 @@
         if (!S.on && !S.nodes.length) { stacks.delete(key); continue; }
         if (!api.hide) draw(S, cam, host.out);
       }
+      drawing = false;
+      if (again) { again = false; redraw(false); } // a failure part way through: every stack goes back to the old plumes
+      if (D.FPChimney && D.FPChimney.stats && D.FPChimney.stats.cards > ch0) {
+        try { if (D.FPChimney.on()) D.FPChimney.frame(D.FPChimney.stats.cards - ch0); } catch (e) { try { D.FPChimney.drop(e); } catch (e2) { /* the old plumes stay */ } }
+      }
     }
+
+    function drawn(S, cam, out, fade, grey) {
+      const at = out.length;
+      try { return D.FPChimney.plume(S, cam, out, blowX, blowZ, blowS, fade, grey, host.shown); } catch (e) {
+        out.length = at;
+        try { D.FPChimney.drop(e); } catch (e2) { /* the old plumes stay */ }
+        return false;
+      }
+    }
+
+    function redraw(send = true) {
+      if (!lastCam || !stacks.size) return;
+      if (drawing) { again = true; return; }
+      const out = host.out;
+      let n = 0;
+      for (let i = 0; i < out.length; i++) if (!out[i].chimney && !out[i].stackOwn) out[n++] = out[i];
+      out.length = n;
+      if (!api.hide && !api.off) for (const S of stacks.values()) draw(S, lastCam, out);
+      if (send && host.redraw) host.redraw();
+    }
+    if (D.FPChimney) try { D.FPChimney.attach(() => redraw()); } catch (e) { try { D.FPChimney.drop(e); } catch (e2) { /* the old plumes stay */ } }
 
     const sys = {
       sync, update, stacks,
