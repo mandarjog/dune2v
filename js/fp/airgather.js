@@ -541,8 +541,13 @@
     if (twins.has(K)) return true;
     if (!fits(K)) return true;
     let job = jobs.get(K);
-    if (!job) jobs.set(K, (job = twinOf(K)));
-    const r = advance(job, ms);
+    if (!job) {
+      // This can run before the tank view has been prepared.
+      if (G().init) G().init(THREE);
+      jobs.set(K, (job = twinOf(K)));
+    }
+    let r;
+    try { r = advance(job, ms); } catch (e) { jobs.delete(K); throw e; }
     if (!r.done) return false;
     jobs.delete(K);
     twins.set(K, r.value);
@@ -555,7 +560,7 @@
     if (W.live.near !== undefined) return true;
     if (ms !== Infinity && !D.CmdUnits.nearAhead(W.K, ms)) return false;
     if (!W.nearJob) W.nearJob = nearOf(W);
-    if (!advance(W.nearJob, ms).done) return false;
+    try { if (!advance(W.nearJob, ms).done) return false; } catch (e) { W.nearJob = null; throw e; }
     W.nearJob = null;
     return true;
   }
