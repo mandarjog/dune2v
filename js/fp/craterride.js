@@ -216,7 +216,7 @@
       const cuts = Math.min(CUTS, c.over.length);
       for (let i = 0; i < cuts; i++) cut += cutData[(n * CUTS + i) * 4 + 3] + cutData[(n * CUTS + i) * 4] * 0.37;
       if (Math.abs(amp - p.amp) > 1e-4 || cuts !== p.cuts || cut !== p.cut) { p.amp = amp; p.cuts = cuts; p.cut = cut; version++; }
-      if (amp <= 0) { p.amp = 0; p.open = 0; continue; }
+      if (amp <= 0) { p.amp = 0; p.open = 0; p.foot = 0; continue; }
       p.want = 0;
       list.push(p);
       live++;
@@ -903,9 +903,10 @@
     for (let i = 0; i < live; i++) {
       const p = list[i];
       if (p.paved || p.c.kind === 5) continue;
+      p.funnel = false;
       if (W) for (let w = 0; w < W.length; w++) {
         const q = W[w].pit;
-        if (q && W[w].group.visible && (q.x - p.x) ** 2 + (q.z - p.z) ** 2 < (q.r * 1.6 + p.reach) ** 2) { p.want = 0; p.open = 0; }
+        if (q && W[w].group.visible && (q.x - p.x) ** 2 + (q.z - p.z) ** 2 < (q.r * 1.6 + p.reach) ** 2) { p.want = 0; p.open = 0; p.funnel = true; }
       }
       if (p.want) p.open = Math.min(1, p.open + (since < 0.6 || p.old ? 1 : dt * 6 + (p.open === 0 ? 0.5 : 0)));
       else p.open = Math.max(0, p.open - dt * 4);
@@ -914,13 +915,20 @@
       opened.push(p);
     }
     if (opened.length > BOWLS) opened.sort((a, b) => a.d - b.d);
-    const n = Math.min(BOWLS, opened.length);
+    let n = Math.min(BOWLS, opened.length);
     opened.length = n;
+    // Men on foot take only the bowls that hulls leave free.
+    const foot = api.foot;
+    if (foot && foot.pick) {
+      foot.pick(list, opened, BOWLS, dt, eye);
+      n = Math.min(BOWLS, opened.length);
+      opened.length = n;
+    }
     opened.sort(bySlot);
     const A = G.uCrA.value, B = G.uCrB.value, C = G.uCrC.value, E = G.uCrD.value;
     for (let i = 0; i < n; i++) {
       const p = opened[i], c = p.c, o = i * 4;
-      A[o] = p.x; A[o + 1] = p.z; A[o + 2] = 1 / p.r; A[o + 3] = p.amp * p.open;
+      A[o] = p.x; A[o + 1] = p.z; A[o + 2] = 1 / p.r; A[o + 3] = p.amp * (foot && p.foot > p.open ? p.foot : p.open);
       B[o] = p.cs; B[o + 1] = p.sn; B[o + 2] = 1 / p.st; B[o + 3] = c.mir;
       C[o] = c.w1 || 0; C[o + 1] = c.w2 || 0; C[o + 2] = c.wa || 0; C[o + 3] = c.kind;
       const e = Math.min(p.reach * 0.95, shapes[c.kind].far * p.r * Math.max(1, p.st) * (1 + 1.6 * (c.wa || 0)));
@@ -929,6 +937,25 @@
     if (n > 0 && punch) footings();
     G.uCrN.value = n;
     show();
+  }
+
+  /** Depth of the opened bowl of p at (x, z), as the depth draw writes it, when fully open. */
+  function bowlOf(p, x, z, open = 1) {
+    const s = shapes[p.c.kind], c = p.c;
+    if (!s) return 0;
+    const dx = x - p.x, dz = z - p.z;
+    let u = (dx * p.cs + dz * p.sn) / (p.r * p.st), w = ((-dx * p.sn + dz * p.cs) / p.r) * c.mir;
+    if (c.wa) {
+      const a = ((Math.atan2(w, u) + Math.PI) / TAU) * WARP, i = Math.min(WARP - 1, a | 0);
+      const k = p.warp[i] + (p.warp[i + 1] - p.warp[i]) * (a - i);
+      u *= k; w *= k;
+    }
+    u -= s.cx; w -= s.cy;
+    const q = (((Math.atan2(w, u) + TAU) % TAU) / TAU) * RAYS, j = q | 0;
+    const r0 = s.rays[j % RAYS], r1 = s.rays[(j + 1) % RAYS], e = Math.sqrt(u * u + w * w) / ((r0 + (r1 - r0) * (q - j)) * WIDE);
+    if (e >= 1) return 0;
+    const f = e * 7, m = Math.min(6, f | 0), h = (s.prof[m] + (s.prof[m + 1] - s.prof[m]) * (f - m)) * p.amp * open;
+    return h + SPARE * sm(0, 0.1, h);
   }
 
   // ---------- frame ----------
@@ -942,6 +969,7 @@
   }
   function stop() {
     active = false; live = 0; list.length = 0; hulls.length = 0; awake = 0;
+    if (api.foot && api.foot.stop) api.foot.stop();
     shut(); release();
     slots.fill(null); banks = null; rehearsed = 0;
     cab.nod = cab.lean = cab.pitch = 0;
@@ -1030,7 +1058,8 @@
     wrecks(remains, dt);
     if (!active) return;
     try {
-      if (live) bowls(dt, eye); else { G.uCrN.value = 0; show(); }
+      if (live || (api.foot && api.foot.left && api.foot.left())) bowls(dt, eye);
+      else { G.uCrN.value = 0; show(); }
       if (!laidLate && restored) { restored = false; for (let i = 0; i < live; i++) list[i].old = false; }
     } catch (e) { fail(e); }
   }
@@ -1039,6 +1068,30 @@
   try { off = new URLSearchParams(global.location.search).get('craterride') === '0'; } catch (e) { off = false; }
   const api = (D.FPCraterRide = {
     off, broken: false, attach, frame, end, hull, camera, cab, wreck, ground, forget, occlusion, at, G, stats, WIDE, SPARE,
+    foot: null,
+    /** The craters one by one, for js/fp/cratermen.js. */
+    pits: {
+      list, box, opened,
+      get version() { return version; },
+      get since() { return since; },
+      get restored() { return restored; },
+      get n() { return openN; },
+      get decal() { return src ? src.mesh : null; },
+      at(p, x, z) {
+        if (!p.ghost && (p.gridF !== p.f || p.gridCut !== p.cut || p.gridCuts !== p.cuts)) lay(p);
+        return gridAt(p, x, z);
+      },
+      /** A copy of a crater that men stand in, so that they can rise out of it if it is erased. */
+      ghost(p, q) {
+        if (p.gridF !== p.f || p.gridCut !== p.cut || p.gridCuts !== p.cuts) lay(p);
+        const g = (q && q.grid) || new Float32Array(GRID * GRID);
+        if (!q || q.c !== p.c || q.gridF !== p.gridF || q.gridCut !== p.gridCut || q.gridCuts !== p.gridCuts || q.x !== p.x || q.z !== p.z || q.r !== p.r) g.set(p.grid);
+        if (q && q.c === p.c && q.ghost && q.gridF === p.gridF && q.gridCut === p.gridCut && q.gridCuts === p.gridCuts && q.x === p.x && q.z === p.z && q.r === p.r) { q.amp = p.amp; q.x = p.x; q.z = p.z; q.r = p.r; q.reach = p.reach; q.reach2 = p.reach2; q.cut = p.cut; q.cuts = p.cuts; q.gridF = p.gridF; q.gridCut = p.gridCut; q.gridCuts = p.gridCuts; q.gridK = p.gridK; q.cs = p.cs; q.sn = p.sn; q.st = p.st; q.f = p.f; q.slot = p.slot; } else q = Object.assign(q || {}, p);
+        q.grid = g; q.ghost = true; q.footK = null; q.open = 0; q.want = 0;
+        return q;
+      },
+      deep: bowlOf,
+    },
     /** Work on the baked maps for about ms. True once all of them are ready. */
     prepare(ms = 1e9) { if (!src) return false; load(); return slice(ms); },
     get mesh() { return punch; },

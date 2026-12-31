@@ -166,11 +166,12 @@
     if (gun && gun.visible && !M.high) { put(BUTT, gun, 0, 0.02, -0.3); put(MUZZLE, gun, 0, 0.06, M.reach); } else { put(BUTT, B[1], 0, 0, 0); put(MUZZLE, B[1], 0, 0, 0); }
   }
 
+  let bowl = null; // js/fp/cratermen.js, under a man in a crater
   const ground = (x, z, y) => {
     if (!terrain || !terrain.heightAt) return y;
     const g = terrain.heightAt(x, z);
     if (!Number.isFinite(g)) throw new Error('no ground');
-    return g;
+    return bowl ? g + bowl(x, z) : g;
   };
   const PROBES = [V >> 1, 6 * (N + 1) + 6, 6 * (N + 1) + 20, 20 * (N + 1) + 6, 20 * (N + 1) + 20];
   function dug(slot) {
@@ -336,7 +337,8 @@
   function fit(M, k, far) {
     const sh = M.s.shade, slot = M.slot, e = sh.matrixWorld.elements, K = M.k0, base = e[13];
     const same = slot.owner === M && !slot.joined;
-    const dugUp = same && (frameNo + M.id) % 6 === 0 && dug(slot);
+    const dugMen = D.FPCraterMen, ver = dugMen ? dugMen.under(M.s) : 0, dugUp = same && (ver !== (slot.bowl || 0) || ((frameNo + M.id) % 6 === 0 && dug(slot)));
+    slot.bowl = ver; bowl = ver ? dugMen.shade : null;
     if (same && !dugUp && !moved(M, k, far, STILL + 0.01 * far)) return;
     slot.owner = M; slot.joined = false; slot.jslot = null;
     K[0] = k; K[1] = far; K[2] = M.graze;
@@ -400,6 +402,7 @@
     const L = M.L, ls = L.slot, slot = M.slot, K = M.k0, e = M.s.shade.matrixWorld.elements;
     const same = slot.owner === M && slot.joined && slot.jslot === ls;
     const ver = ls.uv.version;
+    bowl = D.FPCraterMen && D.FPCraterMen.under(M.s) ? D.FPCraterMen.shade : null;
     if (same && slot.ver === ver && !moved(M, k, far, STILL + 0.01 * far)) return;
     slot.owner = M; slot.joined = true; slot.jslot = ls; slot.ver = ver; slot.laid = false;
     K[0] = k; K[1] = far; K[2] = M.graze;
@@ -555,7 +558,7 @@
         const kept = M.slot.owner === M && !M.L && !M.slot.joined, runs = s.mps > 0.3;
         const k = M.k * M.crowd, ad = M.d / zoom, far = sm((ad - 4) / 8);
         const every = runs ? (ad > 8 ? 2 : 1) : ad > 12 ? 3 : ad > 6 ? 2 : 1;
-        const waited = frameNo - M.seenFit, free0 = kept && Math.abs(M.k0[0] - k) < 0.15;
+        const waited = frameNo - M.seenFit, free0 = kept && Math.abs(M.k0[0] - k) < 0.15 && (!D.FPCraterMen || D.FPCraterMen.under(s) === (M.slot.bowl || 0));
         const rank = !free0 || waited >= every + 2 ? 0 : runs ? 1 : 2;
         if (rank !== pass) continue;
         if (free0) {

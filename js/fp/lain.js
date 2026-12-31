@@ -171,11 +171,12 @@
     if (gun && gun.visible) { put(BUTT, gun, 0, 0.02, -0.3); put(MUZZLE, gun, 0, 0.06, M.reach); } else { put(BUTT, B[1], 0, 0, 0); put(MUZZLE, B[1], 0, 0, 0); }
   }
 
+  let bowl = null; // js/fp/cratermen.js, under a man in a crater
   const ground = (x, z, y) => {
     if (!terrain || !terrain.heightAt) return y;
     const g = terrain.heightAt(x, z);
     if (!Number.isFinite(g)) throw new Error('no ground');
-    return g;
+    return bowl ? g + bowl(x, z) : g;
   };
   const PROBES = [V >> 1, 5 * (N + 1) + 5, 5 * (N + 1) + N - 5, (N - 5) * (N + 1) + 5, (N - 5) * (N + 1) + N - 5];
   /** Whether a shell has moved the sand under the grid. */
@@ -204,7 +205,8 @@
   function fit(M, k, old, fade, dist) {
     const sh = M.s.shade, slot = M.slot, e = sh.matrixWorld.elements, K = M.k0;
     const base = e[13], same = slot.owner === M;
-    const dugUp = same && (frameNo + M.id) % 8 === 0 && dug(slot);
+    const dugMen = D.FPCraterMen, ver = dugMen ? dugMen.under(M.s) : 0, dugUp = same && (ver !== (slot.bowl || 0) || ((frameNo + M.id) % 8 === 0 && dug(slot)));
+    slot.bowl = ver; bowl = ver ? dugMen.shade : null;
     if (same && !dugUp && !moved(M, k, old, fade)) return;
     slot.owner = M;
     K[0] = k; K[1] = old; K[2] = fade;
@@ -460,7 +462,7 @@
         } else M.live = k;
         // Living men on their bellies stir little: fit them every other frame, or every fourth far off.
         let rest = kept && !M.lain && (frameNo + M.id) % (M.d / zoom > 25 ? 4 : 2) !== 0 && Math.abs(M.k0[0] - k) < 0.05;
-        if (rest) { sh.updateWorldMatrix(true, false); rest = !shifted(M); }
+        if (rest) { sh.updateWorldMatrix(true, false); rest = !shifted(M) && (!D.FPCraterMen || D.FPCraterMen.under(s) === (M.slot.bowl || 0)); }
         if (!M.slot) M.slot = free.pop();
         if (!M.slot) break;
         if (!rest) { s.holder.updateMatrixWorld(true); read(M); fit(M, k, old, fade, M.d); }

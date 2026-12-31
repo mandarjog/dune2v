@@ -1354,11 +1354,11 @@
   function computeAim(u) {
     const { o, d } = sightRay();
     let best = null;
-    let bestT = Infinity;
+    let bestT = Infinity, sunk = false;
     const c = new THREE.Vector3();
-    const test = (e, v, r, h, at) => {
+    const test = (e, v, r, h, at, dy) => {
       const p = at || v.obj.position;
-      c.set(p.x, p.y + h * 0.5, p.z).sub(o);
+      c.set(p.x, p.y + h * 0.5 + (dy || 0), p.z).sub(o);
       const t = c.dot(d);
       if (t <= 0 || t > 200) return;
       const miss = Math.sqrt(Math.max(0, c.lengthSq() - t * t));
@@ -1367,6 +1367,7 @@
       if (t < bestT) {
         bestT = t;
         best = e;
+        sunk = !!dy;
       }
     };
     const exact = hullUnderRay(u, o, d);
@@ -1382,6 +1383,8 @@
       // A man who has stepped round a hull still stands for his squad.
       if (v.parts.soldiers) for (const s of v.parts.soldiers) {
         if (s.holder.visible && s.idle && s.idle.dodge && s.idle.dodge.on) test(e, v, 0.9, v.info.height, s.holder.getWorldPosition(new THREE.Vector3()));
+        const dy = D.FPCraterMen && s.holder.visible ? D.FPCraterMen.drop(s) : 0;
+        if (dy < -0.05) test(e, v, 0.9, v.info.height, s.holder.getWorldPosition(new THREE.Vector3()), dy);
       }
     }
     for (const b of exact ? [] : game.buildings) {
@@ -1402,7 +1405,7 @@
         break;
       }
     }
-    if (best && bestT <= groundT + 4) {
+    if (best && (bestT <= groundT + 4 || (sunk && bestT <= groundT + 12))) {
       const p = best.tileW != null ? D.Entities.buildingCenter(best) : best;
       return { targetId: best.id, x: p.x, y: p.y, dist: Math.hypot(p.x - u.x, p.y - u.y), entity: best, part: exact ? exact.part : null, at: exact ? exact.at : null };
     }
@@ -1694,6 +1697,7 @@
   }
 
   function clearRemains() {
+    if (D.FPCraterMen) D.FPCraterMen.undo();
     if (D.FPAftermath) D.FPAftermath.leave(game, remains);
     if (D.FPCraterRide && D.FPCraterRide.on) D.FPCraterRide.frame(false);
     for (const r of remains) scene.remove(r.v.obj);
@@ -1934,6 +1938,7 @@
     const cx = camera.position.x;
     const cz = camera.position.z;
     const squadIds = new Set(st.squad);
+    if (D.FPCraterMen) D.FPCraterMen.undo();
     if (D.FPCraterRide) D.FPCraterRide.frame(!!me && !cmd && !st.flight, game, dt, terrain, camera.position, remains);
     if (!cmd && !st.flight && D.FPWounds) D.FPWounds.watch(game, dt);
     if (!cmd && !st.flight && D.FPFarFolk) D.FPFarFolk.frame(THREE, camera, units, st.zoom, dt);
@@ -2113,8 +2118,10 @@
       }
     }
     if (D.FPAftermath && me && !cmd && !st.flight) D.FPAftermath.frame(game, me, dt);
+    if (D.FPCraterMen) D.FPCraterMen.seek(THREE, units, remains, camera, st.zoom, terrain);
     if (D.FPCraterRide) D.FPCraterRide.end(remains, dt);
     updateRemains(dt);
+    if (D.FPCraterMen) D.FPCraterMen.pose(dt);
     if (D.FPWrecks) D.FPWrecks.sync(game, !cmd && st.active && !st.flight ? me : null, remains);
   }
 
@@ -3598,6 +3605,7 @@
         }
         updateFlight(dt);
         // Before the units of this frame are gathered, whose batches the map borrows.
+        if (D.FPCraterMen) D.FPCraterMen.undo();
         refreshTactical(flightView(), dt);
         const lent = !!(cmd && cmd.air);
         if (lent) {
@@ -3656,6 +3664,7 @@
         st.squad = D.Pilot.squad(game, u).map((o) => o.id);
         st.squadAt = st.time + 0.25;
       }
+      if (D.FPCraterMen) D.FPCraterMen.undo();
       refreshTactical(u, dt);
       syncUnits(dt, alpha, u);
       syncBuildings(dt);
