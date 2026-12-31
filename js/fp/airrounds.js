@@ -702,6 +702,7 @@
       stats.sparks++;
       add(GLINT, px, py, pz, { s0: 0.34 * k * big, s1: 0.4 * k * big, l0: 0, l1: 0, life: 0.05, gain: 0.85 * (0.7 + 0.3 * rm), heat: 1.0, cool: 0.5, cover: 0.6, pull: 1.6, hold: 0.3 });
       const n = Math.max(2, Math.round(8 * k * rm * (d > 200 ? 0.35 : d > 110 ? 0.6 : 1)));
+      const plate = [nx, ny, nz]; // for js/fp/airsparks.js
       for (let i = 0; i < n; i++) {
         const slow = i % 4 === 3;
         let vx, vy, vz;
@@ -710,7 +711,8 @@
         const out = vx * nx + vz * nz;
         if (out < 0.15) { vx += nx * (0.2 - out); vz += nz * (0.2 - out); }
         const sp = (slow ? rr(4, 7) : rr(10, 18)) / (Math.hypot(vx, vy, vz) || 1);
-        spark(px, py, pz, vx * sp, vy * sp, vz * sp, slow ? rr(0.3, 0.5) : rr(0.14, 0.28), (slow ? 0.026 : 0.03) * big, g, 1.15);
+        const q = spark(px, py, pz, vx * sp, vy * sp, vz * sp, slow ? rr(0.3, 0.5) : rr(0.14, 0.28), (slow ? 0.026 : 0.03) * big, g, 1.15);
+        if (q) q.plate = plate;
       }
       if (d < 120 && rand() < rm * 0.35) {
         puff(h.x + nx * 0.4, h.y + 0.2, h.z + nz * 0.4, { vx: nx * 3, vy: 1.5, vz: nz * 3, ax: nx, ay: 0.5, az: nz, drag: 5, rise: 1, life: rr(0.45, 0.7), s0: 0.3, s1: rr(0.8, 1.1) * k, gain: 0.28, col: FUME, c1: mixc(FUME, host.dust(), 0.5), loose: 0.7, pull: 1.4 });

@@ -331,6 +331,7 @@
     add(shades);
     if (D.AirField && D.AirField.probesAhead) add(() => { const l = D.AirField.probesAhead(three); steady(l[0]); return l; });
     if (D.AirHurt && D.AirHurt.probeAhead) add(() => { const o = D.AirHurt.probeAhead(three); steady(o); return [o]; });
+    if (D.AirSparks && D.AirSparks.prepare) add(() => { try { return D.AirSparks.prepare(V && V.fx && V.fx.group); } catch (e) { try { D.AirSparks.drop(e); } catch (e2) { /* sparks stay as they were */ } return []; } });
     if (D.AirSink && D.AirSink.probeAhead) add(() => [D.AirSink.probeAhead(three, W.U)]);
     if (D.AirWorks && D.AirWorks.probe) add(() => D.AirWorks.probe());
     if (D.AirExhaust && D.AirExhaust.prepare) add(() => { try { return D.AirExhaust.prepare(V && V.fx && V.fx.group); } catch (e) { return []; } });

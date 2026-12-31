@@ -1878,6 +1878,7 @@ const DUST = [0.75, 0.52, 0.32];
       const airBurst = BURST && airGuns && fires ? BURST.create({ wind: windV, budget, dust: DUST, groundAt, sunDir: smoke.U.sunDir.value, sun: smoke.U.sunCol.value, guns: airGuns }) : null; // js/fp/airburst.js
       const gunSmoke = GUNSMOKE && airGuns && fires ? GUNSMOKE.create({ smoke, wind: windV, groundAt, sun: smoke.U.sunCol.value }) : null; // js/fp/airgunsmoke.js
       if (gunSmoke) airGuns.sorted = gunSmoke;
+      if (D.AirSparks && airGuns) try { D.AirSparks.attach(airGuns, airRounds, { shown: airGunOn, budget }); } catch (e) { try { D.AirSparks.drop(e); } catch (e2) { /* sparks stay as they were */ } } // js/fp/airsparks.js
       const breachOn = () => !!breach && gunOn() && fuel.on() && smoke.U.fuelOn.value > 0;
       // js/fp/plume.js: smoke and fire from damaged tanks.
       const plume = PLUME && gunfire && fires ? PLUME.create({ wind: windV, budget, out: smoke.flames }) : null;
@@ -2657,6 +2658,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (airRounds && !on) airRounds.clear();
           if (airBurst) { if (on) WAKE.load(THREE); else airBurst.clear(); }
           if (gunSmoke) { if (on) WAKE.load(THREE); else gunSmoke.clear(); }
+          if (!on && airGuns && D.AirSparks) try { D.AirSparks.land(airGuns.mesh); } catch (e) { /* landing goes on */ }
           if (airGuns && on) D.FPGunfire.load(THREE);
           else if (airGuns && (airGuns.used || smoke.gun)) {
             // Landing hands back the plain effects.

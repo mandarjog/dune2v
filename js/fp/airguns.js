@@ -391,11 +391,12 @@
       }
       // Sparks glance off the plate, most of them fast and short-lived.
       const many = d > 260 ? 0.25 : d > 140 ? 0.55 : 1;
-      const ns = Math.round((small ? 14 : 26 * Math.min(1.4, s)) * many * rm);
+      const ns = Math.round((small ? 14 : 26 * Math.min(1.4, s)) * many * rm), plate = [nx, ny, nz]; // for js/fp/airsparks.js
       for (let i = 0; i < ns; i++) {
         const a = rand() * TAU, ca = Math.cos(a), sa = Math.sin(a) * 0.8 + 0.45, o = rr(0.15, 1.1);
         const slow = i % 4 === 0, sp = (slow ? rr(5, 11) : rr(14, 32)) * (0.65 + 0.35 * s);
-        spark(...at(0.4), (tx * ca + nx * o) * sp, (sa + ny * o) * sp, (tz * ca + nz * o) * sp, slow ? rr(0.45, 0.95) : rr(0.14, 0.42), (slow ? 0.055 : 0.05) * (0.8 + 0.3 * s), g, 1.1);
+        const q = spark(...at(0.4), (tx * ca + nx * o) * sp, (sa + ny * o) * sp, (tz * ca + nz * o) * sp, slow ? rr(0.45, 0.95) : rr(0.14, 0.42), (slow ? 0.055 : 0.05) * (0.8 + 0.3 * s), g, 1.1);
+        if (q) q.plate = plate;
       }
       // A short, tight burst of fire pushed off the plate, out before the simulation crumbles.
       const F = rand() < 0.5 ? 0 : 32;
