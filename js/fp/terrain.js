@@ -1251,6 +1251,7 @@
         }
       }
 
+      const rim = D.FPRimPass ? yield* D.FPRimPass.wear(map, nx, ny, F.TILE / SUB, heights, rise, layers) : null;
       yield;
       const geo = new THREE.PlaneGeometry(w * F.TILE, h * F.TILE, nx - 1, ny - 1);
       yield;
@@ -1264,6 +1265,7 @@
       yield;
       geo.setAttribute('layers', new THREE.BufferAttribute(layers, 4));
       geo.setAttribute('apron', new THREE.BufferAttribute(apronOf(rise, nx, ny, F.TILE / SUB), 3));
+      if (rim) rim.calm(geo.attributes.apron.array);
       yield;
       if (D.FPRuts && D.FPRuts.prepareGround) {
         while (!D.FPRuts.prepareGround(THREE, D.FPAssets.tex.sand, 0)) yield;
@@ -1283,11 +1285,13 @@
           for (let i = 0; i < nx; i++) layers[(j * nx + i) * 4 + 2] = sampleMask(sp, w, h, i / SUB, j / SUB);
         }
         geo.attributes.layers.needsUpdate = true;
+        if (rim) rim.spice();
       }
       paint();
       yield;
 
       function heightAt(wx, wz) {
+        if (rim && (wx < 0 || wz < 0 || wx > w * F.TILE || wz > h * F.TILE)) return rim.outside(wx, wz);
         const fx = Math.max(0, Math.min(nx - 1.001, (wx / F.TILE) * SUB));
         const fy = Math.max(0, Math.min(ny - 1.001, (wz / F.TILE) * SUB));
         const ix = Math.floor(fx);
@@ -1328,8 +1332,9 @@
       const W = w * F.TILE;
       const H = h * F.TILE;
       const span = Math.max(W, H);
-      const outer = new THREE.PlaneGeometry(span * 4, span * 4, 160, 160);
+      const outer = rim ? yield* rim.outer(THREE, geo, geo.attributes.apron.array) : new THREE.PlaneGeometry(span * 4, span * 4, 160, 160);
       yield;
+      if (!rim) {
       outer.rotateX(-Math.PI / 2);
       outer.translate(W / 2, 0, H / 2);
       const op = outer.attributes.position;
@@ -1351,6 +1356,7 @@
       outer.computeVertexNormals();
       outer.setAttribute('layers', new THREE.BufferAttribute(ol, 4));
       outer.setAttribute('apron', new THREE.BufferAttribute(new Float32Array(op.count * 3), 3));
+      }
       const backdrop = new THREE.Mesh(outer, mat);
       backdrop.name = 'backdrop';
 
@@ -1615,7 +1621,7 @@
         return true;
       }
 
-      const out = { group, mesh, heightAt, surfaceAt, spiceAt, refreshSpice, clearStones, soak };
+      const out = { group, mesh, heightAt, surfaceAt, spiceAt, refreshSpice, clearStones, soak, rim };
       renewers.set(out, { map, renew });
       yield;
       if (D.FPYard) D.FPYard.install(THREE, out);

@@ -70,7 +70,7 @@
     if (f) return f;
     const K = 8, nx = Math.ceil(G.W / K) + 1, nz = Math.ceil(G.H / K) + 1, memo = new Float32Array(nx * nz * 3).fill(-1);
     f = (x, z) => {
-      const i = Math.round(x / K), j = Math.round(z / K), o = (j * nx + i) * 3;
+      const i = Math.max(0, Math.min(nx - 1, Math.round(x / K))), j = Math.max(0, Math.min(nz - 1, Math.round(z / K))), o = (j * nx + i) * 3;
       if (memo[o] < 0) {
         const cx = i * K, cz = j * K, g = G.at(cx, cz), y = g.y;
         let lo = g.rock, hi = g.rock, foot = 0, around = 0;
@@ -119,7 +119,7 @@
     const rnd = () => hash(cx, cz, 5000 + n++);
     const put = (x, z, kind, h) => {
       const view = kind * 2 + (rnd() < 0.5 ? 0 : 1), flip = rnd() < 0.5 ? -1 : 1, seed = rnd(), wide = 0.85 + rnd() * 0.3;
-      if (x < 4 || z < 4 || x > G.W - 4 || z > G.H - 4) return;
+      if (G.grows ? !G.grows(x, z) : x < 4 || z < 4 || x > G.W - 4 || z > G.H - 4) return;
       h = Math.min(TALLEST, GRASS.includes(kind) ? h * 0.8 : h);
       const r = Math.min(1.3, ((h * 0.47) / TOPS[view]) * wide);
       if (blocked && blocked(x, z, r)) return;
@@ -353,10 +353,11 @@
       let n = 0;
       for (let cz = Math.floor((z - R) / CELL); cz <= Math.floor((z + R) / CELL); cz++) {
         for (let cx = Math.floor((x - R) / CELL); cx <= Math.floor((x + R) / CELL); cx++) {
-          if (cx < 0 || cz < 0 || cx * CELL > G.W || cz * CELL > G.H) continue;
+          const pad = G.pad || 0;
+          if (cx * CELL < -pad || cz * CELL < -pad || cx * CELL > G.W + pad || cz * CELL > G.H + pad) continue;
           const mx = (cx + 0.5) * CELL - x, mz = (cz + 0.5) * CELL - z;
           if (Math.hypot(mx, mz) > R + CELL || !inView(mx, mz, STEP + CELL + 8)) continue;
-          const key = cx * 4096 + cz;
+          const key = cx * 4096 + cz + (pad ? 2048 : 0);
           let e = cells.get(key);
           if (!e) cells.set(key, (e = { cx, cz, c: scrubCell(G, cx, cz, blocks.length ? blocked : null, tiles) }));
           const c = e.c;
@@ -398,7 +399,7 @@
         const p = camera.position;
         let dirty = false;
         if (terrain !== ground) {
-          ground = terrain; G = D.FPScatter.reader(terrain); tiles = tilesOf(game && game.map);
+          ground = terrain; G = D.FPScatter.reader(terrain); if (terrain.rim) G = terrain.rim.reader(G); tiles = tilesOf(game && game.map);
           cells = new Map(); blocks = []; sig = ''; checked = 0; dirty = true;
         }
         if (checked-- <= 0) {
