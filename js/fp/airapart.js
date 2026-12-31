@@ -26,7 +26,9 @@
   const cellOf = (i, j) => ((i & 63) << 6) | (j & 63);
   const stats = { men: 0, aside: 0, stood: 0, blocked: 0, kept: 0, flips: 0 };
 
-  const cells = new Array(4096), used = [];
+  const cells = new Array(4096), used = [], filled = new Int32Array(4096);
+  let nUsed = 0;
+  const work = { room: 0, stones: 0, costs: 0 };
   const men = [], dead = [], deadPool = [], near = [];
   let frameNo = 1, game = null, map = null, units = null, tick = 0, open = false, seq = 1;
 
@@ -34,11 +36,20 @@
     const q = cellOf(Math.floor(O.px / CELL), Math.floor(O.pz / CELL));
     let a = cells[q];
     if (!a) cells[q] = (a = []);
-    if (!a.length) used.push(a);
-    a.push(O);
+    const m = filled[q];
+    if (!m) used[nUsed++] = q;
+    a[m] = O; filled[q] = m + 1;
     O.cell = q;
   }
-  function clearCells() { for (let i = 0; i < used.length; i++) used[i].length = 0; used.length = 0; }
+  function clearCells(all) {
+    for (let i = 0; i < nUsed; i++) {
+      const q = used[i], a = cells[q];
+      if (!all) for (let k = 0; k < filled[q]; k++) a[k] = null;
+      filled[q] = 0;
+    }
+    if (all) for (let i = 0; i < 4096; i++) if (cells[i] && cells[i].length) cells[i].length = 0;
+    nUsed = 0;
+  }
 
   const kit = () => D.AirBerth.kit;
   const live = () => open && !api.off;
@@ -52,7 +63,7 @@
   function reset() {
     for (let i = 0; i < men.length; i++) forget(men[i]);
     men.length = 0; dead.length = 0; near.length = 0;
-    clearCells();
+    clearCells(true);
     seq = 1;
   }
   function clear() { reset(); game = map = units = null; tick = 0; open = false; }
@@ -67,7 +78,7 @@
     let A = P.ap;
     if (A && !A.gone) return A;
     A = P.ap = { P, Q, C, S, M: null, B: null, i, id: seq++, px: 0, pz: 0, nx: 0, nz: 0, frame: frameNo, cell: -1, gone: false, down: false, flat: false,
-      moving: false, dead: false, x0: 0, z0: 0, x1: 0, z1: 0, owner: C.owner, settled: 0, free: false, committed: false, move: false };
+      moving: false, dead: false, x0: 0, z0: 0, x1: 0, z1: 0, owner: C.owner, settled: 0, free: false, committed: false, move: false, running: false };
     wipe(A);
     men.push(A);
     return A;
@@ -91,8 +102,8 @@
     }
   }
   function gatherDead(R) {
-    dead.length = 0;
-    if (!R) return;
+    let nd = 0;
+    if (!R) { dead.length = 0; return; }
     const F = D.AirFight, flat = F && F.logic && F.logic.flatOf;
     for (let r0 = 0; r0 < R.length; r0++) {
       const r = R[r0];
@@ -103,7 +114,7 @@
       for (let i = 0; i < S.men.length; i++) {
         const M = S.men[i], P = S.Q.men[i];
         if (!M || !P || !M.fall) continue;
-        const O = deadPool[dead.length] || (deadPool[dead.length] = { dead: true, down: true, flat: true, x0: 0, z0: 0, x1: 0, z1: 0, px: 0, pz: 0, nx: 0, nz: 0, bvx: 0, bvz: 0, ex: 0, ez: 0, rx: 0, rz: 0, id: 0, cell: -1, Q: null, B: null, moving: false, free: false, committed: false, gone: false, P: null });
+        const O = deadPool[nd] || (deadPool[nd] = { dead: true, down: true, flat: true, x0: 0, z0: 0, x1: 0, z1: 0, px: 0, pz: 0, nx: 0, nz: 0, bvx: 0, bvz: 0, ex: 0, ez: 0, rx: 0, rz: 0, id: 0, cell: -1, Q: null, B: null, moving: false, free: false, committed: false, gone: false, P: null });
         const x = p.x + P.ox + P.dx + M.ex + (M.sx || 0), z = p.z + P.oz + P.dz + M.ez + (M.sz || 0);
         const f = M.fall, baked = M.c && F && F.table && F.table();
         if (f.on && flat && flat(M.c, M.t) >= 0.8 && baked) body(O, M, x, z, k, M.yaw);
@@ -119,15 +130,16 @@
           O.x0 = cx + wx * 0.8 * k; O.z0 = cz + wz * 0.8 * k; O.x1 = cx - wx * 0.8 * k; O.z1 = cz - wz * 0.8 * k;
         }
         O.px = O.nx = (O.x0 + O.x1) / 2; O.pz = O.nz = (O.z0 + O.z1) / 2;
-        O.id = -1 - dead.length;
-        dead.push(O);
+        O.id = -1 - nd;
+        dead[nd++] = O;
         put(O);
       }
     }
+    if (dead.length !== nd) dead.length = nd;
   }
 
   function frame(g, views, left) {
-    if (api.off && !men.length) { if (dead.length || used.length) reset(); open = true; game = g; map = g && g.map; units = g && g.units; tick = (g && g.tick) || 0; return; }
+    if (api.off && !men.length) { if (dead.length || nUsed) reset(); open = true; game = g; map = g && g.map; units = g && g.units; tick = (g && g.tick) || 0; return; }
     const t = (g && g.tick) || 0;
     if (g !== game || (g && (g.map !== map || (t < tick) || (g.units !== units && t === 0)))) reset();
     game = g; map = g && g.map; units = g && g.units; tick = t;
@@ -152,19 +164,20 @@
   }
 
   function gather(A, x, z, R) {
-    near.length = 0;
-    const i0 = Math.floor((x - R - 1.5) / CELL), i1 = Math.floor((x + R + 1.5) / CELL), j0 = Math.floor((z - R - 1.5) / CELL), j1 = Math.floor((z + R + 1.5) / CELL);
+    let m = 0;
+    const e = R + 1.5, i0 = Math.floor((x - R - 1.5) / CELL), i1 = Math.floor((x + R + 1.5) / CELL), j0 = Math.floor((z - R - 1.5) / CELL), j1 = Math.floor((z + R + 1.5) / CELL);
     for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
-      const a = cells[cellOf(i, j)];
-      if (!a) continue;
-      for (let k = 0; k < a.length; k++) {
+      const q = cellOf(i, j), n = filled[q];
+      if (!n) continue;
+      const a = cells[q];
+      for (let k = 0; k < n; k++) {
         const O = a[k];
-        if (O === A || O.gone) continue;
+        if (Math.abs(O.px - x) > e || Math.abs(O.pz - z) > e || O === A || O.gone) continue;
         if (!O.dead && O.P.ap !== O) continue;
-        if (Math.abs(O.px - x) > R + 1.5 || Math.abs(O.pz - z) > R + 1.5) continue;
-        near.push(O);
+        near[m++] = O;
       }
     }
+    if (near.length !== m) near.length = m;
     return near;
   }
 
@@ -183,7 +196,7 @@
     const held = !!sh && !!sh.held;
     A.down = pinned(M, B, running);
     const F = D.AirFight;
-    const fl = M && M.c && F && F.logic ? F.logic.flatOf(M.c, M.t) : 0;
+    const fl = (!held && running) ? 0 : M && M.c && F && F.logic ? F.logic.flatOf(M.c, M.t) : 0;
     A.flat = !!M && (held ? !!sh.down || fl > 0.5 : !running && (fl > 0.5 || M.u > 0.5 || (!!M.lie && !M.turnUp && M.u > 0.1)));
     if (A.flat) {
       const k = (A.S && A.S.k) || 1.3;
@@ -283,6 +296,8 @@
     for (let k = 0; k < L.length; k++) {
       const O = L[k];
       if (O.nx - x > 3 || x - O.nx > 3 || O.nz - z > 3 || z - O.nz > 3) continue;
+      if (O.running && !O.dead && !O.flat) continue;
+      work.costs++;
       c += cost(A, O, x, z, false);
     }
     return c;
@@ -298,13 +313,19 @@
     if (yieldOnly && A && !O.down && !O.moving && !A.moving && (O.settled > A.settled || (O.settled === A.settled && O.id > A.id))) return 0;
     if (yieldOnly && A && !O.down && O.moving && !A.moving) return 0;
     if (yieldOnly && A && !O.down && O.moving && A.moving && O.id > A.id) return 0;
-    let d = hyp(O.nx - x, O.nz - z);
+    const dx = O.nx - x, dz = O.nz - z;
+    if (!O.moving && (dx > STAND || dx < -STAND || dz > STAND || dz < -STAND)) return 0;
+    let d = hyp(dx, dz);
     if (O.moving) d = Math.min(d, hyp(O.px - x, O.pz - z) + 0.3);
     return d < STAND ? (STAND - d) * 2 + 0.2 : 0;
   }
   function crowd(A, x, z, yieldOnly) {
     let c = 0;
-    for (let k = 0; k < near.length; k++) c += cost(A, near[k], x, z, yieldOnly);
+    for (let k = 0; k < near.length; k++) {
+      const O = near[k];
+      if (O.running && !O.dead && !O.flat) continue;
+      c += cost(A, O, x, z, yieldOnly);
+    }
     return c;
   }
   function onBody(x, z) {
@@ -332,10 +353,43 @@
     return c;
   }
 
-  function findSpot(A, B, L, hx, hz, fx, fz, R, aim) {
-    const K = kit();
-    const here = K.room(L, B.x, B.z, true, 1.2), pad = Math.min(0.9, Math.max(onBody(B.x, B.z) ? 0.45 : 0.6, here));
+  const RC = new Float64Array(16), RS = new Float64Array(16), subH = [], subS = [], subM = [];
+  for (let i = 0; i < 16; i++) { const a = (i / 16) * Math.PI * 2; RC[i] = Math.cos(a); RS[i] = Math.sin(a); }
+  /** The hulls in L that may come within e of the box. */
+  function hullsIn(L, ax, az, bx, bz, e) {
+    let m = 0;
+    for (let i = 0; i < L.length; i++) {
+      const H = L[i];
+      if (H.x1 + e < ax || H.x0 - e > bx || H.z1 + e < az || H.z0 - e > bz) continue;
+      subH[m++] = H;
+    }
+    if (subH.length !== m) subH.length = m;
+    return subH;
+  }
+  function stonesIn(R, ax, az, bx, bz, e) {
+    let m = 0;
+    for (let i = 0; i < R.length; i++) {
+      const r = R[i], g = r.r + e;
+      if (r.x + g < ax || r.x - g > bx || r.z + g < az || r.z - g > bz) continue;
+      subS[m++] = r;
+    }
+    if (subS.length !== m) subS.length = m;
+    return subS;
+  }
+
+  function findSpot(A, B, L0, hx, hz, fx, fz, R, aim) {
+    const K = kit(), L = hullsIn(L0, B.x - 2.4, B.z - 2.4, B.x + 2.4, B.z + 2.4, 1.25);
+    const on0 = onBody(B.x, B.z);
+    const here = K.room(L, B.x, B.z, true, 1.2), pad = Math.min(0.9, Math.max(on0 ? 0.45 : 0.6, here));
     const st0 = R && R.length ? D.FPDetour.room(R, B.x, B.z, 1) : 1, sp = Math.min(0.5, st0);
+    const S = R && R.length ? stonesIn(R, B.x - 2.4, B.z - 2.4, B.x + 2.4, B.z + 2.4, 1.05) : null;
+    let nm = 0;
+    for (let i = 0; i < near.length; i++) {
+      const O = near[i];
+      if (O.running && !O.dead && !O.flat) continue;
+      if (!O.dead && !O.flat && !O.moving && (Math.abs(O.nx - B.x) > 3.5 || Math.abs(O.nz - B.z) > 3.5)) continue;
+      subM[nm++] = O;
+    }
     const line0 = aim ? inLine(A, B.x, B.z, fx, fz) : 0;
     const walk0 = ground(B.x, B.z);
     let best = 1e9, bx = NaN, bz = NaN;
@@ -344,7 +398,7 @@
       const r = ring * 0.4;
       if (r > best) break;
       for (let i = 0; i < 16; i++) {
-        const a = (i / 16) * Math.PI * 2, c = Math.cos(a), s = Math.sin(a);
+        const c = RC[i], s = RS[i];
         const x = B.x + c * r, z = B.z + s * r, far = hyp(x - hx, z - hz);
         if (far > 6 && far > far0) continue;
         let k = r + far * 0.8;
@@ -354,20 +408,22 @@
         if (A.side && side * A.side < -0.2) k += 0.4;
         else if (!A.side && side < 0) k += 0.05;
         if (k >= best) continue;
-        const cr = crowd(A, x, z, false);
+        let cr = 0;
+        for (let j = 0; j < nm; j++) { work.costs++; cr += cost(A, subM[j], x, z, false); }
         k += cr * 4 + (cr > 0 ? 0.5 : 0);
         if (k >= best) continue;
         if (L.length) {
           if (K.room(L, x, z, true, 1.2) < pad) continue;
           if (!K.open(L, B.x, B.z, x, z, 0.4) && here > 0.4) continue;
         }
-        if (R && R.length && (D.FPDetour.room(R, x, z, 1) < 0.5 || !D.FPDetour.clear(R, B.x, B.z, x, z, sp - 0.05))) continue;
+        if (S && S.length) { work.stones++; if (D.FPDetour.room(S, x, z, 1) < 0.5 || !D.FPDetour.clear(S, B.x, B.z, x, z, sp - 0.05)) continue; }
         if (walk0 && !ground(x, z)) continue;
         if (aim) { const l = inLine(A, x, z, fx, fz); if (l > line0) k += (l - line0) * 3; else k -= (line0 - l) * 0.3; }
-        if (onBody((x + B.x) / 2, (z + B.z) / 2) && !onBody(B.x, B.z)) k += 0.6;
+        if (!on0 && onBody((x + B.x) / 2, (z + B.z) / 2)) k += 0.6;
         if (k < best) { best = k; bx = x; bz = z; }
       }
     }
+    for (let i = 0; i < nm; i++) subM[i] = null;
     if (bx !== bx) return false;
     A.ax = bx; A.az = bz;
     return true;
@@ -413,8 +469,8 @@
       if (B.go && hyp(tx - B.x, tz - B.z) > 0.8 && !onBody(B.x, B.z) && crowd(A, B.x, B.z, false) < 0.2 && K.room(L, B.x, B.z, true, 1) > 0.6) {
         A.ax = B.x; A.az = B.z;
       } else if (!findSpot(A, B, L, hx, hz, fx, fz, stones(F, Q), aim)) { stats.blocked++; A.look = 0.5; return false; }
-      if (crowd(A, A.ax, A.az, false) >= c && !onBody(gx, gz)) { A.look = 0.5; return false; }
-      if (crowd(A, A.ax, A.az, false) > 0.6 && !onBody(gx, gz)) { A.look = 0.5; return false; }
+      const ca = crowd(A, A.ax, A.az, false);
+      if ((ca >= c || ca > 0.6) && !onBody(gx, gz)) { A.look = 0.5; return false; }
       const side = -(A.ax - B.x) * fz + (A.az - B.z) * fx;
       if (!A.side && Math.abs(side) > 0.1) A.side = side > 0 ? 1 : -1;
       B.tx = A.ax; B.tz = A.az; B.home = false; B.held = true; B.calm = 0; B.rest = false;
@@ -446,9 +502,12 @@
   const cand = [0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.6, -1.6, 2, -2, 2.4, -2.4];
   const pred = new Float64Array(13 * 10), share = new Float64Array(12), leasts = new Float64Array(12), los = new Float64Array(12), his = new Float64Array(12), kept = new Array(12).fill(null), flo = new Float64Array(12), fhi = new Float64Array(12);
   const EK = TS.map((t) => 1 - Math.exp(-2.5 * t)), RK = TS.map((t) => Math.min(1, t * 1.8)), WK = [0.9, 1.1, 1.15, 1, 0.8], RK2 = new Float64Array(5), UK = TS.map((t) => t * Math.exp(-3 * t)), FK = new Float64Array(5);
+  const cx = new Float64Array(5), cz = new Float64Array(5);
   let hx0 = 0, hz0 = 0;
 
   function predict(O, k) {
+    let l2 = 0, v2 = 0;
+    if (!O.flat && !O.dead && !O.running && O.moving) { l2 = hyp(O.ex, O.ez); v2 = hyp(O.bvx, O.bvz); }
     for (let j = 0; j < 5; j++) {
       const t = TS[j];
       let x, z;
@@ -457,14 +516,14 @@
         const e = EK[j], r = RK[j];
         x = O.px + O.bvx * t + O.ex * e + O.rx * r + O.ux * UK[j]; z = O.pz + O.bvz * t + O.ez * e + O.rz * r + O.uz * UK[j];
       } else if (O.moving) {
-        const l = hyp(O.ex, O.ez), v = hyp(O.bvx, O.bvz), e = l > 1e-3 ? Math.min(1, (v * t) / l) : 0;
+        const e = l2 > 1e-3 ? Math.min(1, (v2 * t) / l2) : 0;
         x = O.px + O.ex * e; z = O.pz + O.ez * e;
       } else { x = O.nx; z = O.nz; }
       pred[k * 10 + j * 2] = x; pred[k * 10 + j * 2 + 1] = z;
     }
   }
 
-  function choose(A, B, L, bx, bz, tx, tz, fx, fz, sp, running, R, l0, f0, e, rounded) {
+  function choose(A, B, L0, bx, bz, tx, tz, fx, fz, sp, running, R0, l0, f0, e, rounded) {
     const K = kit(), nx = -fz, nz = fx;
     const ex = tx - bx, ez = tz - bz;
     for (let j = 0; j < 5; j++) {
@@ -477,6 +536,18 @@
     for (let k = 0; k < near.length; k++) {
       const O = near[k];
       predict(O, 12);
+      if (!O.flat) {
+        let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+        for (let j = 0; j < 5; j++) {
+          const qx = pred[120 + j * 2] - mx[j], qz = pred[121 + j * 2] - mz[j];
+          if (qx < x0) x0 = qx;
+          if (qx > x1) x1 = qx;
+          if (qz < z0) z0 = qz;
+          if (qz > z1) z1 = qz;
+        }
+        if (x0 > WIDE + 1.01 || x1 < -WIDE - 1.01 || z0 > WIDE + 1.01 || z1 < -WIDE - 1.01) continue;
+      }
+      work.costs++;
       let least = 9, lo = 9, hi = -9, ax = 0, az = 0, a0 = 9, a1 = -9;
       for (let j = 0; j < 5; j++) {
         const qx = pred[120 + j * 2] - mx[j], qz = pred[121 + j * 2] - mz[j];
@@ -508,18 +579,27 @@
     A.tight = false;
     if (!n || (!close && Math.abs(l0) < 0.3)) { A.tl = 0; A.tf = 0; for (let i = 0; i < n; i++) kept[i] = null; return; }
     const lane = running ? (tx - hx0) * nx + (tz - hz0) * nz : 0;
-    const stony = !!R && R.length > 0;
+    const stony = !!R0 && R0.length > 0;
+    let ax0 = B.x, ax1 = B.x, az0 = B.z, az1 = B.z;
+    for (let j = 0; j < 5; j++) {
+      if (mx[j] < ax0) ax0 = mx[j];
+      if (mx[j] > ax1) ax1 = mx[j];
+      if (mz[j] < az0) az0 = mz[j];
+      if (mz[j] > az1) az1 = mz[j];
+    }
+    const reach = (Math.max(2.4, Math.abs(l0), Math.abs(A.tl)) + Math.max(1.5, Math.abs(f0))) * Math.max(1, Math.abs(fx) + Math.abs(fz)) + 3.05;
+    const L = hullsIn(L0, ax0, az0, ax1, az1, reach), R = stony ? stonesIn(R0, ax0, az0, ax1, az1, reach) : R0;
     for (let j = 0; j < 5; j++) {
       mg[j] = L.length ? K.room(L, mx[j], mz[j], true, 3) : 3;
-      ms[j] = stony ? D.FPDetour.room(R, mx[j], mz[j], 3) : 3;
+      ms[j] = stony && R.length ? D.FPDetour.room(R, mx[j], mz[j], 3) : 3;
     }
-    const st0 = stony ? D.FPDetour.room(R, B.x, B.z, 1) : 1;
+    const st0 = stony && R.length ? D.FPDetour.room(R, B.x, B.z, 1) : 1;
     const walk0 = ground(B.x, B.z);
     let best = 1e9, bl = 0, bf = 0, bo = 0;
     const passes = running && upright ? 4 : 1;
     for (let p = 0; p < passes; p++) {
       const cf = p === 0 ? 0 : p === 1 ? -1 : p === 2 ? 0.6 : -1.5;
-      if (p === 2 && L.length && mg[2] < 2.5) continue;
+      if (p === 2 && L0.length && mg[2] < 2.5) continue;
       if (p > 0 && (best < 1.6 || bo < 1)) break;
       if (p === 3 && (bo < 2.5 || mg[2] < 2.5)) break;
       const fm = Math.abs(cf - f0), fk = fm > 1e-3 ? 1.6 / fm : 9;
@@ -538,24 +618,10 @@
         if (Math.abs(lane + cl) > 6.5 && running) k += 4;
         if (k >= best) continue;
         const lm = Math.abs(cl - l0), lk = lm > 1e-3 ? 1.9 / lm : 9;
-        for (let j = 0; j < 5; j++) RK2[j] = l0 + (cl - l0) * Math.min(1, TS[j] * Math.min(2.2, lk));
-        let blocked = false;
-        if (cl || cf) {
-          for (let j = 0; j < 5; j += 1) {
-            const l = RK2[j], f = FK[j], o = Math.abs(l) + Math.abs(f);
-            const x = mx[j] + nx * l + fx * f, z = mz[j] + nz * l + fz * f;
-            if (mg[j] - o < 0.9) {
-              const g = K.room(L, x, z, true, 1);
-              if (g < 0.75 && g < mg[j] - 0.01) { blocked = true; break; }
-            }
-            if (stony && ms[j] - o < 0.5) {
-              const g = D.FPDetour.room(R, x, z, 0.6);
-              if (g < 0.45 && g < Math.min(ms[j], st0 + 0.2) - 0.01) { blocked = true; break; }
-            }
-            if (walk0 && j === 2 && !ground(x, z)) { blocked = true; break; }
-          }
+        for (let j = 0; j < 5; j++) {
+          const l = (RK2[j] = l0 + (cl - l0) * Math.min(1, TS[j] * Math.min(2.2, lk))), f = FK[j];
+          cx[j] = mx[j] + nx * l + fx * f; cz[j] = mz[j] + nz * l + fz * f;
         }
-        if (blocked) continue;
         const k0 = k;
         for (let i = 0; i < n && k < best; i++) {
           const O = kept[i], want = O.flat ? BODY + 0.35 : share[i];
@@ -567,8 +633,7 @@
           }
           let worst = 0, sum = 0, ax = 0, az = 0;
           for (let j = 0; j < 5; j++) {
-            const l = RK2[j], f = FK[j];
-            const x = mx[j] + nx * l + fx * f, z = mz[j] + nz * l + fz * f;
+            const x = cx[j], z = cz[j];
             let d;
             if (O.flat) {
               d = seg(O, x, z);
@@ -592,6 +657,25 @@
             }
           }
           k += worst * 1.5 + sum * 0.3;
+        }
+        if (k >= best) continue;
+        if (cl || cf) {
+          let blocked = false;
+          for (let j = 0; j < 5; j += 1) {
+            const o = Math.abs(RK2[j]) + Math.abs(FK[j]), x = cx[j], z = cz[j];
+            if (mg[j] - o < 0.9) {
+              work.room++;
+              const g = K.room(L, x, z, true, 1);
+              if (g < 0.75 && g < mg[j] - 0.01) { blocked = true; break; }
+            }
+            if (stony && ms[j] - o < 0.5) {
+              work.stones++;
+              const g = D.FPDetour.room(R, x, z, 0.6);
+              if (g < 0.45 && g < Math.min(ms[j], st0 + 0.2) - 0.01) { blocked = true; break; }
+            }
+            if (walk0 && j === 2 && !ground(x, z)) { blocked = true; break; }
+          }
+          if (blocked) continue;
         }
         if (k < best) { best = k; bl = cl; bf = cf; bo = k - k0; }
       }
@@ -670,9 +754,10 @@
       // Shoulders that are about to touch give way at once.
       const i0 = Math.floor((B.x - 1) / CELL), i1 = Math.floor((B.x + 1) / CELL), j0 = Math.floor((B.z - 1) / CELL), j1 = Math.floor((B.z + 1) / CELL);
       for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
-        const a = cells[cellOf(i, j)];
-        if (!a) continue;
-        for (let k = 0; k < a.length; k++) {
+        const q = cellOf(i, j), e2 = filled[q];
+        if (!e2) continue;
+        const a = cells[q];
+        for (let k = 0; k < e2; k++) {
           const O = a[k];
           if (O === A || O.gone || O.dead || O.flat) continue;
           const qx = B.x - O.px, qz = B.z - O.pz;
@@ -709,21 +794,27 @@
     if (len > 0) {
       const K = kit(), x = B.x + dx, z = B.z + dz;
       if (L.length) {
-        const g0 = K.room(L, B.x, B.z, true, 1), g1 = K.room(L, x, z, true, 1);
-        const h0 = K.room(L, B.x, B.z, false, 0.8), h1 = K.room(L, x, z, false, 0.8);
-        if ((g1 < 0.7 && g1 < g0 - 1e-4) || (h1 < 0.65 && h1 < h0 - 1e-4)) {
-          if (Math.abs(dl) > 0 && Math.abs(df) > 0) { dx = fx * df; dz = fz * df; A.vl = 0; A.tl = l; }
-          const g3 = K.room(L, B.x + dx, B.z + dz, true, 1), h3 = K.room(L, B.x + dx, B.z + dz, false, 0.8);
-          if ((g3 < 0.7 && g3 < g0 - 1e-4) || (h3 < 0.65 && h3 < h0 - 1e-4)) { dx = dz = 0; A.vl = A.vf = 0; A.tl = l; A.tf = f; }
-          A.wait = Math.min(A.wait, 0.08);
-          stats.blocked++;
+        const g1 = K.room(L, x, z, true, 1);
+        work.room++;
+        const h1 = K.room(L, x, z, false, 0.8);
+        if (g1 < 0.7 || h1 < 0.65) {
+          work.room++;
+          const g0 = K.room(L, B.x, B.z, true, 1), h0 = K.room(L, B.x, B.z, false, 0.8);
+          if ((g1 < 0.7 && g1 < g0 - 1e-4) || (h1 < 0.65 && h1 < h0 - 1e-4)) {
+            if (Math.abs(dl) > 0 && Math.abs(df) > 0) { dx = fx * df; dz = fz * df; A.vl = 0; A.tl = l; }
+            const g3 = K.room(L, B.x + dx, B.z + dz, true, 1), h3 = K.room(L, B.x + dx, B.z + dz, false, 0.8);
+            if ((g3 < 0.7 && g3 < g0 - 1e-4) || (h3 < 0.65 && h3 < h0 - 1e-4)) { dx = dz = 0; A.vl = A.vf = 0; A.tl = l; A.tf = f; }
+            A.wait = Math.min(A.wait, 0.08);
+            stats.blocked++;
+          }
         }
       }
       if (dx || dz) {
         const R = stones(F, Q);
         if (R && R.length) {
-          const g0 = D.FPDetour.room(R, B.x, B.z, 0.6), g1 = D.FPDetour.room(R, x, z, 0.6);
-          if (g1 < 0.45 && g1 < g0) { dx = dz = 0; A.vl = A.vf = 0; A.wait = Math.min(A.wait, 0.05); A.tl = l; A.tf = f; stats.blocked++; }
+          const g1 = D.FPDetour.room(R, x, z, 0.6);
+          work.stones++;
+          if (g1 < 0.45 && g1 < D.FPDetour.room(R, B.x, B.z, 0.6)) { dx = dz = 0; A.vl = A.vf = 0; A.wait = Math.min(A.wait, 0.05); A.tl = l; A.tf = f; stats.blocked++; }
         }
       }
       if ((dx || dz) && hyp(B.ox + dx, B.oz + dz) > 7.2 && hyp(B.ox + dx, B.oz + dz) > hyp(B.ox, B.oz)) { dx = dz = 0; A.vl = A.vf = 0; }
@@ -795,9 +886,7 @@
       if (O.flat) {
         for (let j = 0; j < 6; j++) if (seg(O, hx + vx * j * 0.25, hz + vz * j * 0.25) < 1.2) { A.want = true; break; }
       } else {
-        const d = Math.min(closest(O, hx, hz, vx, vz), closest(O, hx, hz, B.vx, B.vz), closest2(O, hx, hz, B.vx, B.vz, ex, ez));
-        const d2 = O.running ? hyp(O.px + O.ex + O.rx - hx - ex, O.pz + O.ez + O.rz - hz - ez) : 9;
-        if (d < GAP + 0.1 || d2 < GAP || (O.running && hyp(O.px + O.ex * 0.6 + (O.bvx - vx) * 0.4 - hx - ex * 0.6, O.pz + O.ez * 0.6 + (O.bvz - vz) * 0.4 - hz - ez * 0.6) < GAP) || (O.running && hyp(O.px + O.ex * 0.3 + (O.bvx - vx) * 0.2 - hx - ex * 0.3, O.pz + O.ez * 0.3 + (O.bvz - vz) * 0.2 - hz - ez * 0.3) < GAP)) A.want = true;
+        if (closest(O, hx, hz, vx, vz) < GAP + 0.1 || closest(O, hx, hz, B.vx, B.vz) < GAP + 0.1 || closest2(O, hx, hz, B.vx, B.vz, ex, ez) < GAP + 0.1 || (O.running && hyp(O.px + O.ex + O.rx - hx - ex, O.pz + O.ez + O.rz - hz - ez) < GAP) || (O.running && hyp(O.px + O.ex * 0.6 + (O.bvx - vx) * 0.4 - hx - ex * 0.6, O.pz + O.ez * 0.6 + (O.bvz - vz) * 0.4 - hz - ez * 0.6) < GAP) || (O.running && hyp(O.px + O.ex * 0.3 + (O.bvx - vx) * 0.2 - hx - ex * 0.3, O.pz + O.ez * 0.3 + (O.bvz - vz) * 0.2 - hz - ez * 0.3) < GAP)) A.want = true;
       }
       if (A.want) { A.wait = 0; break; }
     }
@@ -813,8 +902,8 @@
   }
 
   const api = (D.AirApart = {
-    off: false, stats, frame, squad, steer, stand, taken, clear, end, reset, wake, wants, live, halt, yieldTo, frozen, gather: (B, x, z, R) => gather(B.ap, x, z, R),
-    count: () => men.length + dead.length + used.length,
+    off: false, stats, work, frame, squad, steer, stand, taken, clear, end, reset, wake, wants, live, halt, yieldTo, frozen, gather: (B, x, z, R) => gather(B.ap, x, z, R),
+    count: () => men.length + dead.length + nUsed,
     /** Whether (x, z) lies on a man on the ground. */
     near(P, x, z, r) {
       if (!live() || !P.ap) return false;

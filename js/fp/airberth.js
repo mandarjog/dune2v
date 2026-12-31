@@ -31,17 +31,20 @@
   // ---------- hulls ----------
   const hulls = [], cells = new Array(4096), used = [], fits = new WeakMap();
   let n = 0, frameNo = 1, game = null, views = null, remains = null, stale = false, pace = 1, unseen = false, flushing = false, lag = 0, slack = 1;
-  const later = [];
+  const later = [], filled = new Int32Array(4096), bare = { type: '', l: 1, w: 1 };
+  let nUsed = 0;
+  const work = { gaps: 0, enters: 0, stones: 0, scans: 0 };
   const cell = (i, j) => ((i & 63) << 6) | (j & 63);
 
   function add(x, z, h, sp, type, v, wreck, fore) {
-    const H = hulls[n] || (hulls[n] = { x: 0, z: 0, c: 1, s: 0, l: 1, w: 1, r: 1, sp: 0, vx: 0, vz: 0, fore: 0, aft: 0, v: null, wreck: false, mark: 0, x0: 0, x1: 0, z0: 0, z1: 0, bx: 0, bz: 0 });
+    const H = hulls[n] || (hulls[n] = { x: 0, z: 0, c: 1, s: 0, l: 1, w: 1, r: 1, sp: 0, vx: 0, vz: 0, fore: 0, aft: 0, v: null, wreck: false, mark: 0, x0: 0, x1: 0, z0: 0, z1: 0, bx: 0, bz: 0, h: 0 });
     n++;
     const C = v && v.obj && v.obj.crowd, I = C && C.K && C.K.info;
-    let F = I && fits.get(I);
+    let F = I ? fits.get(I) : null;
     if (!F || F.type !== type) {
       const S = (D.Crash && D.Crash.size && D.Crash.size(type)) || SIZE[type] || [3.4, 1.8];
-      F = { type, l: S[0], w: S[1] };
+      F = I ? { type, l: S[0], w: S[1] } : bare;
+      F.l = S[0]; F.w = S[1];
       if (I) {
         F.l = Math.max(F.l, (I.len || 0) * 0.5);
         // Side guns reach past the body of some hulls; keep clear of most of that.
@@ -50,8 +53,10 @@
       }
     }
     const sc = I && v.obj.scale && v.obj.scale.x, k = sc > 0.5 ? clamp(sc, 1, 1.7) : FIT;
-    H.x = x; H.z = z; H.c = Math.cos(h); H.s = Math.sin(h);
-    H.l = F.l * k; H.w = F.w * k; H.r = hyp(H.l, H.w);
+    H.x = x; H.z = z;
+    if (H.h !== h) { H.h = h; H.c = Math.cos(h); H.s = Math.sin(h); }
+    const l = F.l * k, w = F.w * k;
+    if (H.l !== l || H.w !== w || H.r === 1) { H.l = l; H.w = w; H.r = hyp(l, w); }
     H.sp = sp; H.vx = H.c * sp * pace; H.vz = H.s * sp * pace;
     // The stretch of ground a moving hull is about to cover.
     const reach = Math.abs(sp) > 0.8 ? Math.min(16, Math.abs(sp) * 1.3 + 1) : 0;
@@ -67,14 +72,15 @@
       const q = cell(i, j);
       let a = cells[q];
       if (!a) cells[q] = (a = []);
-      if (!a.length) used.push(a);
-      a.push(H);
+      const m = filled[q];
+      if (!m) used[nUsed++] = q;
+      a[m] = H; filled[q] = m + 1;
     }
     return H;
   }
   function clearHulls() {
-    for (let i = 0; i < used.length; i++) used[i].length = 0;
-    used.length = 0;
+    for (let i = 0; i < nUsed; i++) filled[used[i]] = 0;
+    nUsed = 0;
     for (let i = 0; i < n; i++) hulls[i].v = null;
     n = 0;
   }
@@ -95,7 +101,7 @@
       if (s) {
         // Not yet driven this frame: where it will be by the end of it.
         const k = s.berth === frameNo ? 0 : (s.speed || 0) * pace * lag;
-        add(s.x + Math.cos(s.heading) * k, s.z + Math.sin(s.heading) * k, s.heading, s.speed || 0, u.type, v, false, s.airFore);
+        add(k ? s.x + Math.cos(s.heading) * k : s.x, k ? s.z + Math.sin(s.heading) * k : s.z, s.heading, s.speed || 0, u.type, v, false, s.airFore);
       } else if (!v || !v.drive) {
         if (v && v.obj && v.obj.visible === false) continue;
         unseen = true;
@@ -114,21 +120,23 @@
 
   let mark = 0;
   function around(x, z, R, out) {
-    out.length = 0;
-    if (!n) return out;
+    if (!n) { out.length = 0; return out; }
+    let m = 0;
     const x0 = x - R, x1 = x + R, z0 = z - R, z1 = z + R;
     const i0 = Math.floor(x0 / CELL), i1 = Math.floor(x1 / CELL), j0 = Math.floor(z0 / CELL), j1 = Math.floor(z1 / CELL);
     mark++;
     for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
-      const a = cells[cell(i, j)];
-      if (!a) continue;
-      for (let q = 0; q < a.length; q++) {
+      const k = cell(i, j), e = filled[k];
+      if (!e) continue;
+      const a = cells[k];
+      for (let q = 0; q < e; q++) {
         const H = a[q];
         if (H.mark === mark) continue;
         H.mark = mark;
-        if (x1 > H.x0 && x0 < H.x1 && z1 > H.z0 && z0 < H.z1) out.push(H);
+        if (x1 > H.x0 && x0 < H.x1 && z1 > H.z0 && z0 < H.z1) out[m++] = H;
       }
     }
+    if (out.length !== m) out.length = m;
     return out;
   }
 
@@ -140,12 +148,24 @@
     if (ea > 0 && eb > 0) return Math.sqrt(ea * ea + eb * eb);
     return ea > eb ? ea : eb;
   }
-  function roomIn(L, x, z, swept, most) {
+  function roomIn(L, x, z, swept, most, cnt) {
     let m = most;
-    for (let i = 0; i < L.length; i++) {
-      const H = L[i];
-      if (x > H.x1 + m || x < H.x0 - m || z > H.z1 + m || z < H.z0 - m) continue;
-      const g = gap(H, x, z, swept);
+    const e = cnt === undefined ? L.length : cnt;
+    if (swept) {
+      for (let i = 0; i < e; i++) {
+        const H = L[i];
+        if (x > H.x1 + m || x < H.x0 - m || z > H.z1 + m || z < H.z0 - m) continue;
+        const g = gap(H, x, z, true);
+        work.gaps++;
+        if (g < m) m = g;
+      }
+      return m;
+    }
+    for (let i = 0; i < e; i++) {
+      const H = L[i], ex = H.bx + m + 0.01, ez = H.bz + m + 0.01, dx = x - H.x, dz = z - H.z;
+      if (dx > ex || dx < -ex || dz > ez || dz < -ez) continue;
+      const g = gap(H, x, z, false);
+      work.gaps++;
       if (g < m) m = g;
     }
     return m;
@@ -167,36 +187,48 @@
   }
   /** Whether the straight way between two points stays clear of hulls. */
   function open(L, x0, z0, x1, z1, pad) {
-    const dx = x1 - x0, dz = z1 - z0;
-    for (let i = 0; i < L.length; i++) if (enters(L[i], x0, z0, dx, dz, pad) < 1) return false;
+    const dx = x1 - x0, dz = z1 - z0, e = (pad > 0 ? pad * 1.42 : 0) + 0.01;
+    const ax = (x0 < x1 ? x0 : x1) - e, bx = (x0 < x1 ? x1 : x0) + e, az = (z0 < z1 ? z0 : z1) - e, bz = (z0 < z1 ? z1 : z0) + e;
+    for (let i = 0; i < L.length; i++) {
+      const H = L[i];
+      if (H.x + H.bx < ax || H.x - H.bx > bx || H.z + H.bz < az || H.z - H.bz > bz) continue;
+      work.enters++;
+      if (enters(H, x0, z0, dx, dz, pad) < 1) return false;
+    }
     return true;
   }
 
   // ---------- other men, so that they do not all take one spot ----------
   // Where men mean to be, kept over two frames so that those drawn later in the frame count too.
   const FCELL = 4;
-  let folk = { cells: new Array(4096), used: [] }, folkWas = { cells: new Array(4096), used: [] };
+  let folk = { cells: new Array(4096), n: new Int32Array(4096), used: [], k: 0 }, folkWas = { cells: new Array(4096), n: new Int32Array(4096), used: [], k: 0 };
   function note(B, x, z) {
     const q = cell(Math.floor(x / FCELL), Math.floor(z / FCELL));
     let a = folk.cells[q];
     if (!a) folk.cells[q] = (a = []);
-    if (!a.length) folk.used.push(a);
+    const m = folk.n[q];
+    if (!m) folk.used[folk.k++] = q;
     B.nx = x; B.nz = z; B.noted = frameNo;
-    a.push(B);
+    a[m] = B; folk.n[q] = m + 1;
   }
-  function clearFolk(F) { for (let i = 0; i < F.used.length; i++) F.used[i].length = 0; F.used.length = 0; }
+  function clearFolk(F, all) {
+    for (let i = 0; i < F.k; i++) { F.n[F.used[i]] = 0; if (all) F.cells[F.used[i]].length = 0; }
+    if (all) for (let i = 0; i < 4096; i++) if (F.cells[i] && F.cells[i].length) F.cells[i].length = 0;
+    F.k = 0;
+  }
   function swapFolk() { const t = folkWas; folkWas = folk; folk = t; clearFolk(folk); }
   const folkNear = [];
   function gatherFolk(B, x, z, R) {
-    folkNear.length = 0;
+    let m = 0;
     const i0 = Math.floor((x - R) / FCELL), i1 = Math.floor((x + R) / FCELL), j0 = Math.floor((z - R) / FCELL), j1 = Math.floor((z + R) / FCELL);
     for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
       const q = cell(i, j);
-      let a = folk.cells[q];
-      if (a) for (let k = 0; k < a.length; k++) { const O = a[k]; if (O !== B && Math.abs(O.nx - x) < R && Math.abs(O.nz - z) < R) folkNear.push(O); }
-      a = folkWas.cells[q];
-      if (a) for (let k = 0; k < a.length; k++) { const O = a[k]; if (O !== B && O.noted !== frameNo && Math.abs(O.nx - x) < R && Math.abs(O.nz - z) < R) folkNear.push(O); }
+      let a = folk.cells[q], e = folk.n[q];
+      for (let k = 0; k < e; k++) { const O = a[k]; if (O !== B && Math.abs(O.nx - x) < R && Math.abs(O.nz - z) < R) folkNear[m++] = O; }
+      a = folkWas.cells[q]; e = folkWas.n[q];
+      for (let k = 0; k < e; k++) { const O = a[k]; if (O !== B && O.noted !== frameNo && Math.abs(O.nx - x) < R && Math.abs(O.nz - z) < R) folkNear[m++] = O; }
     }
+    if (folkNear.length !== m) folkNear.length = m;
     return folkNear;
   }
   /** How crowded (x, z) is with other men. */
@@ -224,7 +256,7 @@
   }
 
   const MAXB = 32;
-  const lo = new Float64Array(MAXB), hi = new Float64Array(MAXB), t0s = new Float64Array(MAXB), abreast = new Float64Array(32);
+  const lo = new Float64Array(MAXB), hi = new Float64Array(MAXB), t0s = new Float64Array(MAXB), abreast = new Float64Array(32), beside = new Float64Array(8), laneG = new Float64Array((MAXB * 4 + 2) * 4), laneStones = [], spotStones = [];
 
   /** The sideways shift from his place that takes a runner clear of the hulls he is about to meet. */
   function chooseLane(B, L, hx, hz, fx, fz, sp, mates, nm, F, Q) {
@@ -268,6 +300,20 @@
       const dx = O.nx - hx, dz = O.nz - hz;
       if (Math.abs(dx * fx + dz * fz) <= 1.8) abreast[nAbreast++] = dx * nx + dz * nz;
     }
+    let nM = 0;
+    for (let i = 0; i < nm && i < 4; i++) {
+      const dx = mates[i * 2] - hx, dz = mates[i * 2 + 1] - hz;
+      if (Math.abs(dx * fx + dz * fz) > 1.6) continue;
+      beside[nM++] = dx * nx + dz * nz;
+    }
+    let nS = 0;
+    if (R && R.length) for (let i = 0; i < R.length; i++) {
+      const r = R[i], e = r.r + 0.51, dx = r.x - hx, dz = r.z - hz, a = dx * fx + dz * fz, b = dx * nx + dz * nz;
+      if (a < -e * 1.42 || a > 6 + e * 1.42 || Math.abs(b) > ROAM + e * 1.42) continue;
+      laneStones[nS++] = r;
+    }
+    if (laneStones.length !== nS) laneStones.length = nS;
+    if (nS) laneG.fill(NaN, 0, (m * 4 + 2) * 4);
     for (let pass = 0; pass < 3; pass++) {
       const reach = pass === 0 ? LOOK : pass === 1 ? LOOK * 0.5 : 0.15;
       let best = NaN, cost = 1e9;
@@ -287,15 +333,14 @@
           // Crossing in front of a hull already close costs dearly.
           if (t0s[i] < 0.5 && ((cur <= lo[i] + 0.3 && o >= hi[i]) || (cur >= hi[i] - 0.3 && o <= lo[i]))) k += 8 * (1 - t0s[i]);
         }
-        if (!free) continue;
-        for (let i = 0; i < nm; i++) {
-          const dx = mates[i * 2] - hx, dz = mates[i * 2 + 1] - hz;
-          if (Math.abs(dx * fx + dz * fz) > 1.6) continue;
-          const g = Math.abs(dx * nx + dz * nz - o);
+        if (!free || k >= cost) continue;
+        for (let i = 0; i < nM; i++) {
+          const g = Math.abs(beside[i] - o);
           if (g < APART) k += (APART - g) * 3.5;
         }
-        if (R && R.length) for (let j = 0; j < 4 && k < cost; j++) {
-          const g = D.FPDetour.room(R, hx + fx * j * 2 + nx * o, hz + fz * j * 2 + nz * o, 0.5);
+        if (nS) for (let j = 0; j < 4 && k < cost; j++) {
+          let g = laneG[(c + 2) * 4 + j];
+          if (g !== g) { g = laneG[(c + 2) * 4 + j] = D.FPDetour.room(laneStones, hx + fx * j * 2 + nx * o, hz + fz * j * 2 + nz * o, 0.5); work.stones++; }
           if (g < 0.5) k += 1.5 + 2 * (0.5 - g);
         }
         for (let i = 0; i < nAbreast; i++) {
@@ -319,6 +364,13 @@
     let best = 1e9, found = false, roomiest = -1e9, rx = B.x, rz = B.z;
     gatherFolk(B, hx, hz, ROAM + 2);
     if (apartOn && apartB) D.AirApart.gather(apartB, hx, hz, ROAM + 3);
+    let nS = 0;
+    if (rocks && rocks.length) for (let i = 0; i < rocks.length; i++) {
+      const r = rocks[i], e = r.r + 8.7;
+      if (Math.abs(r.x - hx) > e || Math.abs(r.z - hz) > e) continue;
+      spotStones[nS++] = r;
+    }
+    if (spotStones.length !== nS) spotStones.length = nS;
     for (let ring = 1; ring <= 9; ring++) {
       const r = ring * 0.85;
       if (found && r * 0.8 > best) break;
@@ -328,14 +380,17 @@
         const x = hx + c * r, z = hz + s * r;
         let k = r * 0.8 + hyp(x - B.x, z - B.z) * 0.7;
         if (k >= best) continue;
-        const g = roomIn(L, x, z, true, pad);
-        if (g < pad) {
-          if (!found && g - r * 0.05 > roomiest) { roomiest = g - r * 0.05; rx = x; rz = z; }
-          continue;
+        if (found) { if (crowded(L, x, z, pad)) continue; }
+        else {
+          const g = roomIn(L, x, z, true, pad);
+          if (g < pad) {
+            if (g - r * 0.05 > roomiest) { roomiest = g - r * 0.05; rx = x; rz = z; }
+            continue;
+          }
         }
         apartG = true; k += crowdAt(x, z) * 8; apartG = false;
         if (k >= best) continue;
-        if (rocks && rocks.length && D.FPDetour.room(rocks, x, z, 1) < 0.55) { k += 6; if (k >= best) continue; }
+        if (nS) { work.stones++; if (D.FPDetour.room(spotStones, x, z, 1) < 0.55) { k += 6; if (k >= best) continue; } }
         if (!inside && !open(L, B.x, B.z, x, z, 0.1)) { k += 5; if (k >= best) continue; }
         best = k; B.tx = x; B.tz = z; found = true;
       }
@@ -349,6 +404,17 @@
       B.tx = rx; B.tz = rz;
     }
     return found;
+  }
+
+  /** Whether some hull in L is nearer than pad. */
+  function crowded(L, x, z, pad) {
+    for (let i = 0; i < L.length; i++) {
+      const H = L[i];
+      if (x > H.x1 + pad || x < H.x0 - pad || z > H.z1 + pad || z < H.z0 - pad) continue;
+      work.gaps++;
+      if (gap(H, x, z, true) < pad) return true;
+    }
+    return false;
   }
 
   const rocks = [];
@@ -607,8 +673,8 @@
     }
     // Keep a body's width from other men on the way.
     if (!apartOn && (running || B.go) && here > SKIN && (running || e > 0.8) && (B.go || e > 0.3 || !B.home)) {
-      const a = folkWas.cells[cell(Math.floor(B.x / FCELL), Math.floor(B.z / FCELL))];
-      if (a) for (let i = 0; i < a.length; i++) {
+      const q = cell(Math.floor(B.x / FCELL), Math.floor(B.z / FCELL)), a = folkWas.cells[q], e2 = folkWas.n[q];
+      for (let i = 0; i < e2; i++) {
         const O = a[i];
         if (O === B) continue;
         const dx = B.x - O.x, dz = B.z - O.z;
@@ -813,15 +879,15 @@
       if (stale) gather();
       const fx = x / CELL - Math.floor(x / CELL), fz = z / CELL - Math.floor(z / CELL);
       if (fx < 0.21 || fx > 0.79 || fz < 0.21 || fz > 0.79) return roomIn(around(x, z, 5, rocks), x, z, false, 5);
-      const a = cells[cell(Math.floor(x / CELL), Math.floor(z / CELL))];
-      return a ? roomIn(a, x, z, false, 5) : 5;
+      const q = cell(Math.floor(x / CELL), Math.floor(z / CELL));
+      return filled[q] ? roomIn(cells[q], x, z, false, 5, filled[q]) : 5;
   }
 
   const api = {
-    off: false, PAD, ROAM, LEASH, stats,
+    off: false, PAD, ROAM, LEASH, stats, work,
     /** This frame's hulls and wrecks, as view.js keeps them. */
     frame(g, units, left) {
-      if (g !== game) { clearHulls(); clearFolk(folk); frameNo += 10; }
+      if (g !== game) { clearHulls(); clearFolk(folk, true); frameNo += 10; }
       game = g; views = units; remains = left; stale = true; unseen = false; later.length = 0;
       frameNo++;
       swapFolk();
@@ -867,9 +933,17 @@
     stoneCost(x, z, fx, fz) {
       let k = 0;
       if (stale) gather();
-      for (let i = 0; i < (fx || fz ? 3 : 1); i++) {
+      const e = fx || fz ? 3 : 1;
+      if (e > 1) {
+        const ax = Math.min(x, x + fx * 5) - SKIN - 0.01, bx = Math.max(x, x + fx * 5) + SKIN + 0.01, az = Math.min(z, z + fz * 5) - SKIN - 0.01, bz = Math.max(z, z + fz * 5) + SKIN + 0.01;
+        around((ax + bx) / 2, (az + bz) / 2, Math.max(bx - ax, bz - az) / 2, rocks);
+        work.scans++;
+        if (!rocks.length) return 0;
+      }
+      for (let i = 0; i < e; i++) {
         const px = x + fx * i * 2.5, pz = z + fz * i * 2.5;
-        const g = roomIn(around(px, pz, SKIN, rocks), px, pz, false, SKIN);
+        if (e === 1) { around(px, pz, SKIN, rocks); work.scans++; }
+        const g = roomIn(rocks, px, pz, false, SKIN);
         if (g < SKIN) k += 4 + (SKIN - g) * 2;
       }
       return k;
@@ -925,7 +999,7 @@
       if (D.AirWay) D.AirWay.frame(game);
       for (const h of list) add(h.x, h.z, h.h || 0, h.sp || 0, h.type || 'combatTank', h, h.wreck);
     },
-    leave() { later.length = 0; clearHulls(); clearFolk(folk); clearFolk(folkWas); game = views = remains = null; stale = false; frameNo += 10; apartOn = apartG = false; apartB = null; if (D.AirApart) D.AirApart.clear(); wayOn = false; if (D.AirWay) D.AirWay.leave(); },
+    leave() { later.length = 0; clearHulls(); clearFolk(folk, true); clearFolk(folkWas, true); folkNear.length = 0; laneStones.length = spotStones.length = 0; game = views = remains = null; stale = false; frameNo += 10; apartOn = apartG = false; apartB = null; if (D.AirApart) D.AirApart.clear(); wayOn = false; if (D.AirWay) D.AirWay.leave(); },
     count: () => { if (stale) gather(); return n; },
   };
 

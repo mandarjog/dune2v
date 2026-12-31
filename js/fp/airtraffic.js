@@ -24,26 +24,33 @@
   const cells = new Map(), used = [], list = [], hulks = [];
   let crowd = null, wrecks = new WeakMap(), owner = null;
   const P = { c: 1, s: 0, l: 1, w: 1, r: 1 };
+  let nUsed = 0, met = new Float64Array(320);
+  const work = { sinks: 0, met: 0 };
   const key = (i, j) => (i + 512) * 4096 + (j + 512);
 
   function index(b) {
     const k = key(Math.floor(b.x / CELL), Math.floor(b.z / CELL));
     let a = cells.get(k);
-    if (!a) cells.set(k, (a = []));
-    if (!a.length) used.push(a);
-    a.push(b);
+    if (!a) cells.set(k, (a = { n: 0, l: [] }));
+    if (!a.n) used[nUsed++] = a;
+    a.l[a.n++] = b;
   }
 
   function around(x, z, r, out, self) {
-    out.length = 0;
+    let m = 0;
     const i0 = Math.floor((x - r) / CELL), i1 = Math.floor((x + r) / CELL);
     const j0 = Math.floor((z - r) / CELL), j1 = Math.floor((z + r) / CELL);
     for (let i = i0; i <= i1; i++) {
       for (let j = j0; j <= j1; j++) {
         const a = cells.get(key(i, j));
-        if (a) for (const q of a) if (q !== self && Math.abs(q.x - x) < r && Math.abs(q.z - z) < r) out.push(q);
+        if (!a) continue;
+        for (let k = 0; k < a.n; k++) {
+          const q = a.l[k];
+          if (q !== self && Math.abs(q.x - x) < r && Math.abs(q.z - z) < r) out[m++] = q;
+        }
       }
     }
+    if (out.length !== m) out.length = m;
     return out;
   }
 
@@ -52,7 +59,8 @@
     s.type = type;
     s.hl = s.box.l;
     s.hw = s.box.w;
-    D.Crash.face(s.box, s.heading);
+    const b = s.box;
+    if (b.h !== s.heading) D.Crash.face(b, s.heading);
   }
 
   function probe(s, h, pl, pw) {
@@ -62,7 +70,10 @@
 
   function sunk(x, z, near) {
     let sum = 0;
-    for (const b of near) {
+    for (let i = 0; i < near.length; i++) {
+      const b = near[i], dx = b.x - x, dz = b.z - z, r = P.r + b.box.r;
+      if (dx * dx + dz * dz > r * r) continue;
+      work.sinks++;
       const d = D.Crash.sink(P, x, z, b.box, b.x, b.z);
       if (d > 0) sum += d;
     }
@@ -88,6 +99,7 @@
         // Straight back first, then further round.
         const a = s.heading + Math.PI + ((i + 1) >> 1) * (i % 2 ? 1 : -1) * (Math.PI / 6);
         const x = tx + Math.cos(a) * r, z = tz + Math.sin(a) * r;
+        if (r * 0.5 >= cost) continue;
         const k = sunk(x, z, A.near) * 6 + r * 0.5;
         if (k < cost && clear(free, tx, tz, x, z)) { cost = k; bx = x; bz = z; }
       }
@@ -97,18 +109,19 @@
   }
 
   /** How much traffic stands in the lane `off` meters beside the route. */
-  function laneCost(s, near, tx, tz, dx, dz, off, v) {
-    probe(s, Math.atan2(dz, dx), 0.3, 0.4);
-    const base = Math.min(0, (s.x - tx) * dx + (s.z - tz) * dz) * 0.5;
+  function laneCost(near, tx, tz, dx, dz, off, base, extra, least) {
+    const n = near.length;
     let c = 0;
-    for (let f = 0; f <= LOOK; f += 3.5) {
-      const x = tx + dx * (f + base) - dz * off, z = tz + dz * (f + base) + dx * off, t = f / v;
-      for (const b of near) {
-        // Others are met where their own lane will have carried them.
-        const B = b.lane, k = B ? Math.min(1, t) : 0;
-        const d = D.Crash.sink(P, x, z, b.box, b.x + b.box.c * b.speed * t + (B ? B.px * k : 0), b.z + b.box.s * b.speed * t + (B ? B.pz * k : 0));
-        if (d > 0) c += d * (1.2 - f / (LOOK * 2));
+    for (let j = 0; j <= 4; j++) {
+      const f = j * 3.5, x = tx + dx * (f + base) - dz * off, z = tz + dz * (f + base) + dx * off, w = 1.2 - f / (LOOK * 2);
+      for (let i = 0; i < n; i++) {
+        const b = near[i], q = (j * n + i) * 2, bx = met[q], bz = met[q + 1], ex = bx - x, ez = bz - z, r = P.r + b.box.r;
+        if (ex * ex + ez * ez > r * r) continue;
+        work.sinks++;
+        const d = D.Crash.sink(P, x, z, b.box, bx, bz);
+        if (d > 0) c += d * w;
       }
+      if (c + extra >= least) return c;
     }
     return c;
   }
@@ -119,13 +132,28 @@
     const v = Math.max(4, Math.abs(s.speed), o.top * 0.7);
     const cur = (s.z - tz) * dx - (s.x - tx) * dz;
     // Keeping right on a tie lets two hulls meeting head on choose opposite sides.
-    const cost = (off) => laneCost(s, near, tx, tz, dx, dz, off, v) + Math.abs(off) * (off > 0 ? 0.22 : 0.28) + Math.abs(off - cur) * 0.3;
-    let best = A.lane, least = cost(A.lane) - 1.5;
+    const n = near.length;
+    if (met.length < n * 10) met = new Float64Array(n * 20);
+    for (let j = 0; j <= 4; j++) {
+      const t = (j * 3.5) / v;
+      for (let i = 0; i < n; i++) {
+        // Others are met where their own lane will have carried them.
+        const b = near[i], B = b.lane, k = B ? Math.min(1, t) : 0, q = (j * n + i) * 2;
+        met[q] = b.x + b.box.c * b.speed * t + (B ? B.px * k : 0);
+        met[q + 1] = b.z + b.box.s * b.speed * t + (B ? B.pz * k : 0);
+        work.met++;
+      }
+    }
+    probe(s, Math.atan2(dz, dx), 0.3, 0.4);
+    const base = Math.min(0, (s.x - tx) * dx + (s.z - tz) * dz) * 0.5;
+    let best = A.lane, least = laneCost(near, tx, tz, dx, dz, A.lane, base, 0, Infinity) + Math.abs(A.lane) * (A.lane > 0 ? 0.22 : 0.28) + Math.abs(A.lane - cur) * 0.3 - 1.5;
     if (least <= -0.5 && A.keep > 0) return;
     for (let i = -3; i <= 3; i++) {
       const off = (i * LANE) / 3;
       if (Math.abs(off - A.lane) < 0.1 || (off * A.lane < 0 && A.keep > 0)) continue;
-      const c = cost(off);
+      const e0 = Math.abs(off) * (off > 0 ? 0.22 : 0.28), e1 = Math.abs(off - cur) * 0.3;
+      if (e0 + e1 >= least + 1e-9) continue;
+      const c = laneCost(near, tx, tz, dx, dz, off, base, e0 + e1, least + 1e-9) + e0 + e1;
       if (c < least && clear(o.free, tx, tz, tx - dz * off + dx * 6, tz + dx * off + dz * 6)) { least = c; best = off; }
     }
     if (best !== A.lane) { A.lane = best; A.keep = KEEP; }
@@ -137,8 +165,12 @@
     /** A hull left standing inside another rolls clear along its own tracks. */
     ease(s, o, dt) {
       const c = s.box.c, n = s.box.s;
-      for (const b of s.near) {
+      for (let i = 0; i < s.near.length; i++) {
+        const b = s.near[i];
         if (b.wreck) continue;
+        const dx = b.x - s.x, dz = b.z - s.z, r = s.box.r + b.box.r;
+        if (dx * dx + dz * dz > r * r) continue;
+        work.sinks++;
         const deep = D.Crash.sink(s.box, s.x, s.z, b.box, b.x, b.z);
         if (deep <= 0.2) continue;
         const along = c * D.Crash.hit.nx + n * D.Crash.hit.ny;
@@ -152,7 +184,7 @@
   };
 
   const api = {
-    off: false,
+    off: false, work,
     LEASH,
 
     /** Gather this frame's hulls and wrecks before any of them moves. */
@@ -165,16 +197,22 @@
         crowd = D.FPDrive.crowd({ hit: () => 0, air: rules });
         wrecks = new WeakMap();
         cells.clear();
-        used.length = 0;
+        used.length = nUsed = 0;
       }
-      for (const a of used) a.length = 0;
-      used.length = list.length = hulks.length = 0;
+      for (let i = 0; i < nUsed; i++) {
+        const a = used[i];
+        for (let k = 0; k < a.n; k++) a.l[k] = null;
+        a.n = 0;
+      }
+      nUsed = 0;
+      let nl = 0, nh = 0;
       for (const v of units.values()) {
         if (!v.drive || !v.u || (!ghost && v.drive.airHide)) continue;
         fit(v.drive, v.u.type);
-        list.push(v.drive);
+        list[nl++] = v.drive;
         index(v.drive);
       }
+      if (list.length !== nl) list.length = nl;
       for (const r of remains || []) {
         const v = r.v;
         if (r.man || r.sink > 0.35 || !v || !v.u || (!ghost && r.airClear)) continue;
@@ -186,9 +224,10 @@
           h.c = h.box.c; h.n = h.box.s;
           wrecks.set(r, h);
         }
-        hulks.push(h);
+        hulks[nh++] = h;
         index(h);
       }
+      if (hulks.length !== nh) hulks.length = nh;
       crowd.hulks = hulks;
       crowd.update(list);
     },

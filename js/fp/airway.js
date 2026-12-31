@@ -38,7 +38,7 @@
 
   function clear() {
     for (const B of men) B.wy = null;
-    men.clear(); L.length = 0;
+    men.clear(); L.length = 0; stones.length = row.length = seg.length = 0;
     game = map = null; tick = 0; plans = 0; live = false; K = null;
   }
   function fail(e) {
@@ -91,55 +91,115 @@
   const ci = (x) => clamp(Math.round((x - gx0) / S), 0, N - 1), cj = (z) => clamp(Math.round((z - gz0) / S), 0, N - 1);
   const walkable = (x, z) => !map || !D.Map || !D.Map.isWalkable || D.Map.isWalkable(map, Math.floor(x / 10), Math.floor(z / 10));
 
+  const XS = new Float64Array(N), ZS = new Float64Array(N), TI = new Int16Array(N), TJ = new Int16Array(N);
+  const CI = new Uint8Array(NN), CJ = new Uint8Array(NN), stony = new Uint8Array(NN), stones = [], row = [], seg = [];
+  const wt = new Float64Array(NN), heur = new Float64Array(NN), back = new Uint8Array(8);
+  const SA = new Int16Array(N * 4), SB = new Int16Array(N * 4);
+  for (let c = 0; c < NN; c++) { CI[c] = (c / N) | 0; CJ[c] = c % N; }
+  const UNSEEN = Math.fround(1e9), work = { gaps: 0, stones: 0, pens: 0, relax: 0 };
+  const copy = (A) => { for (let i = 0; i < A.length; i++) L[i] = A[i]; if (L.length !== A.length) L.length = A.length; };
+
   function grid(B, W, cx, cz, hx, hz, R) {
     gx0 = cx - MID * S; gz0 = cz - MID * S;
     room.fill(2); cost.fill(0); folk.fill(0); old.fill(0); shut.fill(0); g.fill(1e9); from.fill(-1);
-    const lead = 0.4;
+    for (let i = 0; i < N; i++) { XS[i] = gx0 + i * S; ZS[i] = gz0 + i * S; }
+    const lead = 0.4, gap = K.gap;
     for (let k = 0; k < L.length; k++) {
-      const H = L[k], st = still(H);
-      const i0 = ci(H.x0 - 1), i1 = ci(H.x1 + 1), j0 = cj(H.z0 - 1), j1 = cj(H.z1 + 1);
+      const H = L[k];
       if (H.x1 + 2 < gx0 || H.z1 + 2 < gz0 || H.x0 - 2 > gx0 + N * S || H.z0 - 2 > gz0 + N * S) continue;
+      const st = still(H), i0 = ci(H.x0 - 1), i1 = ci(H.x1 + 1), j0 = cj(H.z0 - 1), j1 = cj(H.z1 + 1);
+      // Outside these bounds the hull is farther off than any room kept, and its way ahead is clear.
+      const lx = H.vx * lead, lz = H.vz * lead, ex = H.bx + 2.01, ez = H.bz + 2.01;
+      const ax = H.x - ex + (st || lx > 0 ? 0 : lx), bx = H.x + ex + (st || lx < 0 ? 0 : lx);
+      const az = H.z - ez + (st || lz > 0 ? 0 : lz), bz = H.z + ez + (st || lz < 0 ? 0 : lz);
+      const sx0 = H.x0 - 0.51, sx1 = H.x1 + 0.51, sz0 = H.z0 - 0.51, sz1 = H.z1 + 0.51;
+      const x1 = H.x - ex, x2 = H.x + ex, z1 = H.z - ez, z2 = H.z + ez;
       for (let i = i0; i <= i1; i++) {
-        const x = gx0 + i * S;
-        for (let j = j0; j <= j1; j++) {
-          const z = gz0 + j * S, c = i * N + j;
-          let d = K.gap(H, x, z, false);
-          if (!st) {
-            const d2 = K.gap(H, x - H.vx * lead, z - H.vz * lead, false);
-            if (d2 < d) d = d2;
-            if (K.gap(H, x, z, true) < 0.5) cost[c] += 1.5;
+        const x = XS[i], inX = x >= ax && x <= bx, swX = !st && x >= sx0 && x <= sx1;
+        if (!inX && !swX) continue;
+        const nowX = x >= x1 && x <= x2, nextX = !st && x - lx >= x1 - 0.01 && x - lx <= x2 + 0.01;
+        if (st) {
+          for (let j = j0; j <= j1; j++) {
+            const z = ZS[j];
+            if (z < z1 || z > z2) continue;
+            const c = i * N + j, d = gap(H, x, z, false);
+            work.gaps++;
+            if (d < room[c]) room[c] = d;
           }
+          continue;
+        }
+        for (let j = j0; j <= j1; j++) {
+          const z = ZS[j], c = i * N + j;
+          let d = 1e9;
+          if (nowX && z >= z1 && z <= z2) { d = gap(H, x, z, false); work.gaps++; }
+          if (nextX && z - lz >= z1 - 0.01 && z - lz <= z2 + 0.01) {
+            const d2 = gap(H, x - lx, z - lz, false);
+            work.gaps++;
+            if (d2 < d) d = d2;
+          }
+          if (swX && z >= sz0 && z <= sz1) { work.gaps++; if (gap(H, x, z, true) < 0.5) cost[c] += 1.5; }
           if (d < room[c]) room[c] = d;
         }
       }
     }
+    const far = hyp(B.x - hx, B.z - hz), most = Math.max(HOLD - 0.5, far + 0.5);
+    let any = false, ns = 0;
     if (R && R.length) {
-      let any = false;
-      for (let k = 0; k < R.length && !any; k++) { const r = R[k]; any = !r.off && Math.abs(r.x - cx) < 13 + r.r && Math.abs(r.z - cz) < 13 + r.r; }
-      if (any) {
-        for (let c = 0; c < NN; c++) {
-          if (room[c] < WALL) continue;
-          const x = gx0 + ((c / N) | 0) * S, z = gz0 + (c % N) * S;
-          const d = D.FPDetour.room(R, x, z, 1);
+      const ax = Math.min(gx0, B.x), bx = Math.max(XS[N - 1], B.x), az = Math.min(gz0, B.z), bz = Math.max(ZS[N - 1], B.z);
+      for (let k = 0; k < R.length; k++) {
+        const r = R[k], e = r.r + 1.01;
+        if (!any) any = !r.off && Math.abs(r.x - cx) < 13 + r.r && Math.abs(r.z - cz) < 13 + r.r;
+        if (r.x + e >= ax && r.x - e <= bx && r.z + e >= az && r.z - e <= bz) stones[ns++] = r;
+      }
+    }
+    if (stones.length !== ns) stones.length = ns;
+    if (ns && any) {
+      stony.fill(0);
+      for (let k = 0; k < stones.length; k++) {
+        const r = stones[k], e = r.r + 0.91;
+        const i0 = ci(r.x - e - 0.5), i1 = ci(r.x + e + 0.5), j0 = cj(r.z - e - 0.5), j1 = cj(r.z + e + 0.5);
+        for (let i = i0; i <= i1; i++) {
+          if (Math.abs(XS[i] - r.x) > e) continue;
+          for (let j = j0; j <= j1; j++) if (Math.abs(ZS[j] - r.z) <= e) stony[i * N + j] = 1;
+        }
+      }
+      for (let i = 0; i < N; i++) {
+        const x = XS[i];
+        let m = 0;
+        for (let k = 0; k < stones.length; k++) {
+          const r = stones[k], dx = x - r.x, e = r.r + 1;
+          if (dx > e || dx < -e) continue;
+          row[m++] = r;
+        }
+        if (!m) continue;
+        if (row.length !== m) row.length = m;
+        for (let j = 0; j < N; j++) {
+          const c = i * N + j;
+          if (!stony[c] || room[c] < WALL) continue;
+          const d = D.FPDetour.room(row, x, ZS[j], 1);
+          work.stones++;
           if (d < 0.55) cost[c] += 6 + (0.55 - d) * 10;
           else if (d < 0.9) cost[c] += 0.7;
         }
       }
     }
-    const far = hyp(B.x - hx, B.z - hz), most = Math.max(HOLD - 0.5, far + 0.5);
     const onGround = walkable(B.x, B.z);
     if (onGround) {
       t0x = Math.floor(gx0 / 10); t0z = Math.floor(gz0 / 10);
       for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) tiles[i * 4 + j] = walkable((t0x + i) * 10 + 5, (t0z + j) * 10 + 5) ? 1 : 0;
+      for (let i = 0; i < N; i++) { TI[i] = (Math.floor(XS[i] / 10) - t0x) * 4; TJ[i] = Math.floor(ZS[i] / 10) - t0z; }
     }
-    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
-      const c = i * N + j, x = gx0 + i * S, z = gz0 + j * S;
-      if (room[c] < WALL) continue;
-      const d = hyp(x - hx, z - hz);
-      if (d > most) { room[c] = -1; continue; }
-      if (room[c] < 0.95) cost[c] += (0.95 - room[c]) * 1.5;
-      if (d > 6) cost[c] += (d - 6) * 0.25;
-      if (onGround && !tiles[(Math.floor(x / 10) - t0x) * 4 + Math.floor(z / 10) - t0z]) cost[c] += 6;
+    for (let i = 0; i < N; i++) {
+      const x = XS[i] - hx, ti = TI[i];
+      for (let j = 0; j < N; j++) {
+        const c = i * N + j;
+        if (room[c] < WALL) continue;
+        const d = hyp(x, ZS[j] - hz);
+        if (d > most) { room[c] = -1; continue; }
+        if (room[c] < 0.95) cost[c] += (0.95 - room[c]) * 1.5;
+        if (d > 6) cost[c] += (d - 6) * 0.25;
+        if (onGround && !tiles[ti + TJ[j]]) cost[c] += 6;
+      }
     }
     const AP = B.ap && D.AirApart && D.AirApart.live() ? D.AirApart.gather(B, cx, cz, 12) : null, F = AP ? null : K.folk(B, cx, cz, 12);
     if (AP) {
@@ -171,9 +231,12 @@
   function stamp(x, z, r, w) {
     if (x + r < gx0 || z + r < gz0 || x - r > gx0 + N * S || z - r > gz0 + N * S) return;
     const i0 = ci(x - r), i1 = ci(x + r), j0 = cj(z - r), j1 = cj(z + r);
-    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
-      const d = hyp(gx0 + i * S - x, gz0 + j * S - z);
-      if (d < r) folk[i * N + j] += (r - d) * w;
+    for (let i = i0; i <= i1; i++) {
+      const a = XS[i] - x;
+      for (let j = j0; j <= j1; j++) {
+        const d = hyp(a, ZS[j] - z);
+        if (d < r) folk[i * N + j] += (r - d) * w;
+      }
     }
   }
 
@@ -196,10 +259,19 @@
     }
     return true;
   }
-  function openRocks(R, x0, z0, x1, z1) {
+  function openRocks(R, x0, z0, x1, z1, at0) {
     if (!R || !R.length) return true;
-    const n = Math.ceil(hyp(x1 - x0, z1 - z0) / 0.6), d0 = Math.min(0.55, D.FPDetour.room(R, x0, z0, 1));
-    for (let i = 1; i <= n; i++) if (D.FPDetour.room(R, x0 + ((x1 - x0) * i) / n, z0 + ((z1 - z0) * i) / n, 0.6) < d0) return false;
+    const ax = x0 < x1 ? x0 : x1, bx = x0 < x1 ? x1 : x0, az = z0 < z1 ? z0 : z1, bz = z0 < z1 ? z1 : z0;
+    let m = 0;
+    for (let i = 0; i < R.length; i++) {
+      const r = R[i], e = r.r + 0.61;
+      if (r.x + e < ax || r.x - e > bx || r.z + e < az || r.z - e > bz) continue;
+      seg[m++] = r;
+    }
+    if (!m) return true;
+    if (seg.length !== m) seg.length = m;
+    const n = Math.ceil(hyp(x1 - x0, z1 - z0) / 0.6), d0 = at0 !== undefined ? at0 : Math.min(0.55, D.FPDetour.room(R, x0, z0, 1));
+    for (let i = 1; i <= n; i++) if (D.FPDetour.room(seg, x0 + ((x1 - x0) * i) / n, z0 + ((z1 - z0) * i) / n, 0.6) < d0) return false;
     return true;
   }
 
@@ -216,25 +288,11 @@
     }
     if (sd > 1e8) return false;
     const far0 = hyp(B.x - hx, B.z - hz), cur = -(B.x - hx) * fz + (B.z - hz) * fx, a0 = (B.x - hx) * fx + (B.z - hz) * fz, least = Math.max(a0 + 1.5, Math.min(2.5, a0 + 5));
-    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
-      const c = i * N + j;
-      if (room[c] < WALL) continue;
-      const x = gx0 + i * S - hx, z = gz0 + j * S - hz;
-      if (running) {
-        const a = x * fx + z * fz, l = -x * fz + z * fx;
-        if (a < least || Math.abs(l) > 8.5) { pen[c] = 1e6; continue; }
-        let p = Math.abs(l) * 0.6 + (a < ahead ? (ahead - a) * 1.8 : (a - ahead) * 0.5) + folk[c] * 2 + cost[c] * 0.5;
-        if (l * B.lean < 0) p += 0.1;
-        if (W.on && W.age < 1 && Math.abs(W.side - l) > 3) p += 1.5;
-        if (l * cur < 0 && Math.abs(cur) > 1) p += W.on ? 2 : 1;
-        if (room[c] < 0.7) p += 0.6;
-        if (shutAhead(c, fx, fz)) p += 4;
-        if (old[c]) p -= 3;
-        pen[c] = p;
-      } else pen[c] = hyp(x + hx - tx, z + hz - tz) * 2.2 + folk[c] * 4 + cost[c] * 0.5 + (room[c] < 0.7 ? 0.8 : 0);
-    }
     const gx = running ? hx + fx * ahead : tx, gz = running ? hz + fz * ahead : tz;
     const hk = 1;
+    for (let q = 0; q < 8; q++) back[q] = running && DX[q] * fx + DZ[q] * fz < -0.4 ? 1 : 0;
+    if (running) for (let i = 0; i < N; i++) for (let k = 1; k <= 4; k++) { SA[i * 4 + k - 1] = Math.round(i + fx * k); SB[i * 4 + k - 1] = Math.round(i + fz * k); }
+    const young = W.on && W.age < 1, cross = Math.abs(cur) > 1, crossP = W.on ? 2 : 1;
     g[s] = sd; push(s, sd);
     let best = 1e9, pick = -1;
     while (hn > 0) {
@@ -242,23 +300,44 @@
       const c = pop();
       if (shut[c]) continue;
       shut[c] = 1;
-      const k = g[c] + pen[c];
+      const i = CI[c], j = CJ[c];
+      // What it costs to end here, worked out only for the cells the search reaches.
+      const x = XS[i] - hx, z = ZS[j] - hz;
+      work.pens++;
+      if (running) {
+        const a = x * fx + z * fz, l = -x * fz + z * fx;
+        if (a < least || Math.abs(l) > 8.5) pen[c] = 1e6;
+        else {
+          let p = Math.abs(l) * 0.6 + (a < ahead ? (ahead - a) * 1.8 : (a - ahead) * 0.5) + folk[c] * 2 + cost[c] * 0.5;
+          if (l * B.lean < 0) p += 0.1;
+          if (young && Math.abs(W.side - l) > 3) p += 1.5;
+          if (l * cur < 0 && cross) p += crossP;
+          if (room[c] < 0.7) p += 0.6;
+          if (shutAhead(i, j)) p += 4;
+          if (old[c]) p -= 3;
+          pen[c] = p;
+        }
+      } else pen[c] = hyp(x + hx - tx, z + hz - tz) * 2.2 + folk[c] * 4 + cost[c] * 0.5 + (room[c] < 0.7 ? 0.8 : 0);
+      const gc = g[c], k = gc + pen[c];
       if (k < best && pen[c] < 1e5) { best = k; pick = c; }
-      const i = (c / N) | 0, j = c % N;
       for (let q = 0; q < 8; q++) {
         const a = i + DX[q], b = j + DZ[q];
         if (a < 0 || b < 0 || a >= N || b >= N) continue;
         const e = a * N + b;
         if (shut[e] || room[e] < WALL) continue;
         if (q > 3 && (room[a * N + j] < WALL - 0.1 || room[i * N + b] < WALL - 0.1)) continue;
-        let w = 1 + cost[e] + (folk[e] > 1.5 ? 1.5 : folk[e]);
-        if (old[e]) w -= 0.4;
-        if (running && DX[q] * fx + DZ[q] * fz < -0.4) w += 1.5;
-        const ng = g[c] + w * S * (q > 3 ? 1.414 : 1);
-        if (running && ng > 2) { const t = ng * 0.3, dd = hyp(gx0 + a * S - hx - fx * t, gz0 + b * S - hz - fz * t); if (dd > HOLD - 0.3 && dd > far0 + 0.3) continue; }
+        if (g[e] === UNSEEN) {
+          let w0 = 1 + cost[e] + (folk[e] > 1.5 ? 1.5 : folk[e]);
+          if (old[e]) w0 -= 0.4;
+          wt[e] = w0;
+          heur[e] = hyp(XS[a] - gx, ZS[b] - gz) * hk;
+        }
+        const w = back[q] ? wt[e] + 1.5 : wt[e];
+        const ng = gc + w * S * (q > 3 ? 1.414 : 1);
         if (ng >= g[e]) continue;
+        if (running && ng > 2) { work.relax++; const t = ng * 0.3, dd = hyp(XS[a] - hx - fx * t, ZS[b] - hz - fz * t); if (dd > HOLD - 0.3 && dd > far0 + 0.3) continue; }
         g[e] = ng; from[e] = c;
-        push(e, ng + hyp(gx0 + a * S - gx, gz0 + b * S - gz) * hk);
+        push(e, ng + heur[e]);
       }
     }
     if (pick < 0) return false;
@@ -266,16 +345,18 @@
     for (let c = pick; c >= 0; c = from[c]) chain[n++] = c;
     // Pull the way straight.
     let x = B.x, z = B.z, k = n - 1;
+    const st = R && R.length && stones.length > 0;
     W.n = 0; W.i = 0;
     while (k >= 0 && W.n < MAXW) {
       let m = k;
+      const d0 = st && m > 0 ? Math.min(0.55, D.FPDetour.room(stones, x, z, 1)) : 0.55;
       while (m > 0) {
-        const e = chain[m - 1], ex = gx0 + ((e / N) | 0) * S, ez = gz0 + (e % N) * S;
-        if (!open(x, z, ex, ez, 0.4, false) || !openRocks(R, x, z, ex, ez) || !clearCells(x, z, ex, ez)) break;
+        const e = chain[m - 1], ex = XS[CI[e]], ez = ZS[CJ[e]];
+        if (!open(x, z, ex, ez, 0.4, false) || !clearCells(x, z, ex, ez) || (st && !openRocks(stones, x, z, ex, ez, d0))) break;
         m--;
       }
       const e = chain[m];
-      x = gx0 + ((e / N) | 0) * S; z = gz0 + (e % N) * S;
+      x = XS[CI[e]]; z = ZS[CJ[e]];
       W.px[W.n] = x; W.pz[W.n] = z; W.n++;
       k = m - 1;
     }
@@ -283,10 +364,9 @@
     return W.n > 0;
   }
   /** Whether the way on from cell c is shut. */
-  function shutAhead(c, fx, fz) {
-    const i = (c / N) | 0, j = c % N;
-    for (let k = 1; k <= 4; k++) {
-      const a = Math.round(i + fx * k), b = Math.round(j + fz * k);
+  function shutAhead(i, j) {
+    for (let k = 0; k < 4; k++) {
+      const a = SA[i * 4 + k], b = SB[j * 4 + k];
       if (a < 0 || b < 0 || a >= N || b >= N) return false;
       const e = a * N + b;
       if (room[e] < WALL && room[e] !== -1) return true;
@@ -368,15 +448,13 @@
     W.flee = false;
     const fx = running ? vx / sp : 0, fz = running ? vz / sp : 0;
     if (B.soft > 0 && running && far < 10.5 && W.none <= 0 && W.cut > 0) {
-      L.length = 0;
-      for (let i = 0; i < near.length; i++) L.push(near[i]);
+      copy(near);
       if (!open(B.x, B.z, B.x + B.vx * 0.3, B.z + B.vz * 0.3, 0.2, true)) W.cut = 0;
     }
     if (B.soft > 0 && (W.cut > 0 || far > 10.5)) { return false; }
     if (W.on) {
       W.age += dt; W.look -= dt; W.check -= dt;
-      L.length = 0;
-      for (let i = 0; i < near.length; i++) L.push(near[i]);
+      copy(near);
       if (running && W.fx * fx + W.fz * fz < 0.85) { W.wait = 0; W.keep = 2; }
       if (!running && hyp(W.tx - tx, W.tz - tz) > 0.8) W.wait = 0;
       if (W.check <= 0) {
@@ -401,8 +479,7 @@
     } else {
       if (W.rest > 0 || W.none > 0) return false;
       W.rest = 0.06;
-      L.length = 0;
-      for (let i = 0; i < near.length; i++) L.push(near[i]);
+      copy(near);
       let need;
       if (running) {
         const ax = tx + vx * 1.1, az = tz + vz * 1.1;
@@ -556,8 +633,7 @@
     if (!W) { return false; }
     if (!W.on && near && far < HOLD - 0.4 && B.running && K) {
       // Nothing stands between him and his place: he catches up without being let through.
-      L.length = 0;
-      for (let i = 0; i < near.length; i++) L.push(near[i]);
+      copy(near);
       if (K.room(L, B.x, B.z, false, 1) > 0.02 && K.room(L, hx, hz, false, 1) > 0.4 && open(B.x, B.z, hx, hz, 0.3, false)) { stats.held++; return true; }
     }
     if (W.on && W.age < 5 && (far < HOLD - 0.2 || (far < HOLD && (B.x - hx) * B.vx + (B.z - hz) * B.vz < 0.7 * far * hyp(B.vx, B.vz)))) { stats.held++; return true; }
@@ -614,7 +690,7 @@
   }
 
   const api = (D.AirWay = {
-    off: false, quiet: false, out,
+    off: false, quiet: false, out, work,
     frame(gm) { try { return frame(gm); } catch (e) { fail(e); return false; } },
     live: () => live && !api.off && !broken,
     steer(B, near, hx, hz, vx, vz, sp, running, tx, tz, here, dt, F, Q, M) {
