@@ -1939,7 +1939,7 @@
     if (F.mix < 1) F.mix = Math.min(1, F.mix + dt / (0.75 / F.pace));
     const spin = runs || down || (D.FPAbout && D.FPAbout.stepping(m)) ? 0 : Math.abs(m.spin);
     const steps = shel && !runs ? D.FPCover.stepping(m) : m.cl && m.cl.go && !runs && lineOn() ? D.FPClearLine.stepping(m) : 0;
-    const tread0 = steps > 0 && D.FPAbout && D.FPAbout.stepping(m) && lineOn() && D.FPClearLine.sidling(m) ? 0 : steps;
+    const tread0 = steps > 0 && D.FPAbout && D.FPAbout.stepping(m) && ((lineOn() && D.FPClearLine.sidling(m)) || (D.FPAbout.steps && D.FPAbout.steps(m))) ? 0 : steps;
     F.tread = toward(F.tread, Math.max(ease((spin - 0.8) / 2), tread0), dt * 6);
     if (F.tread > 0) { F.trod = (F.trod + dt * (9 + Math.min(Math.max(spin, steps * 3), 6) * 1.5)) % TAU; if (spin > 0.5) F.trodWay += (Math.sign(m.spin) - F.trodWay) * Math.min(1, dt * 10); }
 
