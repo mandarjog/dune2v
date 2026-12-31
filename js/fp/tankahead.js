@@ -318,6 +318,7 @@
       warm(new THREE.Mesh(A.ringGeo, A.ringMat), { bare: true });
     });
     if (D.FPSlabWear) add('slab wear', () => { try { D.FPSlabWear.prepare(); } catch (e) { fail(e, { chore: 'slab wear' }); try { D.FPSlabWear.drop(); } catch (e2) { /* the walls link without it */ } } });
+    if (D.FPUsed) add('used looks', () => { try { D.FPUsed.prepare(J.game); } catch (e) { fail(e, { chore: 'used looks' }); try { D.FPUsed.drop(); } catch (e2) { /* the walls link without it */ } } });
     if (D.FPExhaust) add('exhaust', () => { try { for (const o of D.FPExhaust.prepare(S.fx && S.fx.group)) queue(o, { bare: true }); } catch (e) { fail(e, { chore: 'exhaust' }); try { D.FPExhaust.drop(e); } catch (e2) { /* exhaust stays as it was */ } } });
     if (D.FPSparks) add('sparks', () => { try { for (const o of D.FPSparks.prepare(S.fx && S.fx.group)) queue(o, { bare: true }); } catch (e) { fail(e, { chore: 'sparks' }); try { D.FPSparks.drop(e); } catch (e2) { /* sparks stay as they were */ } } });
     const types = new Set();
@@ -476,10 +477,12 @@
     const { S, game } = J, THREE = S.THREE, me = D.Game.me(game), out = [];
     const list = (game.buildings || []).filter((b) => b.hp > 0 && b.type !== 'concrete').sort((a, b) => (b.owner === me) - (a.owner === me));
     let sites = 0;
+    const used = (b, was) => { try { return D.FPUsed ? D.FPUsed.key(b, was) : was; } catch (e) { return was; } };
+    if (D.FPUsed) try { D.FPUsed.know(game); } catch (e) { /* the old fittings stay */ }
     for (const b of list) {
       if (b.buildProgress < 1) {
         if (sites++ >= SITES || !D.FPSite || !D.FPSite.prepare || !D.FPForesee.site) continue;
-        const k = 's:' + b.owner + ':' + b.type + ':' + (b.id % 3);
+        const k = 's:' + b.owner + ':' + b.type + ':' + used(b, b.id % 3);
         if (built.has(k)) continue;
         out.push(chore('site', (ms) => {
           if (!built.has(k) && !D.FPForesee.site(THREE, b.type, b.owner, b.id, ms)) return false;
@@ -489,7 +492,7 @@
         }));
         continue;
       }
-      const k = 'b:' + b.owner + ':' + b.type + ':' + ((b.id * 7 + 1) % 3);
+      const k = 'b:' + b.owner + ':' + b.type + ':' + used(b, (b.id * 7 + 1) % 3);
       if (built.has(k) || out.some((c) => c.key === k)) continue;
       let numbered = false;
       const c = chore('fittings', (ms) => {

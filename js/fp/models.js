@@ -1064,7 +1064,8 @@
     };
     m.customProgramCacheKey = () => 'surf-' + name;
     if (D.FPSlabWear) D.FPSlabWear.sources[name] = () => groundSurface(name, o);
-    groundOnly(m, () => { const G = D.FPSlabWear ? D.FPSlabWear.surface(groundSurface(name, o), name) : groundSurface(name, o); return D.FPDrench ? D.FPDrench.building(G, kind) : G; });
+    if (D.FPUsed) D.FPUsed.sources[name] = () => (D.FPSlabWear ? D.FPSlabWear.surface(groundSurface(name, o), name) : groundSurface(name, o));
+    groundOnly(m, () => { let G = D.FPSlabWear ? D.FPSlabWear.surface(groundSurface(name, o), name) : groundSurface(name, o); if (D.FPUsed) try { G = D.FPUsed.surface(G, name, m); } catch (e) { /* as it was */ } return D.FPDrench ? D.FPDrench.building(G, kind) : G; });
     mats[name] = m;
     return m;
   }

@@ -431,14 +431,14 @@
     }
   }
 
-  function dressBlock(K, L, C, B, R, style, marks) {
+  function dressBlock(K, L, C, B, R, style, marks, own) {
     const { x, z, bw, bh, bd } = B, top = BASE + bh, low = bh < 4.5;
     const others = L.blocks.filter((q) => q !== B);
     const inside = (p, m) => others.some((q) => Math.abs(p[0] - q.x) < q.bw / 2 + m && Math.abs(p[2] - q.z) < q.bd / 2 + m && p[1] < BASE + q.bh + 0.6) ||
       L.silos.some((q) => Math.hypot(p[0] - q.x, p[2] - q.z) < q.r + m) ||
       (!!L.crane && Math.abs(p[0] - L.crane.x) < 0.9 + m && Math.abs(p[2] - L.crane.z) < 0.9 + m);
     const cladLo = BASE + bh * 0.47, cladHi = BASE + bh * 0.77;
-    const shade = [C.clad, C.cream, C.grey][style % 3], pipeC = [C.galv, C.olive, C.grey][style % 3], boxC = [C.olive, C.grey, C.cream][(style + 1) % 3];
+    const shade = own ? own.shade : [C.clad, C.cream, C.grey][style % 3], pipeC = [C.galv, C.olive, C.grey][style % 3], boxC = [C.olive, C.grey, C.cream][(style + 1) % 3];
 
     // Cornice: a coping thrown out over the parapet on a corbelled course.
     const cy = top + 0.5;
@@ -493,6 +493,10 @@
         }
       }
 
+      if (own) for (let i = 1; i < F.n; i++) {
+        const u = -F.len / 2 + i * F.bay;
+        if (open(u, 0.4) && room > 0.9 && !hits(u - 0.3, u + 0.3, 0, 20)) own.pier(K, W, u, top, i, f);
+      }
       let last = -1;
       F.bays.forEach((b, i) => {
         const u = b.u, half = clear / 2 - (i === 0 || i === F.n - 1 ? 0.3 : 0.05);
@@ -513,6 +517,7 @@
           const r = R();
           let st = style === 0 ? (r < 0.75 ? 0 : 2) : style === 1 ? (r < 0.7 ? 1 : 0) : r < 0.55 ? 3 : r < 0.8 ? 1 : 2;
           if (low) st = r < 0.6 ? (style === 1 ? 3 : 0) : 2;
+          if (own) st = own.win(r);
           if (b.door && st === 1) st = 0;
           if (hits(u - b.ww / 2 - 0.3, u + b.ww / 2 + 0.3, y - 0.6, y + 0.66)) continue;
           window_(W, C, u, y, b.ww, st, room, shade);
@@ -527,6 +532,7 @@
         const y0 = BASE + 1.0, y1 = inRun ? runY - 0.55 : cladLo - 0.2, span = y1 - y0;
         const lu = u, lw = half * 2;
         if (low) {
+          if (own && room > 1.3) { own.bay(K, W, b, u, half, top, R, hits); return; }
           if (room > 1.1 && R() < 0.45 && !hits(u - 1, u + 1, 0, 3)) {
             // Transformer or junction box standing off the plinth.
             const s = R() < 0.5 ? -1 : 1, cu = u + s * (half - 0.6);
@@ -835,12 +841,12 @@
   let shared = null;
   /** What js/fp/works.js builds with. */
   function worksKit() {
-    return shared || (shared = { THREE, BASE, Kit, sub, add, cross, dot, unit, UP, wallFrame, louvre, cabinet, valve, manifold, bottles, stores, ladder, window_, rng });
+    return shared || (shared = { THREE, BASE, Kit, duct, sub, add, cross, dot, unit, UP, wallFrame, louvre, cabinet, valve, manifold, bottles, stores, ladder, window_, rng });
   }
 
   function build(L, variant, spots) {
     const t0 = performance.now();
-    const job = ahead && ahead.L === L && ahead.k === variant ? ahead.job : building(L, variant, spots);
+    const job = ahead && ahead.L === L && ahead.k === variant ? ahead.job : jobOf(L, variant, spots);
     if (ahead && job === ahead.job) ahead = null;
     let s;
     do s = job.next(); while (!s.done);
@@ -851,16 +857,20 @@
   let ahead = null; // fittings being laid out ahead of need: { L, k, job }
   function* building(L, variant, spots) {
     const C = paints(L), K = new Kit(L);
+    const own = variant >= VARIANTS ? D.FPUsed.kit(worksKit(), L, C, variant) : null;
     let hsh = 7; for (const ch of L.type) hsh = (hsh * 31 + ch.charCodeAt(0)) % 9973;
     const R = rng(hsh * 13 + variant * 101 + 1), style = (hsh + variant) % 3;
     const marks = (spots || []).map((s) => { const e = s.m.elements; return { p: [e[12], e[13], e[14]], n: [e[8], 0, e[10]], hw: Math.max(s.w, 1.3) / 2 + 0.4, hh: s.h * 0.75 + 0.3 }; });
-    for (const B of L.blocks) { dressBlock(K, L, C, B, R, style, marks); yield; }
+    for (const B of L.blocks) { dressBlock(K, L, C, B, R, style, marks, own); yield; }
+    if (own) yield* own.fit(K, marks, R);
     if (L.gate) dressGate(K, L, C, marks);
     if (L.crane) craneMast(K, C, L.crane);
     yield;
-    for (const S of L.silos) { dressSilo(K, L, C, S, R, marks); yield; }
-    for (const S of L.stacks) dressStack(K, L, C, S);
-    for (const F of L.funnels) dressFunnel(K, L, C, F);
+    if (!own) {
+      for (const S of L.silos) { dressSilo(K, L, C, S, R, marks); yield; }
+      for (const S of L.stacks) dressStack(K, L, C, S);
+      for (const F of L.funnels) dressFunnel(K, L, C, F);
+    }
     yield;
     for (const H of L.huts) { dressHut(K, L, C, H, R, marks); yield; }
     const W = D.FPWorks && D.FPWorks.has(L.type) ? D.FPWorks.dress(worksKit(), K, L, C, R, variant, marks) : null;
@@ -900,12 +910,14 @@
         have.add(o.material);
         const cut = W && W.cut ? W.cut(o) : null;
         // The first geometry names the model to js/fp/ruins.js, so each variant needs its own.
-        const g = i === 0 || K.out.has(o.material) || o.geometry.userData.crude || cut ? merge(K, o.material, o.geometry, cut) : null;
+        const g = i === 0 || K.out.has(o.material) || o.geometry.userData.crude || cut || (own && own.wants(o.material)) ? merge(K, o.material, o.geometry, cut) : null;
+        if (own && g) own.tag(g, o.material);
         if (g && K2 && K2.out.has(o.material)) g.userData.far = merge(K2, o.material, o.geometry, cut);
         V.swap.push(g);
         if (g) yield;
       }
-      for (const m of K.out.keys()) if (!have.has(m)) { V.extra.push({ m, g: merge(K, m, null) }); yield; }
+      for (const m of K.out.keys()) if (!have.has(m)) { V.extra.push({ m, g: merge(K, m, null) }); if (own) own.tag(V.extra[V.extra.length - 1].g, m); yield; }
+      if (own) V.used = own.k;
       if (L.crane) {
         const J = new Kit(L, L.crane.y);
         craneJib(J, C);
@@ -930,9 +942,42 @@
     if (S.jib) { S.jib.visible = on; S.old.visible = !on; }
   }
 
+  function jobOf(L, k, spots) { return k < VARIANTS ? building(L, k, spots) : D.FPUsed.guarded(building(L, k, spots)); }
+  const variantOf = (b, was) => { if (!D.FPUsed || !D.FPUsed.has(b.type)) return was; try { return D.FPUsed.variant(b, was); } catch (e) { return was; } };
+  /** Between the look of js/fp/used.js and the old one. */
+  function redress(v) {
+    const S = v.dress, U = S && S.used;
+    if (!U) return;
+    const on2 = D.FPUsed.look(U.b);
+    if (on2 >= 0 && !U.V) {
+      const k = VARIANTS + on2;
+      U.V = U.list[k] || build(U.L, k, v.marks || D.FPModels.numbers(U.b.type, U.b.owner, U.b.tileW, U.b.tileH));
+      if (!U.V) return;
+      U.list[k] = U.V;
+    }
+    const V = on2 >= 0 ? U.V : U.old;
+    if (V === U.now) return;
+    const on = S.on;
+    wear(S, false);
+    for (const o of S.extra) o.removeFromParent();
+    S.swap.length = 0; S.extra.length = 0;
+    U.meshes.forEach((o, i) => { if (V.swap[i]) S.swap.push([o, o.geometry, V.swap[i]]); });
+    for (const e of V.extra) {
+      const o = D.FPUsed.apart(() => meshOf(e));
+      o.castShadow = v.shadow !== false;
+      const like = U.meshes.find((c) => c.worn);
+      if (like) (o.worn = like.worn), (o.onBeforeRender = like.onBeforeRender);
+      U.body.add(o); S.extra.push(o);
+      o.visible = false;
+    }
+    U.now = V;
+    wear(S, on);
+  }
+
   function attach(b, v, V) {
     const obj = v.obj, body = obj.children.find((c) => c.name === 'body');
     const S = { on: false, far: false, swap: [], extra: [], jib: null, old: null, home: obj.parent };
+    if (V.used !== undefined) S.used = { b, V, now: V, body, meshes: body.children.slice() };
     body.children.forEach((o, i) => { if (V.swap[i]) S.swap.push([o, o.geometry, V.swap[i]]); });
     const like = body.children.find((c) => c.worn);
     for (const e of V.extra) {
@@ -963,6 +1008,19 @@
     wear(S, true);
   }
 
+  const host = { redress }, kept = new Map();
+  /** Laying out the look of js/fp/used.js asks for the shared model again; those asks take nothing from Math.random. */
+  function sharedOf(b, later) {
+    const get = () => D.FPModels.building(b.type, b.owner, b.tileW, b.tileH);
+    if (!D.FPUsed || !D.FPUsed.has(b.type)) return get();
+    const key = b.type + ':' + b.owner, was = (b.id * 7 + 1) % VARIANTS, L = kept.get(key);
+    try {
+      if (later && L && made.get(L) && made.get(L)[was] && variantOf(b, was) !== was && !made.get(L)[variantOf(b, was)]) return D.FPUsed.apart(get);
+      const obj = get();
+      kept.set(key, D.FPModels.layout(obj));
+      return obj;
+    } catch (e) { return get(); }
+  }
   const api = {
     stats, off: false,
     /** For the unloading arm seen in flight (js/fp/airunload.js). */
@@ -974,22 +1032,22 @@
     prepare(three, b, dist, ms) {
       if (dist > REACH || api.off || b.type === 'concrete' || !D.FPModels.prepareNumbers) return true;
       THREE = three;
-      const L = D.FPModels.layout && D.FPModels.layout(D.FPModels.building(b.type, b.owner, b.tileW, b.tileH));
+      const L = D.FPModels.layout && D.FPModels.layout(sharedOf(b, true));
       if (!L) return true;
       let list = made.get(L);
       if (!list) made.set(L, (list = []));
-      const k = (b.id * 7 + 1) % VARIANTS;
+      const was = (b.id * 7 + 1) % VARIANTS, k = list[was] ? variantOf(b, was) : was;
       if (list[k]) return true;
       const t0 = performance.now();
       try {
         if (!ahead || ahead.L !== L || ahead.k !== k) {
           if (!D.FPModels.prepareNumbers(b.type, b.owner, b.tileW, b.tileH, ms)) return false;
-          ahead = { L, k, job: building(L, k, D.FPModels.numbers(b.type, b.owner, b.tileW, b.tileH)) };
+          ahead = { L, k, job: jobOf(L, k, D.FPModels.numbers(b.type, b.owner, b.tileW, b.tileH)) };
           if (performance.now() - t0 > ms) return false;
         }
         for (;;) {
           const s = ahead.job.next();
-          if (s.done) { list[k] = s.value; ahead = null; return true; }
+          if (s.done) { if (s.value) list[k] = s.value; ahead = null; return k !== was || variantOf(b, was) === was || !!list[variantOf(b, was)]; }
           if (performance.now() - t0 > ms) return false;
         }
       } catch (e) { ahead = null; return true; } // sync() tries again and reports it
@@ -998,26 +1056,32 @@
     /** The fittings `b` will wear, null if none, undefined while `ms` more work leaves them unfinished. */
     ahead(three, b, ms) {
       if (api.off || b.type === 'concrete') return null;
-      const L = D.FPModels.layout && D.FPModels.layout(D.FPModels.building(b.type, b.owner, b.tileW, b.tileH));
+      const L = D.FPModels.layout && D.FPModels.layout(sharedOf(b));
       if (!L) return null;
-      const k = (b.id * 7 + 1) % VARIANTS;
+      const was = (b.id * 7 + 1) % VARIANTS, k = variantOf(b, was);
       let list = made.get(L);
-      if (!list || !list[k]) {
-        if (ahead && (ahead.L !== L || ahead.k !== k) && ms < 1e6) {
+      if (!list || !list[k] || !list[was]) {
+        if (ahead && (ahead.L !== L || (ahead.k !== k && ahead.k !== was)) && ms < 1e6) {
           // Finish what is under way rather than start over.
           const t0 = performance.now(), J = ahead;
-          try { for (;;) { const s = J.job.next(); if (s.done) { made.get(J.L)[J.k] = s.value; ahead = null; break; } if (performance.now() - t0 > ms) return undefined; } } catch (e) { ahead = null; }
+          try { for (;;) { const s = J.job.next(); if (s.done) { if (s.value) made.get(J.L)[J.k] = s.value; ahead = null; break; } if (performance.now() - t0 > ms) return undefined; } } catch (e) { ahead = null; }
           return undefined;
         }
-        if (!api.prepare(three, b, 0, ms)) return undefined;
+        if (!api.prepare(three, b, 0, ms)) {
+          if (ms < 1e6 || k === was) return undefined;
+          for (let i = 0; i < 3 && !api.prepare(three, b, 0, ms); i++);
+        }
         list = made.get(L);
       }
-      return list && list[k] && list[k].verts ? list[k] : null;
+      const V = list && (list[variantOf(b, was)] || list[was]);
+      return V && V.verts ? V : null;
     },
     /** Dress a finished building seen from the ground. Call after its scars are bound. */
     sync(three, b, v, dist, game) {
+      if (D.FPUsed && D.FPUsed.has(b.type)) try { D.FPUsed.tend(game); } catch (e) { /* the old fittings stay */ }
       const S = v.dress;
       if (S) {
+        if (S.used && S.used.now === S.used.old && D.FPUsed.look(b) >= 0) try { redress(v); } catch (e) { D.FPUsed.fail(e); }
         const far = dist > (S.far ? S.lod - 10 : S.lod);
         if (far !== S.far) { S.far = far; if (S.on) for (const [o, , b] of S.swap) if (b.userData.far) o.geometry = far ? b.userData.far : b; }
         return;
@@ -1043,7 +1107,42 @@
         spent += performance.now() - now;
       }
       if (!list[k].verts) { v.dress = null; return; }
+      const u = variantOf(b, k);
+      if (u !== k) {
+        const body = v.obj.children.find((c) => c.name === 'body'), n0 = body ? body.children.length : 0;
+        try {
+          if (!list[u]) {
+            const now = performance.now();
+            if (game !== lastGame) (lastGame = game), (opened = now);
+            if (now - frameAt > 12) (frameAt = now), (spent = 0);
+            if (spent > (now - opened < 1000 ? 40 : 3)) return;
+            const spots = v.marks || (v.marks = D.FPModels.numbers(b.type, b.owner, b.tileW, b.tileH));
+            const V = build(L, u, spots);
+            if (V) list[u] = V;
+            spent += performance.now() - now;
+          }
+          if (list[u]) {
+            D.FPUsed.host(host);
+            for (const e of list[k].extra) meshOf(e);
+            D.FPUsed.apart(() => attach(b, v, list[u]));
+            v.dress.used.old = list[k];
+            D.FPUsed.wore(v);
+            return;
+          }
+        } catch (e) {
+          try {
+            if (v.dress) wear(v.dress, false);
+            if (body) { while (body.children.length > n0) body.children[body.children.length - 1].removeFromParent(); body.children.forEach((o, i) => { o.geometry = L.body.children[i].geometry; }); }
+            v.dress = undefined;
+            D.FPUsed.fail(e);
+          } catch (e2) { /* the old fittings stay */ }
+        }
+      }
       attach(b, v, list[k]);
+      if (D.FPUsed && D.FPUsed.has(b.type) && D.FPUsed.off && !D.FPUsed.broken()) {
+        const w = D.FPUsed.peek ? D.FPUsed.peek(b) : -1;
+        if (w >= 0) { D.FPUsed.host(host); v.dress.used = { b, V: null, old: list[k], now: list[k], body: v.obj.children.find((c) => c.name === 'body'), list, L }; v.dress.used.meshes = v.dress.used.body.children.filter((c) => !v.dress.extra.includes(c)); D.FPUsed.wore(v); }
+      }
     },
     /** Show or hide every fitting, or only those of js/fp/works.js, for comparison. */
     toggle(views, on, works) {

@@ -88,6 +88,8 @@
     const yards = new Map();
     const F = D.FPFrame, cx = F.toMapX(cam.x), cy = F.toMapY(cam.z);
     const R = D.FPRollout;
+    if (D.FPUsed) try { D.FPUsed.know(game); } catch (e) { /* the old fittings stay */ }
+    const used = (type, owner, id) => { try { return D.FPUsed ? D.FPUsed.key({ type, owner, id }, id % VARIANTS) : id % VARIANTS; } catch (e) { return id % VARIANTS; } };
 
     for (const b of game.buildings || []) {
       if (b.hp <= 0) continue;
@@ -107,7 +109,7 @@
       }
       if (b.buildProgress < 1 && b.type !== 'concrete' && D.FPSite && D.FPSite.prepare) {
         chore('s:' + b.owner + ':' + b.type, 45, (ms) => (site(THREE, b.type, b.owner, null, ms) ? (stats.sites++, true) : false));
-        chore('s:' + b.owner + ':' + b.type + ':' + (b.id % VARIANTS), 46, (ms) => site(THREE, b.type, b.owner, b.id, ms));
+        chore('s:' + b.owner + ':' + b.type + ':' + used(b.type, b.owner, b.id), 46, (ms) => site(THREE, b.type, b.owner, b.id, ms));
       }
     }
 
@@ -151,7 +153,7 @@
         if (!placing && most < Infinity) return;
         for (let k = 0; k < VARIANTS; k++) {
           const id = next + k;
-          chore('s:' + owner + ':' + type + ':' + (id % VARIANTS), rank + (placing ? 1 + k : 300 + k * 60), (ms) => site(THREE, type, owner, id, ms));
+          chore('s:' + owner + ':' + type + ':' + used(type, owner, id), rank + (placing ? 1 + k : 300 + k * 60), (ms) => site(THREE, type, owner, id, ms));
         }
       });
     }
