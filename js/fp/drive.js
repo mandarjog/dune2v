@@ -960,6 +960,7 @@
     const gain = hard && s.mode && !detour ? 1.8 + 1.4 * clamp((Math.abs(diff) - 0.3) / 0.7, 0, 1) : 3.2;
     const yawWant = clamp(diff * gain, -turn, turn);
     s.yaw = approach(s.yaw, yawWant, H.turn * 6 * dt);
+    if (o.pivot != null && !s.mode && !(hard && s.jolt > 0)) s.yaw = o.pivot; // a halted hull pivoting to aim (D.FPSteady)
     const h0 = s.heading;
     s.heading += s.yaw * dt;
     if (hard && busy && s.yaw !== 0) {

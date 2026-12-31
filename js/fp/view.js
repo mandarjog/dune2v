@@ -1637,6 +1637,7 @@
     // The command view runs at the game's speed; the hulls keep pace with it.
     const pace = cmd ? cmd.pace() : 1;
     if (cmd && cmd.air && D.AirTraffic) D.AirTraffic.step(u, s, x, z, dt * pace, o);
+    else if (me && !cmd && !st.flight && D.FPSteady) D.FPSteady.step(game, v, s, x, z, dt, o, aim, sourceView);
     else D.FPDrive.step(s, x, z, dt * pace, o);
     v.sx = F().toWorldX(u.x);
     v.sz = F().toWorldZ(u.y);
