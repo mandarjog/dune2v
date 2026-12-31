@@ -1096,6 +1096,7 @@
       if (lib && !unheard) listen(game(), clock);
     },
     /** Meshes made ahead so their shaders compile before they are needed. */
+    standAhead(owner, g, full) { if (!API.on || !lib || eye || !g) return null; group = g; return (full ? fullSet({ owner, heavy: false }) : lightSet(owner)).mesh; },
     standIns(owner) {
       if (!API.on || !eye || !ready(owner)) return [];
       return [fullSet({ owner, heavy: false }).mesh, lightSet(owner).mesh];

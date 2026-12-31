@@ -26,7 +26,9 @@
   const RUINS = 6, RUIN_REACH = 520, HURT = 0.75; // as in js/fp/airwreck.js and js/fp/prelink.js
 
   let C = null, made = 0;
-  const stats = { models: 0, ms: 0, worst: 0, slices: 0 };
+  const stats = { models: 0, ms: 0, worst: 0, slices: 0, urgent: 0, links: 0, failed: 0 };
+  const SOON = 3; // frames before what an early takeoff left behind is begun
+  const HASTE = 3; // ms of work per frame for that
 
   // three.js draws on Math.random for its ids; work ahead must not shift what the game draws.
   let seed = 1;
@@ -71,14 +73,41 @@
         return true;
       } });
     }
-    if (D.AirGather && D.AirGather.chores && C.units) D.AirGather.chores(C.units, cam, out);
-    if (D.AirUnload && D.AirUnload.chores && C.buildings) D.AirUnload.chores(C.three, C.game, C.buildings, cam, out);
-    if (D.AirRollout && D.AirRollout.chores && C.buildings) D.AirRollout.chores(C.three, C.game, C.buildings, cam, out);
+    kits(out);
     return out.sort((a, b) => a.rank - b.rank);
   }
 
+  /** The kits of harvesters, refineries and factories, which the first delivery or build would make on the spot. */
+  function kits(out) {
+    const cam = C.camera.position;
+    const then = (list, fn) => (ms) => {
+      if (!fn(ms)) return false;
+      C.todo.splice(1, 0, ...links(list(), C.view, C.three, stats).map((l) => ({ rank: -2000, fn: l })));
+      return true;
+    };
+    if (D.AirGather && D.AirGather.chores && C.units) D.AirGather.chores(C.units, cam, out, then);
+    if (D.AirUnload && D.AirUnload.chores && C.buildings) D.AirUnload.chores(C.three, C.game, C.buildings, cam, out, then);
+    if (D.AirRollout && D.AirRollout.chores && C.buildings) D.AirRollout.chores(C.three, C.game, C.buildings, cam, out, then);
+    return out;
+  }
+  const pressing = () => kits([]).filter((c) => !c.later).sort((a, b) => a.rank - b.rank);
+
+  function dropAhead() {
+    if (D.CmdUnits && D.CmdUnits.dropAhead) D.CmdUnits.dropAhead();
+    for (const m of [D.AirGather, D.AirUnload, D.AirRollout, D.AirMen]) if (m && m.dropAhead) try { m.dropAhead(); } catch (e) { /* the others still let go */ }
+  }
+
   function work() {
-    if (C.wait-- > 0) return;
+    const soon = C.wait-- > 0;
+    if (soon) {
+      if (C.wait > SETTLE - SOON) return;
+      if (!C.todo.length) {
+        if (C.idle-- > 0) return;
+        C.idle = LOOK;
+        C.todo = pressing();
+        if (!C.todo.length) return;
+      }
+    } else if (C.settling) { C.settling = false; C.todo = C.todo.filter((c) => c.rank === -2000); C.idle = 0; }
     if (D.FPRuins && D.FPRuins.busy && D.FPRuins.busy()) return;
     if (!C.todo.length) {
       if (C.idle-- > 0) return;
@@ -86,25 +115,34 @@
       C.todo = chores();
       if (!C.todo.length) return;
     }
-    const t0 = performance.now(), end = t0 + BUDGET;
+    const t0 = performance.now(), end = t0 + (soon ? HASTE : BUDGET);
     own(() => {
       while (C.todo.length) {
         const left = end - performance.now();
         if (left <= 0) return;
-        if (!C.todo[0].fn(left)) return;
+        let ok;
+        try { ok = C.todo[0].fn(left); } catch (e) {
+          ok = true; C.model = null;
+          if (++stats.failed > 8) throw e;
+          dropAhead();
+          console.warn('flight build-ahead step skipped', e);
+        }
+        if (!ok) return;
         C.todo.shift();
       }
     });
     const ms = performance.now() - t0;
     stats.ms += ms; stats.slices++;
+    if (soon) stats.urgent++;
     if (ms > stats.worst) stats.worst = ms;
   }
 
   // ---------- before takeoff ----------
   const IDLE = 2; // ms of work per frame of the command view
   const WALLS = 24; // most layouts prepared ahead per session
+  const FAILS = 8; // failed steps after which preparing before takeoff stops
   let B = null, walled = 0;
-  const before = { ms: 0, worst: 0, slices: 0, hulls: 0, walls: 0, maps: 0, links: 0 };
+  const before = { ms: 0, worst: 0, slices: 0, hulls: 0, walls: 0, maps: 0, links: 0, depths: 0, looked: 0, failed: 0 };
 
   // ---------- pictures and shaders before takeoff ----------
   const BAND = 1 << 18; // pixels of a picture sent up in one frame
@@ -202,35 +240,120 @@
   }
 
   /** Chores that start the link of one shader each, under the lights of the scene. list: [geo, mat, like, scene]. */
-  function links(list) {
-    const V = B.view, r = V.renderer;
+  const warmed = new WeakSet(), lookups = [], queued = new Set();
+  const linker = () => { const A = D.FP && D.FP.command && D.FP.command.ahead && D.FP.command.ahead(); return A && A.link && A.link.warm ? A.link : null; };
+  const note = (made, n) => { for (const p of made || []) { lookups.push(p); n.links++; } };
+
+  /** Look up the uniforms of one finished program. */
+  function look() {
+    if (!lookups.length) return;
+    const p = lookups[0];
+    if (p.program && !p.isReady()) return;
+    if (D.FPTankAhead && D.FPTankAhead.linking && D.FPTankAhead.linking()) return;
+    lookups.shift();
+    if (!p.program) return;
+    try { p.getUniforms(); before.looked++; } catch (e) { /* looked up at first use */ }
+  }
+
+  function links(list, V = B.view, three = B.three, n = before) {
+    const r = V && V.renderer;
     if (!r || !r.compileAsync || !V.composer || !V.scene) return [];
-    const out = [];
-    for (const [geo, m, like, scene] of list) {
-      if (!geo || !m || linked.has(m)) continue;
+    const out = [], L = linker();
+    for (const [geo, m, like, scene, target] of list) {
+      if (!geo || !m) continue;
+      const shade = !!(L && like && like.castShadow && !scene);
+      if (linked.has(m) && (!shade || warmed.has(m))) continue;
       linked.add(m);
+      if (shade) warmed.add(m);
+      queued.add(m);
       out.push(() => {
-        const g = new B.three.Group(), prev = r.getRenderTarget();
+        queued.delete(m);
+        const g = new three.Group(), prev = r.getRenderTarget(), sm = r.shadowMap, auto = r.autoClear;
         let o;
-        if (like && like.isInstancedMesh) { o = new B.three.InstancedMesh(geo, m, 1); if (like.instanceColor) o.setColorAt(0, new B.three.Color(1, 1, 1)); }
-        else o = new B.three.Mesh(geo, m);
+        if (like && like.isInstancedMesh) { o = new three.InstancedMesh(geo, m, 1); if (like.instanceColor) o.setColorAt(0, new three.Color(1, 1, 1)); }
+        else o = new three.Mesh(geo, m);
         o.receiveShadow = like ? like.receiveShadow : true; g.add(o);
-        r.setRenderTarget(V.composer.readBuffer);
-        try { r.compileAsync(g, V.camera, scene || V.scene).catch(() => {}); before.links++; } catch (e) { /* linked at first use */ } finally { r.setRenderTarget(prev); }
+        try {
+          if (L && target && L.pass) { note(L.pass(scene, V.camera, target), n); return true; }
+          r.setRenderTarget(target || V.composer.readBuffer);
+          if (shade) {
+            o.castShadow = true;
+            if (like.customDepthMaterial) o.customDepthMaterial = like.customDepthMaterial;
+            const sa = sm.autoUpdate, sn = sm.needsUpdate, ob = V.scene.onBeforeRender, oa = V.scene.onAfterRender, noop = () => {}, was = [];
+            for (const c of V.scene.children) if (c.isLight && c.shadow && c.castShadow) { was.push([c.shadow, c.shadow.autoUpdate, c.shadow.needsUpdate]); c.shadow.needsUpdate = true; }
+            sm.autoUpdate = sm.needsUpdate = true; r.autoClear = false;
+            V.scene.onBeforeRender = V.scene.onAfterRender = noop;
+            try { note(L.warm(V.scene, V.camera, [g]), n); } finally {
+              for (const [s, a, u] of was) (s.autoUpdate = a), (s.needsUpdate = u);
+              sm.autoUpdate = sa; sm.needsUpdate = sn;
+              V.scene.onBeforeRender = ob; V.scene.onAfterRender = oa;
+            }
+            before.depths++;
+          } else { r.compileAsync(g, V.camera, scene || V.scene).catch(() => {}); n.links++; }
+        } catch (e) { linked.delete(m); warmed.delete(m); /* linked at first use */ } finally { r.autoClear = auto; r.setRenderTarget(prev); }
         return true;
       });
     }
     return out;
   }
+  const of = (list) => (list || []).filter(Boolean).map((o) => [o.geometry, o.material, o]);
   const then = (list, fn) => (ms) => { if (!fn(ms)) return false; B.todo.splice(1, 0, ...links(list())); return true; };
 
+  /** The shadows of the land and the craft, and the shaders of wrecks, damage and soldiers. */
+  function shades() {
+    const W = B.world, three = B.three, out = [];
+    const caster = (geo, mat, depth) => { const o = new three.Mesh(geo, mat); o.castShadow = o.receiveShadow = true; if (depth) o.customDepthMaterial = depth; return o; };
+    if (!W.parts || !W.mats) return out;
+    for (const stone of [false, true]) {
+      const P = W.parts.find((q) => q.cast && !!q.stone === stone);
+      if (P) out.push(caster(P.o.geometry, stone ? W.mats.stone : W.mats.ground, stone ? W.mats.sunkStone : W.mats.sunk));
+    }
+    const rock = W.rock && W.rock.parts && W.rock.parts.find((q) => q.o.customDepthMaterial === W.mats.sunkStone);
+    if (rock) out.push(caster(rock.o.geometry, rock.o.material, W.mats.sunkStone));
+    if (D.FPCraft && D.FPCraft.get && D.Game && D.Game.me) {
+      const seen = new Set();
+      D.FPCraft.get(three, D.Game.me(B.game)).traverse((o) => {
+        if (!o.isMesh || !o.castShadow || !o.material || !o.material.isMaterial) return;
+        const k = o.material.side + ':' + !!o.material.map + ':' + !!o.material.alphaMap + ':' + (o.material.alphaTest > 0) + ':' + !!o.geometry.attributes.color + ':' + !!o.geometry.attributes.uv;
+        if (seen.has(k)) return;
+        seen.add(k);
+        out.push(caster(o.geometry, o.material, o.customDepthMaterial));
+      });
+    }
+    return out;
+  }
+  const footOf = () => (B.game.units || []).find((u) => D.config && D.config.units[u.type] && D.config.units[u.type].kind === 'infantry');
+  function later(out) {
+    const three = B.three, V = B.view, W = B.world;
+    const add = (fn) => out.push(() => { B.todo.splice(1, 0, ...links(of(fn()))); return true; });
+    const steady = (o) => { if (o && D.AirSteady && D.AirSteady.prepareAhead) D.AirSteady.prepareAhead(three, o, V); };
+    add(shades);
+    if (D.AirField && D.AirField.probesAhead) add(() => { const l = D.AirField.probesAhead(three); steady(l[0]); return l; });
+    if (D.AirHurt && D.AirHurt.probeAhead) add(() => { const o = D.AirHurt.probeAhead(three); steady(o); return [o]; });
+    if (D.AirSink && D.AirSink.probeAhead) add(() => [D.AirSink.probeAhead(three, W.U)]);
+    if (D.AirWorks && D.AirWorks.probe) add(() => D.AirWorks.probe());
+    const crowd = D.CmdUnits && D.CmdUnits.group && D.CmdUnits.group();
+    if (!crowd) return;
+    add(() => {
+      for (const o of crowd.children) if (o.isInstancedMesh && o.instanceColor && o.material.userData && o.material.userData.sideBand && !o.material.userData.airGather) { steady(o); break; }
+      return [crowd.children.find((o) => o.name === 'numbers' && o.isInstancedMesh)];
+    });
+    const Fi = D.AirFight, Mn = D.AirMen;
+    if (!Fi || !Fi.standAhead || !Mn || !Mn.prepare) return;
+    const foot = footOf(), owner = foot ? foot.owner : 'player';
+    add(() => [Fi.standAhead(owner, crowd, false)]);
+    if (foot) out.push(then(() => of([Fi.standAhead(owner, crowd, true)]), (ms) => Mn.prepare(three, owner, ms)));
+  }
+
   /** What every flight's first frame builds, whatever stands on the map. */
-  function common(out) {
+  function common(out, kits) {
     const W = B.world, Sh = D.AirShade, Fi = D.AirFight, Si = D.AirSite, Fd = D.AirField, g = B.game;
     askMaps();
     const Wr = D.AirWreck;
     if (Wr && Wr.probe) out.push(() => { B.todo.splice(1, 0, ...links(Wr.probe(B.three))); return true; });
     if (Sh && Sh.prepare) out.push(then(() => (Sh.probe ? Sh.probe(W) : []), (ms) => !Sh.prepare || Sh.prepare(B.three, W, g, B.units, ms)));
+    const Ss = D.AirSmokeShade;
+    if (Ss && Ss.prepare && Ss.probe) out.push(then(() => Ss.probe(W), (ms) => Ss.prepare(B.three, W, ms, B.view.renderer)));
     if (Fi && Fi.prepare) {
       const me = D.Game && D.Game.me ? D.Game.me(g) : 'player';
       out.push((ms) => !Fi.prepare || Fi.prepare(B.three, me || 'player', ms));
@@ -239,18 +362,25 @@
     }
     if (Si && Si.prepare && Si.probe) out.push(then(Si.probe, () => !Si.prepare || Si.prepare(B.three, g)));
     if (Fd && Fd.prepare) out.push((ms) => Fd.prepare(ms));
-    if (D.AirBlast) out.push((ms) => D.AirBlast.prepare(B.three, ms, B.view && B.view.renderer));
     const Wk = D.AirWorks, St = D.AirSteady, Ru = D.AirRuts;
     if (Wk && Wk.prepare && Wk.probe) out.push(then(() => {
       const list = Wk.probe().map((o) => [o.geometry, o.material]);
       return St && St.twins ? list.concat(St.twins(list)) : list;
     }, () => !Wk.prepare || Wk.prepare(B.three, g)));
     if (Ru && Ru.probe && !rutted) out.push(() => { rutted = true; B.todo.splice(1, 0, ...links(Ru.probe(B.three))); return true; });
+    later(out);
+    kits();
   }
 
   function waiting() {
     const out = [], F = D.AirForm, R = D.AirRoofs;
-    if (B.world && B.view) common(out);
+    const kits = () => {
+    if (D.AirGather && D.AirGather.chores && B.units) D.AirGather.chores(B.units, null, out, (list, fn) => then(list, fn));
+    if (D.AirUnload && D.AirUnload.chores && B.buildings) D.AirUnload.chores(B.three, B.game, B.buildings, null, out, (list, fn) => then(list, fn));
+    if (D.AirRollout && D.AirRollout.chores && B.buildings) D.AirRollout.chores(B.three, B.game, B.buildings, null, out, (list, fn) => then(list, fn));
+    };
+    if (B.world && B.view) common(out, kits);
+    else kits();
     if (F && F.prepare && B.units) {
       const seen = new Set();
       for (const v of B.units.values()) {
@@ -260,9 +390,14 @@
         out.push((ms) => { if (!F.prepare(K, ms)) return false; before.hulls++; return true; });
       }
     }
-    if (D.AirGather && D.AirGather.chores && B.units) D.AirGather.chores(B.units, null, out, (list, fn) => then(list, fn));
-    if (D.AirUnload && D.AirUnload.chores && B.buildings) D.AirUnload.chores(B.three, B.game, B.buildings, null, out, (list, fn) => then(list, fn));
-    if (D.AirRollout && D.AirRollout.chores && B.buildings) D.AirRollout.chores(B.three, B.game, B.buildings, null, out, (list, fn) => then(list, fn));
+    const Ga = D.AirGather;
+    if (Ga && Ga.choresAhead && B.view) out.push(() => {
+      const l = [];
+      Ga.choresAhead(B.three, B.view, l, false);
+      l.push(() => { B.todo.splice(1, 0, ...links(of(Ga.hurtAhead()))); return true; });
+      B.todo.splice(1, 0, ...l);
+      return true;
+    });
     if (R && R.prepare && B.buildings && walled < WALLS) {
       const me = D.Game && D.Game.me ? D.Game.me(B.game) : null, list = [];
       for (const b of B.game.buildings || []) {
@@ -285,6 +420,14 @@
         });
       }
     }
+    // Burn marks go on baking in flight, so they wait for what the first frames need.
+    if (B.world && B.view && D.AirBlast) out.push((ms) => D.AirBlast.prepare(B.three, ms, B.view && B.view.renderer));
+    if (Ga && Ga.choresAhead && B.view) out.push(() => {
+      const l = [];
+      Ga.choresAhead(B.three, B.view, l, true);
+      B.todo.splice(1, 0, ...l.slice(0, 2));
+      return true;
+    });
     return out;
   }
 
@@ -292,6 +435,7 @@
     const t0 = performance.now(), end = t0 + IDLE;
     // A band costs the main thread little, so other work goes on in the same frame.
     const sent = (half || copies.length) && send();
+    look();
     if (!B.todo.length) {
       if (B.idle-- <= 0) { B.idle = 90; B.todo = waiting(); }
       if (!B.todo.length && !sent) return;
@@ -300,7 +444,13 @@
       while (B.todo.length) {
         const left = end - performance.now();
         if (left <= 0) return;
-        if (!B.todo[0](left)) return;
+        let ok;
+        try { ok = B.todo[0](left); } catch (e) {
+          ok = true; before.failed++;
+          if (++B.failed > FAILS) throw e;
+          console.warn('build-ahead step before flight skipped', e);
+        }
+        if (!ok) return;
         B.todo.shift();
       }
     });
@@ -317,7 +467,7 @@
     /** A little work ahead of takeoff, once a frame of the command view. ctx: { game, units, buildings, world, view }. */
     prepareBefore(three, ctx) {
       if (C || api.off || api.broken || !ctx || !ctx.game) return;
-      if (!B || B.game !== ctx.game) B = { game: ctx.game, idle: 0, todo: [], done: new Set() };
+      if (!B || B.game !== ctx.game) B = { game: ctx.game, idle: 0, todo: [], done: new Set(), failed: 0 };
       B.three = three; B.units = ctx.units; B.buildings = ctx.buildings; B.world = ctx.world; B.view = ctx.view;
       try { idle(); } catch (e) { console.warn('build-ahead before flight skipped', e); api.broken = true; B = null; }
     },
@@ -326,16 +476,24 @@
       settle();
       api.leave();
       if (B) (B.todo = []), (B.idle = 0);
-      if (ctx && ctx.game && ctx.camera) C = Object.assign({ wait: SETTLE, idle: 0, todo: [], model: null, three }, ctx);
+      lookups.length = 0;
+      // Shaders asked for and not yet started are asked for again.
+      for (const m of queued) { linked.delete(m); warmed.delete(m); }
+      queued.clear();
+      if (ctx && ctx.game && ctx.camera) C = Object.assign({ wait: SETTLE, idle: 0, settling: true, todo: [], model: null, three }, ctx);
     },
     prepare() {
       if (!C || api.off) return;
+      look();
       try { work(); } catch (e) { console.warn('flight build-ahead skipped', e); api.leave(); }
     },
     leave() {
       if (!C) return;
       C = null;
-      if (D.CmdUnits && D.CmdUnits.dropAhead) D.CmdUnits.dropAhead();
+      for (const m of queued) { linked.delete(m); warmed.delete(m); }
+      queued.clear();
+      lookups.length = 0;
+      dropAhead();
     },
     busy: () => !!C && C.todo.length > 0,
   });

@@ -759,7 +759,7 @@
         jobScene = scene;
         job = prepare(S);
         side = (S.ground || S.air) && S.buildings && D.CmdUnits && D.CmdUnits.wreckSample ? { wait: S.ground ? 3 : 12, root: null, made: null, again: S.ground ? 9 : 0 } : null;
-        wait = S.air ? SETTLE * 6 : SETTLE; // a flight is busy dressing roofs at first
+        wait = S.air ? SETTLE * 2 : SETTLE; // a flight is busy dressing roofs at first
         watchFor = S.ground && D.FPModels && D.FPModels.prepareUnit && D.Pilot ? S.game : null;
         making = null;
         rest = 0;

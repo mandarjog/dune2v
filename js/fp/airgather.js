@@ -473,7 +473,8 @@
   const fits = (K) => !!(K && K.type === 'harvester' && K.parts && K.parts[0] && G() && G().kit && G().PLANS[K.info.nation] &&
     K.parts[0].geo && !K.parts[0].geo.index && K.parts[0].geo.attributes.surf && D.FPWW1 && D.FPWW1.livery && D.CmdUnits && D.CmdUnits.kit);
 
-  function* twinOf(K) {
+  const halves = new Set();
+  function* twinOf(K, hold = {}) {
     const id = K.info.nation, hull = K.parts[0].geo, drop = G().PLANS[id].drop;
     const B = yield* gearOf(id, true, hull, hull.attributes.position.count);
     const Q = planOf(id, B);
@@ -484,6 +485,7 @@
     const live = Object.assign({}, K, { airGather: true, airForm: true, near: undefined, making: null, broken: null, airLod: null, airShade: undefined });
     const burnt = Object.assign({}, live);
     live.parts = [livePart(K.parts[0].path, geo, mat, Q, dead, false)].concat(K.parts.slice(1));
+    hold.mesh = live.parts[0].batch.mesh;
     burnt.parts = [deadPart(K.parts[0].path, dead, mat)].concat(K.parts.slice(1));
     const form = { type: 'harvester-gather', info: K.info, owner: K.owner, tree: K.tree, parts: burnt.parts };
     if (D.AirForm) {
@@ -544,20 +546,38 @@
     if (!job) {
       // This can run before the tank view has been prepared.
       if (G().init) G().init(THREE);
-      jobs.set(K, (job = twinOf(K)));
+      const hold = {};
+      jobs.set(K, (job = twinOf(K, hold)));
+      job.hold = hold;
+      halves.add(K);
     }
     let r;
-    try { r = advance(job, ms); } catch (e) { jobs.delete(K); throw e; }
+    try { r = advance(job, ms); } catch (e) { unmake(K); throw e; }
     if (!r.done) return false;
-    jobs.delete(K);
+    jobs.delete(K); halves.delete(K);
     twins.set(K, r.value);
     built.push(r.value);
     stats.built++;
     if (ms === Infinity) stats.onSpot++; else stats.ahead++;
     return true;
   }
+  function unmake(K) {
+    const job = jobs.get(K);
+    if (job && job.hold.mesh) job.hold.mesh.removeFromParent();
+    jobs.delete(K); halves.delete(K);
+  }
+  /** Let go of what was left half built. */
+  function dropAhead() {
+    for (const K of [...halves]) unmake(K);
+    for (const W of built) {
+      W.nearJob = null;
+      if (W.K.making && W.K.near === undefined && W.nearAhead) W.K.making = null;
+      W.nearAhead = false;
+    }
+  }
   function nearAhead(W, ms) {
     if (W.live.near !== undefined) return true;
+    if (ms !== Infinity && W.K.near === undefined) W.nearAhead = true;
     if (ms !== Infinity && !D.CmdUnits.nearAhead(W.K, ms)) return false;
     if (!W.nearJob) W.nearJob = nearOf(W);
     try { if (!advance(W.nearJob, ms).done) return false; } catch (e) { W.nearJob = null; throw e; }
@@ -596,19 +616,47 @@
           if (!ahead(K, ms)) return false;
           const X = twins.get(K);
           if (!X.live.marksAhead(ms)) return false;
+          X.marked = true;
           warm(X);
           return true;
         } catch (e) { fail(e); return true; }
       };
       if (!cam) { if (!W) out.push(then ? then(() => (twins.has(K) ? samples(twins.get(K)) : []), far) : far); continue; }
       const p = v.obj.position, d = Math.hypot(p.x - cam.x, p.y - cam.y, p.z - cam.z);
-      if (!W) out.push({ rank: 50 + d * 0.5, fn: far });
-      else if (W.live.near === undefined && d < 450) out.push({ rank: 90 + d, fn: (ms) => {
+      if (!W || !W.marked) {
+        const link = () => { const X = twins.get(K); return X ? samples(X) : []; };
+        out.push({ rank: 20 + d * 0.2, fn: then ? then(link, far) : far });
+        if (d <= 150) out.push({ rank: 90 + d, fn: (ms) => {
+          const X = twins.get(K);
+          try { return !X || api.broken || nearAhead(X, ms); } catch (e) { fail(e); return true; }
+        } });
+      } else if (W.live.near === undefined && d < 450) out.push({ rank: 90 + d, later: d > 150, fn: (ms) => {
         try { return nearAhead(W, ms); } catch (e) { fail(e); return true; }
       } });
     }
     if (D.FPDustTrail && D.FPDustTrail.load && THREE) D.FPDustTrail.load(THREE);
   }
+
+  /** Ahead of a flight: the shaders of the gear, and later the close-up gear. */
+  function choresAhead(three, view, out, close) {
+    if (api.off || api.broken) return;
+    for (const W of built) {
+      if (close) {
+        if (W.live.near === undefined) out.push((ms) => { try { return nearAhead(W, ms); } catch (e) { fail(e); return true; } });
+        continue;
+      }
+      if (W.ahead) continue;
+      out.push((ms) => {
+        if (!W.marked) { if (!W.live.marksAhead(ms)) return false; W.marked = true; return false; }
+        const m = W.live.parts[0].batch.mesh;
+        if (!W.hurt) { W.hurt = D.AirHurt && D.AirHurt.probeAhead ? D.AirHurt.probeAhead(three, W.live) : null; if (W.hurt) return false; }
+        if (D.AirSteady && D.AirSteady.prepareAhead) { D.AirSteady.prepareAhead(three, m, view); if (W.hurt) D.AirSteady.prepareAhead(three, W.hurt, view); }
+        W.ahead = true;
+        return true;
+      });
+    }
+  }
+  const hurtAhead = () => built.map((W) => W.hurt).filter(Boolean);
 
   function warm(W) {
     if (!C) return;
@@ -885,6 +933,7 @@
 
   const api = (D.AirGather = {
     off: false, broken: false, T, FAR, CODE, VERT, FRAG, put, swap, end, streams, calm, chores, ready, loadPose, heapAt, cover, poseOf, splice, advanceRig,
+    dropAhead, choresAhead, hurtAhead,
     prepare: (K, ms) => { THREE = THREE || D.CmdUnits.kit.three(); return ahead(K, ms == null ? Infinity : ms); },
     twin: (K) => twins.get(K) || null,
     rig: (id) => rigs.get(id) || null,
@@ -904,6 +953,7 @@
     },
     leave() {
       C = null;
+      dropAhead();
       rigs.clear();
       stats.cards = stats.drawn = drawn = 0;
       for (const W of built) {

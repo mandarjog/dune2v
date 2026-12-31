@@ -549,6 +549,29 @@
     return m;
   }
 
+  let relief = null; // heights of the drawn ground, read once for this and js/fp/airsmokeshade.js
+  function* reliefOf(W) {
+    const g = W.ground, M = W.U.uMap.value, at = g.heightAt;
+    const vs = (g.kit && g.kit.mesh) || 2.5, pad = (g.kit && g.kit.pad) || 0;
+    const nx = Math.round((M.x + pad * 2) / vs) + 1, nz = Math.round((M.y + pad * 2) / vs) + 1, h = new Float32Array(nx * nz);
+    for (let j = 0; j < nz; j++) {
+      for (let i = 0; i < nx; i++) h[j * nx + i] = at(i * vs - pad, j * vs - pad);
+      if (j % 4 === 3) yield;
+    }
+    return h;
+  }
+  function reliefOn(W, ms) {
+    if (!relief || relief.W !== W) relief = { W, h: null, job: reliefOf(W) };
+    const t0 = now();
+    try {
+      while (!relief.h) {
+        const s = relief.job.next();
+        if (s.done) (relief.h = s.value), (relief.job = null);
+        else if (now() - t0 > ms) return false;
+      }
+    } catch (e) { relief = null; throw e; }
+    return true;
+  }
   function ensure(W) {
     if (kit && kit.W === W) return kit;
     if (kit) drop();
@@ -564,10 +587,11 @@
       };
     }
     // Heights of the drawn ground.
-    const g = W.ground, M = W.U.uMap.value, at = g.heightAt;
+    const g = W.ground, M = W.U.uMap.value;
     const vs = (g.kit && g.kit.mesh) || 2.5, pad = (g.kit && g.kit.pad) || 0;
-    const nx = Math.round((M.x + pad * 2) / vs) + 1, nz = Math.round((M.y + pad * 2) / vs) + 1, h = new Float32Array(nx * nz);
-    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) h[j * nx + i] = at(i * vs - pad, j * vs - pad);
+    const nx = Math.round((M.x + pad * 2) / vs) + 1, nz = Math.round((M.y + pad * 2) / vs) + 1;
+    reliefOn(W, Infinity);
+    const h = relief.h;
     kit.G = dataTex(THREE, h, nx, nz, THREE.RedFormat, THREE.FloatType, false);
     kit.gr = [vs, pad, nx, nz];
     kit.tx = Math.ceil(M.x / TILE); kit.tz = Math.ceil(M.y / TILE);
@@ -889,6 +913,7 @@
   const usable = (W) => !api.broken && !!W && !!W.mats && !!W.mats.land && !!W.ground && !!W.U && !!W.U.uMap;
   let fore = null; // { W, game, job, sign }
   function* foresee(W, game, units) {
+    while (!reliefOn(W, 0)) yield;
     ensure(W);
     yield;
     const C = { game, tiles: new Map(), built: new Map(), free: [], job: null, win: new Float32Array(WIN * WIN), slabs: new Set() };
@@ -988,6 +1013,9 @@
   const api = (D.AirShade = {
     off: false, broken: false, stats, tune, prepare, enter, begin, update, light, leave, hull, wreck, building,
     /** A stand-in whose shader may be linked ahead. */
+    /** The heights of the drawn ground, which nothing may change. */
+    relief: (W) => (reliefOn(W, Infinity), relief.h),
+    reliefOn,
     probe: (W) => (kit && kit.W === W ? [[kit.hulls.g, kit.mat]] : []),
     debug: () => cur && { cur, kit, U },
     util: { raster, hullField, modelField, bakeRows, settle, weights, splice, CELL, TN, TILE, SLOT, WIN, PADN, HC, STRIDE },

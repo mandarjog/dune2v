@@ -392,7 +392,8 @@
     if (!marking) marking = markPixels();
     const t0 = performance.now();
     for (;;) {
-      const s = marking.next();
+      let s;
+      try { s = marking.next(); } catch (e) { marking = null; throw e; }
       if (s.done) { marked = s.value; marking = null; return true; }
       if (performance.now() - t0 > ms) return false;
     }
@@ -994,6 +995,12 @@
     probe: () => (C && kit ? kit.probes[0] : null),
     /** Bake the burn marks ahead of a flight (js/fp/airahead.js). True once nothing is left to do. */
     prepare: (ms) => !!kit || markOn(ms),
+    /** The stand-ins of the first frame of a flight, made ahead of it. */
+    probesAhead(three) {
+      THREE = THREE || three;
+      if (!kit) try { build(); } catch (e) { kit = root = null; throw e; }
+      return kit.probes;
+    },
     /** For comparison. */
     toggle(on) { api.off = !on; if (root) root.visible = on; },
   };

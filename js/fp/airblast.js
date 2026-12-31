@@ -469,6 +469,7 @@
       }
       return true;
     } catch (e) {
+      baking = null;
       api.broken = true; console.warn('air blast marks skipped', e);
       return true;
     }

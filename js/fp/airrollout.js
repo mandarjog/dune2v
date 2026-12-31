@@ -226,17 +226,21 @@
     if (!D.AirRoofs.prepare(THREE, b, plain(v, L), ms)) return false;
     const M = own(() => modelOf(b, v));
     if (!M || M.done) return true;
+    halves.add(M);
     try {
       own(() => {
         let r;
         do r = M.job.next(); while (!r.done && performance.now() - t0 < ms);
       });
-    } catch (e) { made.delete(M.V); throw e; }
+    } catch (e) { made.delete(M.V); halves.delete(M); throw e; }
     if (ms !== Infinity) stats.worst = Math.max(stats.worst, performance.now() - t0);
     if (!M.done) return false;
+    halves.delete(M);
     if (ms === Infinity) stats.onSpot++; else stats.ahead++;
     return true;
   }
+  const halves = new Set();
+  function dropAhead() { for (const M of halves) if (!M.done) made.delete(M.V); halves.clear(); }
   function ready(b, v) {
     if (!THREE || !isFactory(b)) return false;
     const L = layoutOfView(v);
@@ -262,13 +266,14 @@
           return true;
         } catch (e) { fail(e); return true; }
       };
-      if (!cam) out.push(then ? then(() => {
+      const list = () => {
         try {
           const M = usable() && modelOf(b, v);
           return M && M.done && M.door ? [[M.hall[0], M.glow, { receiveShadow: true }], [M.spares[0] || M.door, M.skin, { receiveShadow: true }], [M.spill, spillMat, { receiveShadow: false }]] : [];
         } catch (e) { fail(e); return []; }
-      }, fn) : fn);
-      else out.push({ rank: (b.buildQueue && b.buildQueue.length ? 5 : 35) + Math.hypot(v.obj.position.x - cam.x, v.obj.position.z - cam.z) * 0.2, fn });
+      };
+      if (!cam) out.push(then ? then(list, fn) : fn);
+      else out.push({ rank: (b.buildQueue && b.buildQueue.length ? 5 : 35) + Math.hypot(v.obj.position.x - cam.x, v.obj.position.z - cam.z) * 0.2, fn: then ? then(list, fn) : fn });
     }
   }
 
@@ -1401,7 +1406,9 @@
         resume.set(r.u, { b: r.b, m: { x: r.m.x, z: r.m.z, heading: r.m.heading, speed: r.m.speed, yaw: 0 }, go: r.go, open: Math.max(r.open, phase ? 0 : r.go ? 1 : 0), phase, grow: phase ? 0.5 : 0, at: now(game), game, H, kIn: 1 });
       }
     },
+    dropAhead,
     leave() {
+      dropAhead();
       if (!C) return;
       try {
         resume.clear();

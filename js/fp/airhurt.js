@@ -699,6 +699,14 @@
       if (N && !B.near) B.near = batches(N.parts, B.mats, 12);
       return N ? B.near : B.parts;
     },
+    /** The stand-in of the first frame of a flight, or the hull of K, made ahead of it. */
+    probeAhead(three, K) {
+      const T = D.FPAssets && D.FPAssets.tex;
+      if (!T || !T.ww1strike || !T.ww1strike.arm) return null;
+      THREE = THREE || three;
+      if (!kit) try { build(); } catch (e) { kit = root = null; throw e; }
+      return K ? kindOf(K).parts[0].m : kit.probe;
+    },
     probe: () => (C && kit ? kit.probe : null),
     sample: (K) => (C && kit ? kindOf(K).parts[0].m : null),
     /** For comparison: `plain` draws the older look while both kinds of smoke go on. */

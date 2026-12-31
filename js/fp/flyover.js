@@ -1081,7 +1081,7 @@
       if (W.scrub) D.AirScrub.enter(THREE, { game, world: W, scene: S.scene, camera: S.camera, renderer: S.renderer, composer: S.composer, fx: S.fx, sun: S.sun, units: S.units, remains: D.FP.command.handles().remains });
       if (D.AirShade) D.AirShade.enter(THREE, { game, world: W, scene: S.scene, camera: S.camera, renderer: S.renderer, composer: S.composer, k: D.FP.command.mood().k });
       if (D.AirSmokeShade) D.AirSmokeShade.enter(THREE, { world: W, scene: S.scene, camera: S.camera, renderer: S.renderer, composer: S.composer, ao: S.ao, dir, k: D.FP.command.mood().k });
-      if (D.AirAhead) D.AirAhead.enter(THREE, { game, camera: S.camera, units: S.units, buildings: S.buildings });
+      if (D.AirAhead) D.AirAhead.enter(THREE, { game, camera: S.camera, units: S.units, buildings: S.buildings, view: S });
       return owner;
     },
 

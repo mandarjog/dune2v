@@ -663,6 +663,17 @@
   const api = {
     off: false, broken: false, T, SINK, HULLS, MOST, dress, splice, load, drag, holdR, goal, ending, carry, swallow,
 
+    /** The stand-in of the first frame of a flight, made ahead of it. */
+    probeAhead(three, U) {
+      if (C || !D.FPQuicksand || !D.CmdWorms || !U || !U.tRel0) return null;
+      THREE = THREE || three;
+      if (!group) {
+        group = new THREE.Group(); group.name = 'air-sink';
+        TQ = new THREE.Quaternion(); TQ2 = new THREE.Quaternion(); TV = new THREE.Vector3();
+      }
+      C = { U };
+      try { const K = kit(); free(K); return K.m; } finally { C = null; }
+    },
     /** ctx: { scene, camera, ground, U, sun, hemi, dir, units, breeze }. */
     enter(three, ctx) {
       if (C) api.leave();

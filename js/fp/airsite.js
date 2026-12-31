@@ -1339,7 +1339,7 @@
         return foreAt > WORN.length;
       } catch (e) { api.prepare = null; return true; }
     },
-    probe: () => (kit ? kit.probe.children.map((o) => [o.geometry, o.material]) : []),
+    probe: () => (kit ? kit.probe.children.map((o) => [o.geometry, o.material, o]) : []),
     /** ctx: { game, scene, camera, state, views }. */
     enter(three, ctx) {
       THREE = three;

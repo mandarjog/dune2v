@@ -358,7 +358,7 @@
 
   function model(L) {
     let M = made.get(L);
-    if (!M) made.set(L, (M = { B: null, job: building(L), jobs: new Map(), layouts: new WeakMap() }));
+    if (!M) made.set(L, (M = { L, B: null, job: building(L), jobs: new Map(), layouts: new WeakMap() }));
     return M;
   }
   function* whole(M, L, S, V) {
@@ -369,6 +369,14 @@
     if (!l[S.id]) l[S.id] = yield* layoutOf(M.B, S, L, V);
     return l[S.id];
   }
+  const halves = new Set();
+  /** Let go of a build left half done or failed, so that a later attempt starts it anew. */
+  function unmake(M) {
+    M.now = null;
+    if (!M.B) M.job = building(M.L);
+    halves.delete(M);
+  }
+  function dropAhead() { for (const M of [...halves]) unmake(M); }
   function prepare(b, v, ms) {
     const L = layoutOfView(v);
     if (!D.FPUnload.fits(L)) return true;
@@ -380,15 +388,18 @@
     const l = M.layouts.get(V);
     if (l && l[S.id]) return true;
     // One job at a time on a model, so that the shared arm is built once.
-    if (!M.now) M.now = whole(M, L, S, V);
-    const r = own(() => {
-      let q;
-      do q = M.now.next(); while (!q.done && performance.now() - t0 < ms);
-      return q;
-    });
+    if (!M.now) (M.now = whole(M, L, S, V)), halves.add(M);
+    let r;
+    try {
+      r = own(() => {
+        let q;
+        do q = M.now.next(); while (!q.done && performance.now() - t0 < ms);
+        return q;
+      });
+    } catch (e) { unmake(M); throw e; }
     if (ms !== Infinity) stats.worst = Math.max(stats.worst, performance.now() - t0);
     if (!r.done) return false;
-    M.now = null;
+    M.now = null; halves.delete(M);
     if (ms === Infinity) stats.onSpot++; else stats.ahead++;
     const l2 = M.layouts.get(V);
     return !!(l2 && l2[S.id]);
@@ -424,8 +435,9 @@
           return true;
         } catch (e) { fail(e); return true; }
       };
-      if (!cam) out.push(then ? then(() => { const N = made.get(L); return N && N.B ? [[N.B.work, N.B.skin, { receiveShadow: true }]] : []; }, fn) : fn);
-      else out.push({ rank: 40 + Math.hypot(v.obj.position.x - cam.x, v.obj.position.z - cam.z) * 0.3, fn });
+      const list = () => { const N = made.get(L); return N && N.B ? [[N.B.work, N.B.skin, { receiveShadow: true, castShadow: true }]] : []; };
+      if (!cam) out.push(then ? then(list, fn) : fn);
+      else out.push({ rank: 40 + Math.hypot(v.obj.position.x - cam.x, v.obj.position.z - cam.z) * 0.3, fn: then ? then(list, fn) : fn });
     }
   }
 
@@ -1253,7 +1265,7 @@
   const api = (D.AirUnload = {
     off: false, hush: false, broken: false, T, G, STATIONS, chores, fit, update, hold, streams, fall, reaches, stationFor, holdOf, heapY, spotAt,
     prepare(three, b, v, ms) { THREE = three; return prepare(b, v, ms == null ? Infinity : ms); },
-    ready,
+    ready, dropAhead,
     claims: (id) => !api.hush && !api.off && claims.has(id),
     serving: (id) => { const J = claims.get(id); return J ? J.flow : 0; },
     rig: (id) => rigs.get(id) || null,
@@ -1266,7 +1278,7 @@
       api.broken = false;
       if (D.FPUnload && D.FPUnload.init) D.FPUnload.init(three);
     },
-    leave() { clear(); C = null; },
+    leave() { clear(); dropAhead(); C = null; },
     /** For comparison: hides the arm and leaves it where it is. */
     hide(on) {
       api.hush = !!on;

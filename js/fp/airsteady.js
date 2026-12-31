@@ -356,6 +356,15 @@ float lodCell(vec2 p) {
       if (D.AirWorks && D.AirWorks.probe) prepareBuilt(D.AirWorks.probe());
     },
     prepare: (src) => { if (C) prepare(src); },
+    /** The same ahead of a flight, under the lights of view. */
+    prepareAhead(three, src, view) {
+      if (C || !src || !src.material || !view || !view.renderer || !view.renderer.compileAsync) return;
+      THREE = THREE || three;
+      if (!root) { root = new three.Group(); root.name = 'air-steady'; }
+      const kind = kindOf(src.material);
+      C = { renderer: view.renderer, composer: view.composer, camera: view.camera, scene: view.scene };
+      try { prepare(src); } catch (e) { delete warm[kind]; throw e; } finally { C = null; }
+    },
     /** For a living vehicle of cmdunits.js. */
     hull(crowd, N, hurt, dt) {
       if (!C || api.off) return null;

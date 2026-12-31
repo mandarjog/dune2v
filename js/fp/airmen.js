@@ -14,7 +14,7 @@
   const BASE = 1 / Math.tan((35 * Math.PI) / 180); // projection scale at the usual 70 degrees
   const CLIPS = { carry: ['carry', 1, 0.2], ready: ['rifle-idle', 1, 0.5], ease: ['carry', 1, 0.8], run: ['rifle-run', 24], fire: ['rifle-fire', 16], die: ['death-d', 20] };
 
-  let THREE = null, group = null, eye = null, groundAt = null;
+  let THREE = null, group = null, eye = null, groundAt = null, thinJob = null;
   let mag = 1, reach = REACH, used = 0, frame = 0;
   const asked = [], askedT = [];
   const TANKS = 8, TANK_REACH = 60;
@@ -149,13 +149,15 @@
    * Thin the body by gathering nearby vertices of the rest pose. Points on a
    * seam of the paint stay apart so the texture does not smear across it.
    */
-  function thin(geo, cell) {
+  function thin(geo, cell) { const it = thinning(geo, cell); let s; do s = it.next(); while (!s.done); return s.value; }
+  function* thinning(geo, cell) {
     const P = geo.attributes.position.array, N = geo.attributes.normal.array, UV = geo.attributes.uv.array;
     const R = geo.attributes.region.array, SI = geo.attributes.skinIndex.array, SW = geo.attributes.skinWeight.array, I = geo.index.array;
     const nv = P.length / 3, of = new Int32Array(nv).fill(-1), cells = new Map(), C = [];
     for (let i = 0; i < I.length; i++) {
       const v = I[i];
       if (of[v] >= 0) continue;
+      if (C.length % 256 === 255) yield;
       const x = P[v * 3], y = P[v * 3 + 1], z = P[v * 3 + 2];
       // Hands and face keep finer form.
       const fine = R[v * 4] > 0.5, s = fine ? cell * 0.5 : cell;
@@ -185,6 +187,7 @@
     };
     const seen = new Set();
     for (let i = 0; i < I.length; i += 3) {
+      if (i % 3000 === 0) yield;
       const a = of[I[i]], b = of[I[i + 1]], c = of[I[i + 2]];
       if (a === b || b === c || a === c) continue;
       const lo = Math.min(a, b, c), hi = Math.max(a, b, c), key = (lo * C.length + (a + b + c - lo - hi)) * C.length + hi;
@@ -396,13 +399,28 @@
       return L && L.length ? L[0] : setFor(owner, false).mesh;
     },
     /** Body and paint for the soldiers of js/fp/airfight.js, posed by its own skinning. */
+    /** Thin the soldiers' bodies ahead of a flight. True once done. */
+    prepare(three, owner, ms) {
+      THREE = THREE || three;
+      if (body) return true;
+      if (!thinJob) thinJob = (function* () { const g = D.FPSoldiers.rig(owner, 'infantry').geo, b = yield* thinning(g, 0.042), s = yield* thinning(g, 0.1); return [b, s]; })();
+      const t0 = performance.now();
+      try {
+        for (;;) {
+          const s = thinJob.next();
+          if (s.done) { [body, shade] = s.value; thinJob = null; return true; }
+          if (performance.now() - t0 >= ms) return false;
+        }
+      } catch (e) { thinJob = null; throw e; }
+    },
+    dropAhead() { thinJob = null; },
     kit(owner, heavy, skin, dither, tex) {
       const R = D.FPSoldiers.rig(owner, 'infantry');
-      if (!body) (body = thin(R.geo, 0.042)), (shade = thin(R.geo, 0.1));
+      if (!body) D.AirMen.prepare(THREE, owner, Infinity);
       const had = poses;
       if (!had) poses = { nb: R.model.getObjectByName('soldierBody').skeleton.bones.length };
-      const geo = figure(R, heavy ? D.FPSoldiers.rig(owner, 'trooper') : null);
-      poses = had;
+      let geo;
+      try { geo = figure(R, heavy ? D.FPSoldiers.rig(owner, 'trooper') : null); } finally { poses = had; }
       return { geo, mat: material(R, R.uniform, tex, skin, dither) };
     },
     leave() { if (D.AirBerth) D.AirBerth.leave(); if (D.AirFight) D.AirFight.leave(); eye = null; asked.length = askedT.length = 0; reach = REACH; reachT = TANK_REACH; },

@@ -387,13 +387,39 @@ varying vec3 vAsP; varying vec4 vAsN;`;
     return true;
   }
 
+  let job = null, jobW = null;
   function ensure(W) {
     if (kit && kit.W === W) return kit;
-    if (kit) { kit.g.dispose(); kit.mat.dispose(); kit.G.dispose(); kit = null; }
+    build(W, Infinity);
+    return kit;
+  }
+  function build(W, ms) {
+    if (kit && kit.W === W) return true;
+    if (!job || jobW !== W) (job = building(W)), (jobW = W);
+    const t0 = performance.now();
+    try {
+      for (;;) {
+        if (job.next().done) { job = jobW = null; return true; }
+        if (performance.now() - t0 >= ms) return false;
+      }
+    } catch (e) { job = jobW = null; throw e; }
+  }
+  function* building(W) {
     const g0 = W.ground, M = W.U.uMap.value, at = g0.heightAt;
     const vs = (g0.kit && g0.kit.mesh) || 2.5, pad = (g0.kit && g0.kit.pad) || 0;
-    const nx = Math.round((M.x + pad * 2) / vs) + 1, nz = Math.round((M.y + pad * 2) / vs) + 1, h = new Float32Array(nx * nz);
-    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) h[j * nx + i] = at(i * vs - pad, j * vs - pad);
+    const nx = Math.round((M.x + pad * 2) / vs) + 1, nz = Math.round((M.y + pad * 2) / vs) + 1;
+    let h;
+    if (D.AirShade && D.AirShade.reliefOn) {
+      while (!D.AirShade.reliefOn(W, 0)) yield;
+      h = D.AirShade.relief(W);
+    } else {
+      h = new Float32Array(nx * nz);
+      for (let j = 0; j < nz; j++) {
+        for (let i = 0; i < nx; i++) h[j * nx + i] = at(i * vs - pad, j * vs - pad);
+        if (j % 4 === 3) yield;
+      }
+    }
+    yield;
     const G = new THREE.DataTexture(h, nx, nz, THREE.RedFormat, THREE.FloatType);
     G.magFilter = G.minFilter = THREE.NearestFilter; G.generateMipmaps = false; G.needsUpdate = true;
     const tile = vs * TN, tx = Math.ceil((nx - 1) / TN), tz = Math.ceil((nz - 1) / TN);
@@ -406,6 +432,7 @@ varying vec3 vAsP; varying vec4 vAsN;`;
           if (v < lo[k]) lo[k] = v;
           if (v > hi[k]) hi[k] = v;
         }
+      if (j % 32 === 31) yield;
     }
     const gu = {
       tAsG: { value: G }, uAsGr: { value: new THREE.Vector4(vs, pad, nx, nz) }, uAsEye: { value: new THREE.Vector4() },
@@ -436,6 +463,7 @@ varying vec3 vAsP; varying vec4 vAsN;`;
     const group = new THREE.Group();
     group.name = 'air-smoke-shade';
     group.add(mesh);
+    if (kit) { kit.g.dispose(); kit.mat.dispose(); kit.G.dispose(); kit = null; }
     kit = { W, G, gu, mat, g, td, tb, mesh, group, tile, tx, tz, pad, lo, hi, h, nx, nz, vs, seen: new Int32Array(tx * tz), stamp: 0, n: 0, eye: new THREE.Frustum(), m4: new THREE.Matrix4(), ball: new THREE.Sphere() };
     return kit;
   }
@@ -675,6 +703,30 @@ varying vec3 vAsP; varying vec4 vAsN;`;
     apply();
   }
 
+  /** Build ahead of takeoff what enter would. True once nothing is left to do. */
+  function prepare(three, W, ms, r) {
+    if (cur || api.broken || !W || !W.mats || !W.mats.land || !W.ground || !W.U || !W.U.uMap) return true;
+    if (kit && kit.W === W && kit.sent) return true;
+    if (r && r.extensions && r.extensions.has && !r.extensions.has('EXT_color_buffer_float') && !r.extensions.has('EXT_color_buffer_half_float')) return true;
+    THREE = three;
+    install(three);
+    return own(() => {
+      if (!kit || kit.W !== W) {
+        target(); splatter();
+        if (!build(W, ms)) return false;
+        if (ms !== Infinity) return false;
+      }
+      if (r && r.initTexture) r.initTexture(kit.G);
+      if (r && r.initRenderTarget) r.initRenderTarget(rt);
+      kit.sent = true;
+      stats.ahead = (stats.ahead || 0) + 1;
+      return true;
+    });
+  }
+  function probe(W) {
+    return kit && kit.W === W && splat ? [[kit.g, kit.mat, kit.mesh], [splat.g, splat.m, { receiveShadow: false }, splat.scene, rt]] : [];
+  }
+
   function enter(three, ctx) {
     const lit = early;
     if (cur) leave();
@@ -811,6 +863,7 @@ varying vec3 vAsP; varying vec4 vAsN;`;
   function setAir(on) { air = !!on; apply(); }
 
   function leave() {
+    job = jobW = null;
     if (cur && cur.sun && cur.base != null) cur.sun.intensity = cur.base;
     if (cur) cur.base = null;
     clear();
@@ -822,7 +875,7 @@ varying vec3 vAsP; varying vec4 vAsN;`;
 
   const api = (D.AirSmokeShade = {
     off: false, mute: false, skip: {}, broken: false, timing: false, stats, T, U, MOST, RES,
-    install, land, unit, lend, enter, apply, light, update, undress, setAir, leave, clear, litAt, fall, strength,
+    install, land, unit, lend, prepare, probe, enter, apply, light, update, undress, setAir, leave, clear, litAt, fall, strength,
     debug: () => cur && { cur, kit, rt, data, cols, n, splat, undressed, air },
     util: { splice, fall, strength, OFF },
   });
