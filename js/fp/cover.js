@@ -411,6 +411,8 @@
   const lost = (m) => m.gone || !m.s.holder.visible || !m.s.holder.parent || m.s.holder.parent.parent === null;
   const settled = (f) => (f.cover && f.cover.missed) || (f.fight && f.fight.gnd && f.fight.gnd.u > 0.3);
   const apartOn = () => !!D.FPApart && !!D.FPIdle.hulls && !D.FPIdle.held && D.FPApart.on;
+  const lines = () => !!D.FPClearLine && !!D.FPIdle.hulls && !D.FPIdle.held && D.FPClearLine.on;
+  let lineOn = false, plain = null;
   const onDead = (x, z, r) => apartOn() && (D.FPApart.dead > 0 && D.FPApart.onDead(x, z, r));
   function crowded(m, x, z, apart = APART) {
     if (onDead(x, z, 0.65)) return true;
@@ -482,7 +484,7 @@
     if (side > 0) cost += o.fit ? 1 : 0.5;
     // Squadmates spread over both ends when they can.
     for (const s of m.ss) { const c = s !== m.s && s.idle && s.idle.cover; if (c && c.on && c.side === side && side && (c.o === o || (o.fit && c.o.id === o.id))) cost += o.fit ? 6 : 3.5; }
-    if (best && cost >= best.cost) return;
+    if (lineOn ? plain && cost >= plain.cost && (cost >= plain.cost + 4 || (best && cost >= best.cost)) : best && cost >= best.cost) return;
     if (!free(o, x, z, o.pad - 0.12) || crowded(m, x, z)) return;
     const dx = T.x - x, dz = T.z - z, d = hyp(dx, dz) || 1, fx = dx / d, fz = dz / d;
     let tuck = 0;
@@ -520,19 +522,35 @@
     }
     if (menaced(x, z, 1.5, o) || !path(o, px, pz, x, z)) return;
     cost += (way.len - hyp(x - px, z - pz)) * 0.8 + (way.via ? 0.5 : 0);
+    let crossed = false;
     if (folk) for (const f of folk) {
       // Rather not barge through another man on the way.
       if (f.m === m || Math.abs(f.x - px) > 7 || Math.abs(f.z - pz) > 7 || lost(f.m) || squadQ.seen - f.at > 1500) continue;
       const ex = x - px, ez = z - pz, t = clamp(((f.x - px) * ex + (f.z - pz) * ez) / (ex * ex + ez * ez || 1), 0, 1);
-      if (hyp(px + ex * t - f.x, pz + ez * t - f.z) < 0.6) cost += 2.5;
+      if (hyp(px + ex * t - f.x, pz + ez * t - f.z) < 0.6) { cost += 2.5; crossed = true; }
+    }
+    if (lineOn) {
+      if (extra !== 1.5 && (!plain || cost < plain.cost)) plain = { o, x, z, side, tuck, cost, via: way.via, vx: way.x, vz: way.z, fx, fz };
+      if (best && cost >= best.cost) return;
+      const k = D.FPClearLine.coverCost(m, o, x, z, side);
+      const shut = k >= 6;
+      if (extra === 1.5 && shut) return;
+      if (best && cost + k >= best.cost) return;
+      if (plain && plain.x === x && plain.z === z) plain.shut = shut;
+      if (crossed || (apartOn() && !D.FPApart.roomFor(m, x, z, x, z, true))) return;
+      best = { o, x, z, side, tuck, cost: cost + k, via: way.via, vx: way.x, vz: way.z, fx, fz, shut, base: cost };
+      return;
     }
     if (best && cost >= best.cost) return;
     best = { o, x, z, side, tuck, cost, via: way.via, vx: way.x, vz: way.z, fx, fz };
   }
 
   /** The best spot for man m, or null. */
-  function choose(m, C, T, hx, hz, px, pz) {
+  function choose(m, C, T, hx, hz, px, pz, again) {
     best = null;
+    // Weighed once, on the way in. Later choices keep to the usual rules.
+    lineOn = !again && lines() && D.FPClearLine.coverBegin(squadQ, T);
+    plain = null;
     for (let i = 0; i < near.length; i++) {
       const o = near[i];
       let fx = T.x - o.x, fz = T.z - o.z;
@@ -581,6 +599,7 @@
               const x = cx - ux * b, z = cz - uz * b;
               for (let j = 0; j < 10 && boreHitsAny(o, x + ox * l, z + oz * l, T, s, CLEAR); j++) l += 0.04;
               offer(m, C, o, x + ox * l, z + oz * l, s, T, hx, hz, px, pz, [0, 1, 3][k]);
+              if (lineOn && k === 0 && !D.FPClearLine.coverClear(m, o, x + ox * l, z + oz * l, s, true)) offer(m, C, o, x + ox * (l + 0.35), z + oz * (l + 0.35), s, T, hx, hz, px, pz, 1.5);
             }
             continue;
           }
@@ -596,6 +615,7 @@
             for (let j = 0; j < 6 && crosses(o, x + ox * lat, z + oz * lat, T.x, T.z, s > 0 ? 0.16 : 0.02); j++) lat += 0.06;
             if (lat > out + 0.9) continue;
             offer(m, C, o, x + ox * lat, z + oz * lat, s, T, hx, hz, px, pz, k === 5 ? 1.2 : k >= 3 ? 0.2 : k * 0.6);
+            if (lineOn && k === 0 && !D.FPClearLine.coverClear(m, o, x + ox * lat, z + oz * lat, s, true)) offer(m, C, o, x + ox * (lat + 0.6), z + oz * (lat + 0.6), s, T, hx, hz, px, pz, 1.5);
           }
         }
       } else {
@@ -613,7 +633,33 @@
         }
       }
     }
+    if (lineOn) {
+      // No clear cover close by: he takes the cover he would have taken anyway.
+      if (plain && plain.shut === undefined) plain.shut = D.FPClearLine.coverCost(m, plain.o, plain.x, plain.z, plain.side) >= 6;
+      if (!best || !plain || !plain.shut || best.shut || best.base - plain.cost > 4) best = plain;
+      else D.FPClearLine.stats.cover++;
+    }
+    lineOn = false; plain = null;
     return best;
+  }
+
+  /** Blocked in cover: one short step out, or stay where he is. */
+  function openLine(m, C, q, T, g, hx, hz) {
+    const L = D.FPClearLine, s = C.side, o = C.o;
+    if (!L.coverBegin(q, T) || L.coverClear(m, o, C.x, C.z, s, false)) return;
+    const dx = T.x - g.x, dz = T.z - g.z, d = hyp(dx, dz) || 1, fx = dx / d, fz = dz / d, lx = fz, lz = -fx;
+    for (const k of [0.35, 0.6, 0.9, 1.1]) for (let j = 0; j < (s ? 1 : 2); j++) {
+      const a = k * (s || (j ? -1 : 1));
+      const x = g.x + lx * a, z = g.z + lz * a;
+      if (hyp(x - hx, z - hz) > REACH + 1.5 || !L.coverClear(m, o, x, z, s, false) || !free(o, x, z, o.pad - 0.12) || crowded(m, x, z, 1.0) || menaced(x, z, 1.5, o)) continue;
+      if (s ? boreHitsAny(o, x, z, T, s, CLEAR) || !shields(o, x, z, T.x, T.z, 1.6) : !shields(o, x, z, T.x, T.z, 0.15)) continue;
+      if (s && o.fit && !shields(o, x, z, T.x, T.z, 1.0)) continue;
+      if (!walkable(g.x, g.z, x, z, o) || onDead((x + g.x) / 2, (z + g.z) / 2, 0.5) || !L.coverRoom(m, g.x, g.z, x, z)) continue;
+      if (s && !free(o, x - lx * s * C.tuck, z - lz * s * C.tuck, 0.26)) continue;
+      C.x = x; C.z = z; C.fx = fx; C.fz = fz; C.shift = true; C.drift = 0; C.bad = 0; C.shut = false; C.out = k;
+      L.stats.coverSteps++;
+      return;
+    }
   }
 
   // ---------- one man ----------
@@ -633,7 +679,7 @@
   function take(m, C, B, fresh) {
     const again = C.on;
     if (!again) C.k = 0;
-    C.shift = false; C.drift = 0; C.sv = 0; C.oid = null;
+    C.shift = false; C.drift = 0; C.sv = 0; C.oid = null; C.out = 0;
     C.ps = B.side; C.pt = B.tuck;
     Object.assign(C, { on: true, there: false, back: false, o: B.o, x: B.x, z: B.z, side: B.side, tuck: B.tuck, via: B.via, vx: B.vx, vz: B.vz, fx: B.fx, fz: B.fz, held: 0, bad: 0, stuck: 0, balk: 0, duckFor: 0, duckIn: 0, calm: 0 });
     C.wait = fresh ? 0 : again ? 0.1 + C.lag * 0.4 : (B.o.fit ? 0.1 + C.lag * 0.6 : 0.15 + C.lag) + rr(0, B.o.fit ? 0.15 : 0.3);
@@ -817,7 +863,7 @@
     if (shut) { while (a < 1.5 && boreHitsAny(o, g.x + lx * a, g.z + lz * a, T, s, CLEAR + 0.02)) a += 0.1; }
     else { while (a > -1.5 && !boreHitsAny(o, g.x + lx * (a - 0.1), g.z + lz * (a - 0.1), T, s, CLEAR + 0.02)) a -= 0.1; }
     const near = gap(o, g.x, g.z);
-    if (!shut && a > -0.25 && near > 0.34) { C.o = o; C.drift = 0; return false; }
+    if (!shut && near > 0.34 && (a > -0.25 || (C.out > 0 && lines()))) { C.o = o; C.drift = 0; return false; }
     C.drift += 0.3;
     if (C.drift < (shut || near <= 0.34 ? 0.3 : 0.6 + C.lag * 0.5) || Math.abs(a) >= 1.45) return false;
     // Drawing in can wait until the round about to leave has gone.
@@ -837,7 +883,7 @@
   /** Sidestep to the spot, still facing the enemy. */
   function sidestep(m, q, g, C, dt) {
     const dx = C.x - g.x, dz = C.z - g.z, d = hyp(dx, dz);
-    C.sv = toward(C.sv, Math.min(1.4, 0.3 + d * 3), dt * 5);
+    C.sv = toward(C.sv, Math.min(C.out > 0 ? 0.95 : 1.4, 0.3 + d * 3), dt * 5);
     const st = C.sv * dt;
     if (st >= d || d < 0.01) { g.x = C.x; g.z = C.z; C.shift = false; C.sv = 0; g.vx = g.vz = 0; }
     else {
@@ -886,14 +932,14 @@
     const S = q.cover;
     if (!S) return false;
     if (shelter(m, q, S, dt)) { m.plant = null; return true; }
-    return plant(m, q, S);
+    return plant(m, q, S, dt);
   }
 
   /**
    * A man fighting in the open keeps his ground while his squad is jostled about him.
    * A real move, a hull or the end of the fight hands him back.
    */
-  function plant(m, q, S) {
+  function plant(m, q, S, dt) {
     if (!api.on || !api.steady || !D.FPIdle.hulls) { m.plant = null; return false; }
     const g0 = m.dodge && m.dodge.on ? m.dodge : null;
     const hx = q.px + m.homeX * q.c + m.homeZ * q.sn, hz = q.pz - m.homeX * q.sn + m.homeZ * q.c;
@@ -901,6 +947,8 @@
     if (P) {
       const ordered = q.order && q.order.type === 'move';
       if (!g0 || g0.rock || ordered || S.gone > 1.5 || hyp(hx - P.x, hz - P.z) > LEASH || (hulls.length && menaced(g0.x, g0.z, 1.5)) || (apartOn() && D.FPApart.crowded(m, g0.x, g0.z))) { m.plant = null; return false; }
+      if (m.cl && m.cl.go && lines() && D.FPClearLine.step(m, q, g0, dt)) { g0.fx = g0.fz = g0.sp = 0; g0.go = g0.pivot = false; place(m, q, g0); return true; }
+      if (m.cl && m.cl.go && !lines()) { m.cl.go = false; P.x = g0.x; P.z = g0.z; }
       hold(m, q, g0);
       return true;
     }
@@ -944,7 +992,7 @@
       if (menaced(px, pz, 1.8)) { C.missed = true; return false; }
       if (!S.gathered) { gather(q); S.gathered = true; }
       if (!near.length) { C.missed = true; return false; }
-      const B = choose(m, C, S.T, hx, hz, px, pz);
+      const B = choose(m, C, S.T, hx, hz, px, pz, rise);
       C.missed = !B;
       if (!B) { if (rise) C.look = 3; return false; }
       if (rise) {
@@ -979,7 +1027,7 @@
       if (!g.go && C.balk < 1.2) { C.k = toward(C.k, 0, dt / 0.3); hold(m, q, g); return true; }
       C.balk = 0;
       if (!S.gathered) { gather(q); S.gathered = true; }
-      const B = choose(m, C, S.T, hx, hz, g.x, g.z);
+      const B = choose(m, C, S.T, hx, hz, g.x, g.z, true);
       if (!B || menaced(B.x, B.z, 1.5, B.o)) { stats.yielded++; release(C, g, 1.5); return false; }
       const ps = C.ps, pt = C.pt; take(m, C, B, false); C.ps = ps; C.pt = pt; C.hx = hx; C.hz = hz;
     } else if (C.balk) C.balk = Math.max(0, C.balk - dt);
@@ -1006,13 +1054,14 @@
         if (laidOn) C.pressed = Math.max(C.pressed, 1.3 + C.lag);
         // The threat must have swung, and stayed swung, before he gives the spot up.
         const fitted = C.o.fit && C.side && C.there;
-        if (fitted && q.fight && !C.shift && !laidOn) follow(m, C, T, g);
+        if (q.fight && C.there && !C.shift && !laidOn && !(C.out > 0) && m.cl && m.cl.shut && lines() && D.FPClearLine.coverLook(m, q)) openLine(m, C, q, T, g, hx, hz);
+        if (fitted && C.there && q.fight && !C.shift && !laidOn) follow(m, C, T, g);
         C.bad = C.shift || serves(C, T) ? Math.max(0, C.bad - 0.6) : C.bad + (C.shut ? (fitted ? 1.0 : 0.9) : fitted ? 0.4 : 0.3);
         if ((laidOn && !C.shift) || q.fight && !C.shift && ((C.bad > 1.2 + C.lag * 0.6 && C.held > (C.shut ? (fitted ? 0.8 : 1.5) : fitted ? 2 : 3)) || C.pressed > 1.2 + C.lag)) {
           const shoved = C.pressed > 1.2 + C.lag;
           C.pressed = 0;
           if (!S.gathered) { gather(q); S.gathered = true; }
-          const B = choose(m, C, T, hx, hz, g.x, g.z);
+          const B = choose(m, C, T, hx, hz, g.x, g.z, true);
           if (B && hyp(B.x - C.x, B.z - C.z) > 0.4) { const ps = C.ps, pt = C.pt; take(m, C, B, false); C.ps = ps; C.pt = pt; C.hx = hx; C.hz = hz; }
           else if (laidOn) leave(m, C, g, hx, hz, 1.5);
           else if (B && B.side === C.side) { C.fx = B.fx; C.fz = B.fz; C.bad = 0; }

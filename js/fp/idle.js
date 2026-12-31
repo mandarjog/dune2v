@@ -808,6 +808,7 @@
     if (m.shock) D.FPShock.reset(m);
     if (D.FPAbout) D.FPAbout.reset(m);
     if (apartOn()) D.FPApart.reset(m);
+    if (m.cl && lineOn()) D.FPClearLine.reset(m);
     m.low = 0; m.rest = null; m.act = null; m.w = 0; m.planted = false; m.tilt = 0; m.readyUp = false;
     if (m.gait) m.gait.w = 0;
     m.rush = 0;
@@ -1900,7 +1901,7 @@
       } else {
         if (miss > 0.9) F.swing = 1; else if (miss < 0.12) F.swing = 0;
         const up = !!m.cover && (m.cover.back || (m.cover.on && !m.cover.there && m.cover.wait < 0.35));
-        const sidle = !!shel && STANCES[F.to].knee > 0 && D.FPCover.stepping(m) > 0; // up off the knee to sidestep
+        const sidle = STANCES[F.to].knee > 0 && (!!shel ? D.FPCover.stepping(m) > 0 : !!m.cl && m.cl.go && lineOn()); // up off the knee to sidestep
         F.rise = toward(F.rise, up ? 1 : F.swing ? 0.75 : sidle ? 0.8 : 0, dt / (up ? 0.3 : F.swing || sidle ? 0.35 : 0.7));
         if (shel && !F.pin && m.cover.there) { F.want = shel; if (F.wait > 0.2) F.wait = 0.2; }
         if ((F.wait -= dt) <= 0) {
@@ -1937,8 +1938,9 @@
     if (F.w <= 0) { dropFight(m); if (m.w <= 0) unmount(m); return; }
     if (F.mix < 1) F.mix = Math.min(1, F.mix + dt / (0.75 / F.pace));
     const spin = runs || down || (D.FPAbout && D.FPAbout.stepping(m)) ? 0 : Math.abs(m.spin);
-    const steps = shel && !runs ? D.FPCover.stepping(m) : 0;
-    F.tread = toward(F.tread, Math.max(ease((spin - 0.8) / 2), steps), dt * 6);
+    const steps = shel && !runs ? D.FPCover.stepping(m) : m.cl && m.cl.go && !runs && lineOn() ? D.FPClearLine.stepping(m) : 0;
+    const tread0 = steps > 0 && D.FPAbout && D.FPAbout.stepping(m) && lineOn() && D.FPClearLine.sidling(m) ? 0 : steps;
+    F.tread = toward(F.tread, Math.max(ease((spin - 0.8) / 2), tread0), dt * 6);
     if (F.tread > 0) { F.trod = (F.trod + dt * (9 + Math.min(Math.max(spin, steps * 3), 6) * 1.5)) % TAU; if (spin > 0.5) F.trodWay += (Math.sign(m.spin) - F.trodWay) * Math.min(1, dt * 10); }
 
     // Between shots.
@@ -2917,6 +2919,7 @@
   const extraHulls = [];
   // Only in the tank view. Poses baked for the flight view and the flight view itself never call it.
   const apartOn = () => !!D.FPApart && !!D.FPIdle.hulls && !D.FPIdle.held;
+  const lineOn = () => !!D.FPClearLine && !!D.FPIdle.hulls && !D.FPIdle.held && D.FPClearLine.on;
   let apartNow = false, rimL = null, rimSlack = 0;
   function dodge(m, q, dt, fresh) {
     const c = q.c, sn = q.sn;
@@ -3371,6 +3374,7 @@
       apartNow = apartOn() && D.FPApart.squad(ss, q, hulls, rockL, folk, game);
       if (D.FPCover) D.FPCover.squad(ss, q, u, game, hulls, rockL, folk, dt, fresh, dodger, dist);
       if (D.FPShock) D.FPShock.squad(ss, q, u, game, hulls, rockL, folk, dt, fresh, SHOCK, dist);
+      if (lineOn()) D.FPClearLine.squad(ss, q, u, game, root, hulls, rockL, folk, dt, fresh, dist);
       if (D.FPTrigger) D.FPTrigger.squad(ss, q, u, game, root, dt, fresh, TRIGGER);
       if (D.FPAbout) { D.FPAbout.squad(hulls, SHOCK); if (fresh) for (const s of ss) D.FPAbout.reset(s.idle); }
       if (apartNow) {
@@ -3541,6 +3545,7 @@
       if (m.shock) D.FPShock.reset(m);
       if (D.FPAbout) D.FPAbout.reset(m);
       if (apartOn()) { D.FPApart.fell(m); D.FPApart.reset(m); }
+      if (m.cl && lineOn()) D.FPClearLine.reset(m);
       if (m.folk) folk.delete(m.folk);
       easeOut(m); restore(m); unmount(m); calm(m);
       m.w = 0; m.low = 0;

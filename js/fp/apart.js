@@ -406,6 +406,7 @@
       const g = o.dodge && o.dodge.on ? o.dodge : null, C = o.cover, S = o.shock;
       let ox = N.x, oz = N.z;
       if (C && C.on) { ox = C.x; oz = C.z; }
+      else if (o.cl && o.cl.go && o.plant && D.FPClearLine && D.FPClearLine.on) { ox = o.cl.x; oz = o.cl.z; }
       else if (S && S.held && S.phase === 'flee') { if (N.id > A.id) continue; ox = S.tx; oz = S.tz; }
       else if (!N.firm || (N.loose && g)) {
         if (N.id > A.id && !(N.firm && m.shock && m.shock.held)) continue;
@@ -509,6 +510,38 @@
     if (best < 1e9) { A.spot = true; stats.spots++; if (dead) stats.fallen++; out.x = x + A.ox; out.z = z + A.oz; }
     else { A.retry = 8; out.x = x; out.z = z; }
     return out;
+  }
+
+  /** Whether a man may step straight from (px, pz) to (x, z) and stand there. */
+  function roomFor(m, px, pz, x, z, cover) {
+    if (!on) return true;
+    if (m.apart && m.apart.jam) return false;
+    mates(m);
+    if (!cover && !clear(px, pz, x, z)) return false;
+    if (nl && onFallen(x, z, LAID)) return false;
+    if (!cover && !freeSpot(x, z, SKIN)) return false;
+    const ex = x - px, ez = z - pz, l2 = ex * ex + ez * ez || 1;
+    if (nl && onFallen(px + ex * 0.5, pz + ez * 0.5, 0.5)) return false;
+    for (let i = 0; i < nn; i++) {
+      const N = near[i], o = N.f.m;
+      if (o === m) continue;
+      const g = o.dodge && o.dodge.on ? o.dodge : null, C = o.cover;
+      let ox = N.x, oz = N.z;
+      if (C && C.on) { ox = C.x; oz = C.z; }
+      else if (o.cl && o.cl.go && o.plant) { ox = o.cl.x; oz = o.cl.z; }
+      else if (g && !o.plant) { ox = g.tx; oz = g.tz; }
+      else if (!o.plant && !N.firm) {
+        const q = o.ss[0].squadIdle;
+        ox = q.px + o.homeX * q.c + o.homeZ * q.sn; oz = q.pz - o.homeX * q.sn + o.homeZ * q.c;
+      }
+      const r = isDown(o) ? 1.5 : SPOT + 0.05;
+      if (hyp(ox - x, oz - z) < r || hyp(N.x - x, N.z - z) < r) return false;
+      const t = clamp(((N.x - px) * ex + (N.z - pz) * ez) / l2, 0, 1), d = hyp(N.x - px - ex * t, N.z - pz - ez * t);
+      if (d < 0.85 && d < hyp(N.x - px, N.z - pz) - 0.03) return false;
+      const w = hyp(N.vx || 0, N.vz || 0);
+      if (w > 1 && hyp(N.x + N.vx * 0.8 - x, N.z + N.vz * 0.8 - z) < r) return false;
+    }
+    return true;
   }
 
   /** Whether a man in his place in the squad has to step out of it for another. */
@@ -867,5 +900,5 @@
     else if (loose(m)) stand(m, g, dt);
   }
 
-  const api = (D.FPApart = { on: true, dead: 0, stats, live, squad, steer, part, spot, meets, passing, crowded, stand, refuge, skirt, dodge, after, reset, fell, onDead, rim });
+  const api = (D.FPApart = { on: true, dead: 0, stats, live, squad, steer, part, spot, meets, passing, crowded, roomFor, stand, refuge, skirt, dodge, after, reset, fell, onDead, rim });
 })(typeof window !== 'undefined' ? window : globalThis);

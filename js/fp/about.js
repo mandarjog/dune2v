@@ -38,7 +38,7 @@
       A.goal = A.cand = A.last = q.yaw + m.yaw;
       A.raw = m.tyaw; A.wait = A.side = A.flee = A.vx = A.vz = A.sp = A.held = A.owed = A.w = 0;
       A.x = q.px + m.x * q.c + m.z * q.sn; A.z = q.pz - m.x * q.sn + m.z * q.c;
-      A.ran = A.short = A.lost = A.near = A.carried = A.aside = false; A.feet[0] = A.feet[1] = 0; A.swing = -1;
+      A.ran = A.short = A.lost = A.near = A.carried = A.aside = A.sideOn = false; A.feet[0] = A.feet[1] = 0; A.swing = -1;
     }
     return A;
   }
@@ -281,6 +281,65 @@
     return V;
   }
 
+  let W = null;
+  /** Stepping aside, the leading foot goes first and the other follows. The foot on the ground stays put. */
+  function sidle(m, q, A, dt, go) {
+    const B = m.bones, up = B[0].parent, g = m.dodge, UP = kit.PARENT;
+    if (!up || !g) { A.sideOn = false; return false; }
+    const { K, f: P2, q: Q2 } = tools(), { P, Q } = K;
+    if (!W) { const T = kit.three(); W = { inv: new T.Matrix4(), h: [new T.Vector3(), new T.Vector3()], t: new T.Vector3() }; }
+    kit.keepPose(m);
+    P[0].copy(B[0].position); Q[0].copy(B[0].quaternion);
+    for (let i = 11; i < 17; i++) { kit.place(i); Q[i].multiplyQuaternions(Q[UP[i]], B[i].quaternion); }
+    up.updateWorldMatrix(true, false);
+    W.inv.copy(up.matrixWorld).invert();
+    for (let i = 0; i < 2; i++) W.h[i].copy(P[13 + i * 3]).applyMatrix4(up.matrixWorld);
+    const C = m.cover, tx = C && C.there && C.shift ? C.x : m.cl.x, tz = C && C.there && C.shift ? C.z : m.cl.z;
+    const lx = go ? tx - g.x : 0, lz = go ? tz - g.z : 0, left = hyp(lx, lz), ux = left > 1e-4 ? lx / left : 0, uz = left > 1e-4 ? lz / left : 0;
+    if (!A.sideOn) {
+      A.sideOn = true; A.sideSwing = A.sideLead = A.sideLast = -1; A.sideT = 0; A.sideDip = 0;
+      if (!A.sideAt) A.sideAt = [0, 0, 0, 0];
+      for (let i = 0; i < 2; i++) { A.sideAt[i * 2] = W.h[i].x; A.sideAt[i * 2 + 1] = W.h[i].z; }
+    }
+    const at = A.sideAt, e0 = hyp(W.h[0].x - at[0], W.h[0].z - at[1]), e1 = hyp(W.h[1].x - at[2], W.h[1].z - at[3]);
+    if (e0 > 0.8 || e1 > 0.8) { A.sideOn = false; return false; }
+    if (A.sideSwing < 0) {
+      let pick = -1;
+      if (go && left > 0.03) {
+        if (A.sideLead < 0) A.sideLead = (W.h[0].x - W.h[1].x) * ux + (W.h[0].z - W.h[1].z) * uz > 0 ? 0 : 1;
+        const l = A.sideLead, f = 1 - l;
+        const el = (W.h[l].x - at[l * 2]) * ux + (W.h[l].z - at[l * 2 + 1]) * uz, ef = (W.h[f].x - at[f * 2]) * ux + (W.h[f].z - at[f * 2 + 1]) * uz;
+        pick = el >= ef - 0.02 || ef < -0.02 ? l : f;
+        if (A.sideLast === l) pick = f; else if (A.sideLast === f) pick = l;
+      } else if (Math.max(e0, e1) > 0.03) pick = e0 > e1 ? 0 : 1;
+      else { A.sideOn = false; A.sideLast = -1; return false; }
+      A.sideSwing = pick; A.sideLast = pick; A.sideT = 0; A.sideLen = 0.16;
+      A.sideFx = at[pick * 2]; A.sideFz = at[pick * 2 + 1];
+      const ahead = go ? Math.min(left, pick === A.sideLead ? 0.28 : 0.2) : 0;
+      A.sideTx = W.h[pick].x + ux * ahead; A.sideTz = W.h[pick].z + uz * ahead;
+      stats.steps++;
+    }
+    const k = A.sideSwing;
+    A.sideT = Math.min(1, A.sideT + dt / A.sideLen);
+    const e = ease(A.sideT), lift = Math.sin(Math.PI * A.sideT) * 0.09;
+    at[k * 2] = A.sideFx + (A.sideTx - A.sideFx) * e; at[k * 2 + 1] = A.sideFz + (A.sideTz - A.sideFz) * e;
+    if (A.sideT >= 1) A.sideSwing = -1;
+    // Bend the knees a little, so that the foot left behind can keep its place.
+    A.sideDip = clamp(A.sideDip + (go ? dt * 0.5 : -dt * 0.3), 0, 0.05);
+    if (!go && A.sideDip > 0 && A.sideT >= 1) A.sideDip = 0;
+    B[0].position.y -= A.sideDip; P[0].y -= A.sideDip;
+    for (let i = 11; i < 17; i++) kit.place(i);
+    for (let i = 0; i < 2; i++) {
+      const j = 11 + i * 3;
+      W.t.set(at[i * 2], W.h[i].y + (i === k ? lift : 0), at[i * 2 + 1]);
+      P2[i].copy(W.t).applyMatrix4(W.inv);
+      Q2[i].copy(Q[j + 2]);
+      kit.stride(j, P2[i], Q2[i]);
+      for (let b = j; b < j + 3; b++) B[b].quaternion.copy(Q[UP[b]]).invert().multiply(Q[b]);
+    }
+    return true;
+  }
+
   /** Halted, each foot stays where it was put until the other bears his weight. */
   function pose(m, q, dt, runs, dist) {
     const A = m.about;
@@ -291,6 +350,13 @@
     A.last = yaw;
     const F = m.fight, G = F && F.gnd, S = m.shock;
     A.near = dist < 45;
+    const L = D.FPClearLine;
+    if (L && (A.sideOn || (m.cl && m.cl.go) || (m.cover && m.cover.out > 0))) {
+      const go = L.on && L.sidling(m);
+      if ((go || A.sideOn) && !runs && A.near && m.low <= 0 && !(G && G.u > 0.05) && !(S && S.on && S.held) && (go || !(m.cover && m.cover.shift))) {
+        if (sidle(m, q, A, dt, go)) { A.feet[0] = A.feet[1] = 0; A.swing = -1; A.w = 1; return; }
+      } else A.sideOn = false;
+    }
     const up = !runs && A.near && m.low <= 0 && m.w < 0.5 && !(G && G.u > 0.05) && !(S && S.on && S.held) && !(m.cover && m.cover.shift) && A.sp < 1.2;
     const knee = F && F.w > 0 ? F.knee * F.k : 0;
     if (!up && A.w <= 0) { A.feet[0] = A.feet[1] = 0; A.swing = -1; return; }

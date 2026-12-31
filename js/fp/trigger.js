@@ -34,6 +34,7 @@
   const wx = (q, x, z) => q.px + x * q.c + z * q.sn;
   const wz = (q, x, z) => q.pz - x * q.sn + z * q.c;
   const there = (s) => !!s && !!s.idle && !s.idle.gone && s.holder.visible;
+  const lines = () => !!D.FPClearLine && !!D.FPIdle.hulls && !D.FPIdle.held && D.FPClearLine.on;
   const runs = (m, q) => (m.dodge && m.dodge.on ? !!m.dodge.go : !!q.moving);
 
   function of(ss, q, u, game, root) {
@@ -237,7 +238,7 @@
     const soon = q.due > 0 && q.due < 0.6;
     if (!soon && !R.shot && !R.owed) { for (const s of ss) if (s.idle) s.idle.readyUp = false; return; }
     const lead = ss[0].idle;
-    const spare = !!R.shot || !!R.owed || !lead || !!unable(lead, q, R.tx, R.tz, true) || runs(lead, q);
+    const spare = !!R.shot || !!R.owed || !lead || !!unable(lead, q, R.tx, R.tz, true) || runs(lead, q) || (lines() && D.FPClearLine.spare(q));
     for (let i = 0; i < ss.length; i++) {
       const m = ss[i].idle;
       if (!m) continue;
@@ -281,7 +282,7 @@
       o.readyUp = false;
       kit.later(o, 0.3 + 0.4 * rnd(), () => {
         if (R.shot) return;
-        if (!unable(o, q, tx, tz, true)) kit.recoil(o, 0.8);
+        if (!unable(o, q, tx, tz, true) && !(lines() && D.FPClearLine.shutFor(o))) kit.recoil(o, 0.8);
         else if (o.fight && o.fight.on) kit.loosed(o);
       });
     }
@@ -369,6 +370,7 @@
     if (on && on.light === false) return null;
     const R = squadAt(a);
     if (!R || R.u.pilot) return null;
+    if (R.shot && R.shot.cl && lines()) flush(R.shot);
     if (R.shot) drop(R.shot);
     const e = on && on.man ? on.man : on && on.spots && on.spots[0] ? on.spots[0] : on && kind === 'rocket' && on.x !== undefined ? on : b;
     if (!Number.isFinite(e.x + e.y + e.z)) return null;
@@ -387,8 +389,13 @@
     R.lastX = e.x; R.lastZ = e.z; R.fired = R.q.clock; R.look = 0;
     stats.shots++;
     const dead = R.u.hp <= 0;
-    let m = dead ? null : choose(R, e.x, e.z, false);
-    if (!m && !dead && (S.kill || !S.split)) m = choose(R, e.x, e.z, true);
+    const line = lines() && D.FPClearLine.reaches(R.q);
+    let m;
+    if (line) m = dead ? null : D.FPClearLine.choose(R, S, false, true);
+    else {
+      m = dead ? null : choose(R, e.x, e.z, false);
+      if (!m && !dead && (S.kill || !S.split)) m = choose(R, e.x, e.z, true);
+    }
     if (!m) {
       const lead = R.ss[0].idle, why = dead ? 'gone' : lead ? unable(lead, R.q, e.x, e.z, false) : 'gone';
       stats.why[why] = (stats.why[why] || 0) + 1;
@@ -412,6 +419,17 @@
     S.B = ends[0].arms ? ends[0].arms.B : null;
     if (to && !(S.on && S.on.man) && !(S.on && S.on.spots) && !(S.on && S.on.x !== undefined)) S.e = { x: to.x, y: to.y, z: to.z };
     S.e0 = { x: S.e.x, y: S.e.y, z: S.e.z };
+    if (S.shooter && lines() && D.FPClearLine.reaches(S.R.q)) {
+      const m = D.FPClearLine.choose(S.R, S, false, false);
+      if (m) S.shooter = m;
+      if (waiting.length <= 40 && D.FPClearLine.holds(S.R, S)) {
+        S.shooter = null;
+        stats.held++;
+        S.R.shot = S;
+        waiting.push(S);
+        return;
+      }
+    }
     if (S.shooter) { aim(S, S.shooter); loose(S); return; }
     if (S.kill || !S.split || S.R.u.hp <= 0 || waiting.length > 40) { drop(S); return; }
     stats.held++;
@@ -438,6 +456,13 @@
     for (let i = 0; i < S.ends.length; i++) host.strike(S.ends[i], S.kind, S.hit, t + i * 0.08);
   }
 
+  /** Another round is coming: let off the one waiting for a clear line. */
+  function flush(S) {
+    if (S.state !== 'wait' || S.R.u.hp <= 0 || !follow(S)) return;
+    const m = D.FPClearLine.waiting(S.R, S, true, 0);
+    if (m) { S.shooter = m; aim(S, m); loose(S); }
+  }
+
   function drop(S) {
     if (S.state !== 'wait') return;
     S.state = 'drop';
@@ -462,6 +487,7 @@
   function update(dt, on) {
     clock += dt;
     last = null;
+    if (lines()) D.FPClearLine.frame(dt);
     if (clock - swept > 1) {
       swept = clock;
       for (const [id, R] of squads) if (R.u.hp <= 0 || !R.q.on || clock - R.at > 3) {
@@ -476,7 +502,7 @@
       if (S.state !== 'wait') continue;
       S.t += dt;
       if (!on || !live() || R.u.hp <= 0 || !R.q.on || S.t > HOLD || !follow(S)) { drop(S); continue; }
-      const m = choose(R, S.e.x, S.e.z, S.t > HOLD * 0.6);
+      const m = lines() && (S.cl || D.FPClearLine.reaches(R.q)) ? D.FPClearLine.waiting(R, S, S.t > HOLD * 0.6, HOLD) : choose(R, S.e.x, S.e.z, S.t > HOLD * 0.6);
       if (m) { S.shooter = m; aim(S, m); loose(S); continue; }
       waiting[n++] = S;
     }
@@ -489,10 +515,11 @@
     last = null;
     for (const R of squads.values()) { R.owed = 0; R.ahead = -9; R.shot = null; }
     squads.clear();
+    if (lines()) D.FPClearLine.clear();
   }
 
   const api = (D.FPTrigger = {
-    on: true, stats, HOLD, unable, face, fired, squad, posed, take, drew, flash, update, clear, seen: null,
+    on: true, stats, HOLD, unable, barrel, face, fired, squad, posed, take, drew, flash, update, clear, seen: null,
     /** effects.js: { tracer, flash, strike } for the tank view alone. */
     bind(h) { host = h; },
     held: () => waiting.length,
