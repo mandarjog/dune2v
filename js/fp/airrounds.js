@@ -936,6 +936,7 @@
         if (p.age < 0) continue;
         const t = clamp01(p.age / p.life);
         if (p.kind === DUST) {
+          if (host.guns && host.guns.sorted && host.guns.sorted.take(p, true)) continue;
           const gr = 0.65 * (1 - Math.exp(-p.age * p.rate)) + 0.35 * t;
           const fade = clamp01(0.5 + p.age / 0.05) * (1 - smooth(p.hold, 1, t));
           let col = p.col;

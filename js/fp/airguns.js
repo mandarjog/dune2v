@@ -488,7 +488,7 @@
       let m = 0;
       for (let i = 0; i < n; i++) {
         const p = list[i];
-        if (p.age < 0) continue;
+        if (p.age < 0 || (p.kind === SMOKE && api.sorted && api.sorted.take(p, false))) continue;
         const j = m++ * 4, t = clamp01(p.age / p.life);
         iA[j] = p.x; iA[j + 1] = p.y; iA[j + 2] = p.z;
         iC[j] = p.kind; iC[j + 1] = t; iC[j + 2] = p.seed;
@@ -517,8 +517,9 @@
       if (m) for (const k of spec) { const a = geo.attributes[k]; a.clearUpdateRanges(); a.addUpdateRange(0, m * 4); a.needsUpdate = true; }
     }
 
-    return { mesh, muzzle, hit, aim, round, shell, endShells, source, update, list, stats, get load() { return load; },
+    const api = { sorted: null, mesh, muzzle, hit, aim, round, shell, endShells, source, update, list, stats, get load() { return load; },
       clear() { list.length = 0; geo.instanceCount = 0; flown.clear(); fired.length = 0; load = 0; } };
+    return api;
   }
 
   /** The older sparks kept for the inset, enlarged as js/fp/effects.js does in flight. */

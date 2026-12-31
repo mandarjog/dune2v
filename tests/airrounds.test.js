@@ -55,7 +55,7 @@ function system(list) {
 describe('rounds and small arms seen from the ornithopter', () => {
   it('loads right after airguns.js and keeps its mesh among the effects', () => {
     const tags = [...read('index.html').matchAll(/src="js\/fp\/(\w+)\.js"/g)].map((m) => m[1]);
-    assert.equal(tags[tags.indexOf('airguns') + 1], 'airrounds');
+    assert.equal(tags.filter((t) => t !== 'airgunsmoke')[tags.filter((t) => t !== 'airgunsmoke').indexOf('airguns') + 1], 'airrounds');
     assert.ok(tags.indexOf('airrounds') < tags.indexOf('effects'));
     const { S, group } = system([]);
     assert.equal(S.mesh.parent, group);
