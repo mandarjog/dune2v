@@ -1848,6 +1848,8 @@ const DUST = [0.75, 0.52, 0.32];
         budget, groundAt, bed: (x, z) => under(x, z), dust: (x, z) => { const k = under(x, z); return groundCol(k === 'paved' ? 'bedrock' : k); },
       }) : null;
       const armsOn = () => !!arms && gunOn();
+      // js/fp/sparks.js: finer sparks off armor in the tank view.
+      if (D.FPSparks && gunfire) try { D.FPSparks.attach(gunfire, arms, { shown: closeUp, budget, look: () => (eye && eye.matrixWorld ? eye.matrixWorld.elements : null) }); } catch (e) { try { D.FPSparks.drop(e); } catch (e2) { /* sparks stay as they were */ } }
       // js/fp/ejecta.js: earth thrown out by shells bursting in the ground.
       const ejecta = D.FPEjecta && gunfire && fuel ? D.FPEjecta.create(THREE, group, Object.assign({ scale: glow.U.scale }, smoke.U), { budget, wind: windV, cloud: (x, y, z, o) => { if (smoke.list.length > 2300) return o; o.lane = 2; return cloud(x, y, z, o); }, shown: () => !K.on && !K.air }) : null;
       // js/fp/settle.js: how the dust and smoke of a fight age once their first moment is over.

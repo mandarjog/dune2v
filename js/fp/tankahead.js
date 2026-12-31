@@ -318,6 +318,7 @@
       warm(new THREE.Mesh(A.ringGeo, A.ringMat), { bare: true });
     });
     if (D.FPSlabWear) add('slab wear', () => { try { D.FPSlabWear.prepare(); } catch (e) { fail(e, { chore: 'slab wear' }); try { D.FPSlabWear.drop(); } catch (e2) { /* the walls link without it */ } } });
+    if (D.FPSparks) add('sparks', () => { try { for (const o of D.FPSparks.prepare(S.fx && S.fx.group)) queue(o, { bare: true }); } catch (e) { fail(e, { chore: 'sparks' }); try { D.FPSparks.drop(e); } catch (e2) { /* sparks stay as they were */ } } });
     const types = new Set();
     for (const b of J.game.buildings || []) {
       const k = b.type + ':' + b.owner;
