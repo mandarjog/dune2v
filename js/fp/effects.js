@@ -1879,6 +1879,7 @@ const DUST = [0.75, 0.52, 0.32];
       const gunSmoke = GUNSMOKE && airGuns && fires ? GUNSMOKE.create({ smoke, wind: windV, groundAt, sun: smoke.U.sunCol.value }) : null; // js/fp/airgunsmoke.js
       if (gunSmoke) airGuns.sorted = gunSmoke;
       if (D.AirSparks && airGuns) try { D.AirSparks.attach(airGuns, airRounds, { shown: airGunOn, budget }); } catch (e) { try { D.AirSparks.drop(e); } catch (e2) { /* sparks stay as they were */ } } // js/fp/airsparks.js
+      const airCook = D.AirCookOff && airGuns && fires ? D.AirCookOff.create({ smoke, glow, guns: airGuns, fires, wind: windV, budget, groundAt, shown: () => airGunOn() && smoke.U.airOn.value > 0, plain: (x, y, z) => api.cookOff(x, y, z) }) : null; // js/fp/aircookoff.js
       const breachOn = () => !!breach && gunOn() && fuel.on() && smoke.U.fuelOn.value > 0;
       // js/fp/plume.js: smoke and fire from damaged tanks.
       const plume = PLUME && gunfire && fires ? PLUME.create({ wind: windV, budget, out: smoke.flames }) : null;
@@ -2628,6 +2629,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (airGuns) airGuns.mesh.visible = false;
           if (airRounds) airRounds.mesh.visible = false;
           if (airWall) airWall.inset(true);
+          if (airCook) airCook.inset(true);
           group.position.y = lift;
           return {
             ready() { smoke.update(0, eye.position); },
@@ -2639,6 +2641,7 @@ const DUST = [0.75, 0.52, 0.32];
               if (arms) arms.mesh.visible = true;
               if (airGuns) airGuns.mesh.visible = true;
               if (airRounds) airRounds.mesh.visible = true;
+              if (airCook) airCook.inset(false);
               if (airWall) airWall.inset(false);
               glow.scale(1 / spark[0], 1 / spark[1]);
               glow.U.scale.value = was.scale;
@@ -2662,6 +2665,7 @@ const DUST = [0.75, 0.52, 0.32];
           K.air = on ? cam : null;
           if (on && AIR) D.FPBlastFire.load(THREE);
           if (airWall && !on) airWall.restore();
+          if (airCook && !on) airCook.restore();
           if (airRounds && !on) airRounds.clear();
           if (airBurst) { if (on) WAKE.load(THREE); else airBurst.clear(); }
           if (gunSmoke) { if (on) WAKE.load(THREE); else gunSmoke.clear(); }
@@ -3370,6 +3374,7 @@ const DUST = [0.75, 0.52, 0.32];
 
         /** Rounds cooking off inside a burning wreck. */
         cookOff(x, y, z) {
+          if (airCook && !lane && K.air && airCook.cook(x, y, z, cam)) return;
           api.sparks(x, y, z, 14, 8);
           const rich = fires && fires.flare(x, z);
           for (let i = 0; i < 4; i++) {
@@ -3583,6 +3588,7 @@ const DUST = [0.75, 0.52, 0.32];
             if (smoke.gun) gunfire.update(dt, cam); else if (gunfire.list.length) gunfire.clear();
           }
           if (airWall) airWall.before();
+          if (airCook) airCook.before(dt, cam);
           if (airGuns && K.air) {
             smoke.gun = glow.hide = airGunOn();
             if (gunSmoke) gunSmoke.begin(smoke.gun && !K.on && !GUNSMOKE.off && !!WAKE.tex && !!smoke.U.wisps.value && smoke.U.airOn.value > 0);
@@ -3590,6 +3596,7 @@ const DUST = [0.75, 0.52, 0.32];
           } else if (gunSmoke && gunSmoke.on) gunSmoke.clear();
           if (airRounds) { if (flying) airRounds.update(dt, cam); else if (airRounds.busy) airRounds.clear(); }
           if (fires) fires.update(dt, cam);
+          if (airCook) airCook.update(dt, cam);
           if (breach) { if (breachOn()) breach.update(dt, cam); else if (breach.busy) breach.clear(); }
           if (plume) { if (plumeOn()) { smoke.U.plumeTex.value = PLUME.tex; smoke.U.plumeFire.value = PLUME.fireTex; if (plume.busy) plume.update(dt, cam); } else if (plume.busy) plume.clear(); }
           if (columns && columns.busy) { if (columnOn()) columns.update(dt, cam); else columns.clear(); }
@@ -3703,6 +3710,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (airGuns) airGuns.clear();
           if (airBurst) airBurst.clear();
           if (airWall) airWall.clear();
+          if (airCook) airCook.clear();
           if (gunSmoke) gunSmoke.clear();
           if (airRounds) airRounds.clear();
           smog = 0;
