@@ -334,6 +334,7 @@
     if (D.AirField && D.AirField.probesAhead) add(() => { const l = D.AirField.probesAhead(three); steady(l[0]); return l; });
     if (D.AirHurt && D.AirHurt.probeAhead) add(() => { const o = D.AirHurt.probeAhead(three); steady(o); return [o]; });
     if (D.AirSparks && D.AirSparks.prepare) add(() => { try { return D.AirSparks.prepare(V && V.fx && V.fx.group); } catch (e) { try { D.AirSparks.drop(e); } catch (e2) { /* sparks stay as they were */ } return []; } });
+    if (D.AirSlug && D.AirSlug.prepare) add(() => { try { return D.AirSlug.prepare(V && V.fx && V.fx.group); } catch (e) { return []; } });
     if (D.AirWallHit && D.AirWallHit.prepare) add(() => { try { return D.AirWallHit.prepare(V && V.fx && V.fx.group, three); } catch (e) { return []; } });
     if (D.AirCookOff && D.AirCookOff.prepare) add(() => { try { return D.AirCookOff.prepare(V && V.fx && V.fx.group); } catch (e) { return []; } });
     if (D.AirSink && D.AirSink.probeAhead) add(() => [D.AirSink.probeAhead(three, W.U)]);

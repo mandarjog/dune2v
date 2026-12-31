@@ -2012,6 +2012,7 @@ const DUST = [0.75, 0.52, 0.32];
       const airWall = D.AirWallHit && airBurst && breach ? D.AirWallHit.create(THREE, { smoke, glow, guns: airGuns, burst: airBurst, debris: breach.mesh, bits, bitMesh, wind: windV, budget, dust: DUST, groundAt, sun: smoke.U.sunCol.value,
         shown: () => airGunOn() && !BURST.off && !!WAKE.tex && !!smoke.U.wisps.value && smoke.U.airOn.value > 0, tex: () => { smoke.U.dustTex.value = WAKE.tex; }, plain: (p, n, h, s) => plain.wallHit(p, n, h, s),
         bitAt: (i, on) => { const b = bits[i], sc = on ? b.s * Math.min(1, b.life * 4) : 0; pq.setFromEuler(pe.set(b.rot, b.rot * 0.7, 0)); bitMesh.setMatrixAt(i, pm.compose(pp.set(b.x, b.y, b.z), pq, ps.set(sc, sc * b.flat, sc))); } }) : null; // js/fp/airwallhit.js
+      const airSlug = D.AirSlug && airBurst ? D.AirSlug.attach({ burst: airBurst, guns: airGuns, rounds: airRounds, wind: windV, budget, dust: DUST, groundAt, sunDir: smoke.U.sunDir.value, sun: smoke.U.sunCol.value, lights, bits, bitMesh, scorches, shown: () => airGunOn() && !BURST.off && !!WAKE.tex && !!smoke.U.wisps.value && smoke.U.airOn.value > 0, bitAt: (i, on) => { const b = bits[i], sc = on ? b.s * Math.min(1, b.life * 4) : 0; pq.setFromEuler(pe.set(b.rot, b.rot * 0.7, 0)); bitMesh.setMatrixAt(i, pm.compose(pp.set(b.x, b.y, b.z), pq, ps.set(sc, sc * b.flat, sc))); } }) : null; // js/fp/airslug.js
       function bit(b, r, g, bl) {
         if (bits.length >= BITS) bits.shift();
         b.rot = Math.random() * 6;
@@ -2635,7 +2636,7 @@ const DUST = [0.75, 0.52, 0.32];
           if (arms) arms.mesh.visible = false;
           if (airGuns) airGuns.mesh.visible = false;
           if (airRounds) airRounds.mesh.visible = false;
-          if (airWall) airWall.inset(true);
+          if (airWall) airWall.inset(true); if (airSlug) airSlug.inset(true);
           if (airCook) airCook.inset(true);
           group.position.y = lift;
           return {
@@ -2650,7 +2651,7 @@ const DUST = [0.75, 0.52, 0.32];
               if (airRounds) airRounds.mesh.visible = true;
               if (airCook) airCook.inset(false);
               if (tankCook) tankCook.inset(false);
-              if (airWall) airWall.inset(false);
+              if (airWall) airWall.inset(false); if (airSlug) airSlug.inset(false);
               glow.scale(1 / spark[0], 1 / spark[1]);
               glow.U.scale.value = was.scale;
               marks.U.overhead.value = was.over; marks.U.sunK.value = was.sunK;
@@ -3663,7 +3664,7 @@ const DUST = [0.75, 0.52, 0.32];
               }
             }
             pq.setFromEuler(pe.set(b.rot, b.rot * 0.7, 0));
-            const sc = b.airWall || (b.thrown && !D.FPEjecta.plain && !D.FPEjecta.off && closeUp()) ? 0 : b.s * Math.min(1, b.life * 4);
+            const sc = b.airWall || b.airSlug || (b.thrown && !D.FPEjecta.plain && !D.FPEjecta.off && closeUp()) ? 0 : b.s * Math.min(1, b.life * 4);
             pm.compose(pp.set(b.x, b.y, b.z), pq, ps.set(sc, sc * b.flat, sc));
             bitMesh.setMatrixAt(pn, pm);
             bitMesh.setColorAt(pn, pc.setRGB(b.r, b.gg, b.b));
@@ -3695,6 +3696,7 @@ const DUST = [0.75, 0.52, 0.32];
             if (!s.life) s.hold = false;
           }
           if (tankCook) tankCook.after();
+          if (airSlug) airSlug.tend();
         },
 
         clear() {
@@ -3743,6 +3745,7 @@ const DUST = [0.75, 0.52, 0.32];
       };
       const shells = new Map();
       const plain = { muzzle: api.muzzle, impact: api.impact };
+      if (airSlug) airSlug.watch(api);
       // A squad's round, drawn from the man who can fire it (js/fp/trigger.js). The inset keeps the older one.
       function trigTracer(trig, a, b, kind, hit, on, dur, n, heavy, lit) {
         const ends = [];
