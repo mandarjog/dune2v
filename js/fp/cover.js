@@ -410,7 +410,10 @@
   }
   const lost = (m) => m.gone || !m.s.holder.visible || !m.s.holder.parent || m.s.holder.parent.parent === null;
   const settled = (f) => (f.cover && f.cover.missed) || (f.fight && f.fight.gnd && f.fight.gnd.u > 0.3);
+  const apartOn = () => !!D.FPApart && !!D.FPIdle.hulls && !D.FPIdle.held && D.FPApart.on;
+  const onDead = (x, z, r) => apartOn() && (D.FPApart.dead > 0 && D.FPApart.onDead(x, z, r));
   function crowded(m, x, z, apart = APART) {
+    if (onDead(x, z, 0.65)) return true;
     for (const c of taken) {
       if (c.m === m) continue;
       if (Math.abs(c.x - x) < apart && Math.abs(c.z - z) < apart && hyp(c.x - x, c.z - z) < apart) {
@@ -430,6 +433,7 @@
     return false;
   }
   function pressed(m, x, z) {
+    if (onDead(x, z, 0.5)) return true;
     if (folk) for (const f of folk) {
       if (f.m === m || Math.abs(f.x - x) > 0.7 || Math.abs(f.z - z) > 0.7 || lost(f.m) || squadQ.seen - f.at > 1000) continue;
       if (hyp(f.x - x, f.z - z) < 0.7 && !(f.m.s.mps > 0.5)) return true;
@@ -701,7 +705,11 @@
     const about = !!D.FPAbout && D.FPAbout.live();
     if (!about && g.sp < 1.5 && left > 0.3) v *= 1 - 0.85 * ease((miss - 0.5) / 1.0);
     let ux = d > 1e-6 ? dx / d : 0, uz = d > 1e-6 ? dz / d : 0;
-    if (folk && left > 1) {
+    const apart = apartOn() && dt > 0;
+    if (apart) {
+      const P = D.FPApart.steer(m, g.x, g.z, ux * v, uz * v, left, dt, walkable, C.o), l = hyp(P.x, P.z);
+      if (l > 0.5) { ux = P.x / l; uz = P.z / l; v = Math.min(v, l); }
+    } else if (folk && left > 1) {
       // Bear aside from a man standing in the way.
       let push = 0;
       for (const f of folk) {
@@ -725,13 +733,14 @@
     }
     if (about) v = D.FPAbout.coverPace(m, q, g, C, v, left, ux, uz, dt);
     let ax = ux * v - g.vx, az = uz * v - g.vz;
-    const a = hyp(ax, az), lim = (left < 1 || (about && ax * g.vx + az * g.vz < 0) ? 22 : 14) * dt;
+    const a = hyp(ax, az), lim = (left < 1 || (about && ax * g.vx + az * g.vz < 0) || (apart && Math.abs(m.apart.lat) > 0.8) ? 22 : 14) * dt;
     if (a > lim) (ax *= lim / a), (az *= lim / a);
     g.vx += ax; g.vz += az;
     let sx = g.vx * dt, sz = g.vz * dt;
     const done = !C.via && (hyp(sx, sz) >= d || d < 0.03);
     if (done) { sx = dx; sz = dz; }
     g.x += sx; g.z += sz;
+    if (apart && !done && left > 0.6) { const P = D.FPApart.part(m, g.x, g.z, dt, walkable, C.o, g); g.x += P.x; g.z += P.z; }
     g.tx = tx; g.tz = tz;
     if (about) g.yaw = d > 0.05 ? D.FPAbout.coverFace(m, q, g, C, ux, uz, left) : g.yaw;
     else if (d > 0.25 || !g.go) g.yaw = d > 0.05 ? yaw : g.yaw;
@@ -891,7 +900,7 @@
     let P = m.plant;
     if (P) {
       const ordered = q.order && q.order.type === 'move';
-      if (!g0 || g0.rock || ordered || S.gone > 1.5 || hyp(hx - P.x, hz - P.z) > LEASH || (hulls.length && menaced(g0.x, g0.z, 1.5))) { m.plant = null; return false; }
+      if (!g0 || g0.rock || ordered || S.gone > 1.5 || hyp(hx - P.x, hz - P.z) > LEASH || (hulls.length && menaced(g0.x, g0.z, 1.5)) || (apartOn() && D.FPApart.crowded(m, g0.x, g0.z))) { m.plant = null; return false; }
       hold(m, q, g0);
       return true;
     }
@@ -900,6 +909,7 @@
     if (!F || !F.on || F.w < 0.5 || (g0 && g0.go)) return false;
     const x = q.px + m.x * q.c + m.z * q.sn - q.dx, z = q.pz - m.x * q.sn + m.z * q.c - q.dz;
     if (hulls.length && menaced(x, z, 2)) return false;
+    if (apartOn() && D.FPApart.crowded(m, x, z)) return false;
     m.plant = { x, z };
     const g = api.dodger(m);
     begin(m, q, g, x, z);
@@ -992,16 +1002,19 @@
         C.look = 0.3;
         // Someone else has come to stand on his spot.
         C.pressed = C.there && pressed(m, g.x, g.z) ? C.pressed + 0.3 : 0;
+        const laidOn = onDead(C.x, C.z, 0.5) || (C.there && onDead(g.x, g.z, 0.45));
+        if (laidOn) C.pressed = Math.max(C.pressed, 1.3 + C.lag);
         // The threat must have swung, and stayed swung, before he gives the spot up.
         const fitted = C.o.fit && C.side && C.there;
-        if (fitted && q.fight && !C.shift) follow(m, C, T, g);
+        if (fitted && q.fight && !C.shift && !laidOn) follow(m, C, T, g);
         C.bad = C.shift || serves(C, T) ? Math.max(0, C.bad - 0.6) : C.bad + (C.shut ? (fitted ? 1.0 : 0.9) : fitted ? 0.4 : 0.3);
-        if (q.fight && !C.shift && ((C.bad > 1.2 + C.lag * 0.6 && C.held > (C.shut ? (fitted ? 0.8 : 1.5) : fitted ? 2 : 3)) || C.pressed > 1.2 + C.lag)) {
+        if ((laidOn && !C.shift) || q.fight && !C.shift && ((C.bad > 1.2 + C.lag * 0.6 && C.held > (C.shut ? (fitted ? 0.8 : 1.5) : fitted ? 2 : 3)) || C.pressed > 1.2 + C.lag)) {
           const shoved = C.pressed > 1.2 + C.lag;
           C.pressed = 0;
           if (!S.gathered) { gather(q); S.gathered = true; }
           const B = choose(m, C, T, hx, hz, g.x, g.z);
           if (B && hyp(B.x - C.x, B.z - C.z) > 0.4) { const ps = C.ps, pt = C.pt; take(m, C, B, false); C.ps = ps; C.pt = pt; C.hx = hx; C.hz = hz; }
+          else if (laidOn) leave(m, C, g, hx, hz, 1.5);
           else if (B && B.side === C.side) { C.fx = B.fx; C.fz = B.fz; C.bad = 0; }
           // With nowhere better and the bore still clear, he holds on a while longer.
           else if (fitted && !C.shut && !shoved && C.bad < 6 && turnOf(C, T) > 0.75) C.look = 0.6;
@@ -1041,6 +1054,7 @@
       if (C.wait > 0) { C.wait -= dt; hold(m, q, g); return true; }
       C.stuck += dt;
       if (C.stuck > 5) { release(C, g, C.cool); return false; }
+      if (apartOn() && hyp(hx - g.x, hz - g.z) < 1.2 && D.FPApart.crowded(m, hx, hz)) { release(C, g, C.cool); return false; }
       if (walk(m, q, g, C, hx, hz, dt, C.pace * 0.85)) {
         C.back = false;
         g.on = g.rock = g.go = false; g.snug = 0;
@@ -1062,7 +1076,7 @@
     drop(C, cool);
     let shut = stones.length > 0 && D.FPDetour.blocked(stones, hx, hz, 0.45);
     for (let i = 0; i < hulls.length; i++) if (gap(hulls[i], hx, hz) < SKIN + 0.15) shut = true;
-    if (shut || !path(o, g.x, g.z, hx, hz)) { release(C, g, cool); return; }
+    if (shut || onDead(hx, hz, 0.65) || !path(o, g.x, g.z, hx, hz)) { release(C, g, cool); return; }
     C.back = true; C.via = way.via; C.vx = way.x; C.vz = way.z; C.stuck = 0; C.wait = 0.15 + C.lag * 0.4;
   }
 

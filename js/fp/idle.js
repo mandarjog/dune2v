@@ -807,6 +807,7 @@
     if (D.FPCover) D.FPCover.reset(m);
     if (m.shock) D.FPShock.reset(m);
     if (D.FPAbout) D.FPAbout.reset(m);
+    if (apartOn()) D.FPApart.reset(m);
     m.low = 0; m.rest = null; m.act = null; m.w = 0; m.planted = false; m.tilt = 0; m.readyUp = false;
     if (m.gait) m.gait.w = 0;
     m.rush = 0;
@@ -2378,6 +2379,7 @@
         }
       } else if (!clearOf(o2.x, o2.z, tight ? 0.4 : 0.65)) return false;
     }
+    if (apartOn() && (D.FPApart.dead > 0 && D.FPApart.onDead(X, Z, 0.6))) return false;
     if (tight || !ter || !ter.heightAt) return true;
     // Not across a ridge or a hollow, nor on a steep face.
     const y0 = ter.heightAt(X, Z), y1 = ter.heightAt(X + hx, Z + hz), y2 = ter.heightAt(X + fx, Z + fz);
@@ -2760,6 +2762,7 @@
     const f = m.folk || (m.folk = { m, x: 0, z: 0, at: 0 });
     f.x = q.px + m.x * q.c + m.z * q.sn; f.z = q.pz - m.x * q.sn + m.z * q.c; f.at = q.seen;
     if (folk.size > 96 && !(q.kept && q.seen - pruned < 200)) { pruned = q.seen; for (const o of folk) if (q.seen - o.at > 400) folk.delete(o); }
+    f.baked = !!D.FPIdle.held;
     folk.add(f);
   }
 
@@ -2911,23 +2914,36 @@
   }
 
   /** Move one man round the hulls near his squad. True while he is off his place. */
+  const extraHulls = [];
+  // Only in the tank view. Poses baked for the flight view and the flight view itself never call it.
+  const apartOn = () => !!D.FPApart && !!D.FPIdle.hulls && !D.FPIdle.held;
+  let apartNow = false, rimL = null, rimSlack = 0;
   function dodge(m, q, dt, fresh) {
     const c = q.c, sn = q.sn;
     const hx = q.px + m.homeX * c + m.homeZ * sn, hz = q.pz - m.homeX * sn + m.homeZ * c;
-    if (!hulls.length && !(m.dodge && m.dodge.on)) return false;
+    const apart = apartNow && apartOn() && D.FPApart.on;
+    if (!hulls.length && !(m.dodge && m.dodge.on) && !(apart && D.FPApart.meets(m, q, hx, hz))) return false;
     const g = dodger(m);
     const pace = Math.hypot(q.vx, q.vz);
     // Look ahead only along a steady course; shuffling in a fight has none.
     const course = Math.hypot(q.cx, q.cz);
     const fx = course > 1e-3 ? q.cx / course : 0, fz = course > 1e-3 ? q.cz / course : 0;
+    const all = hulls.length;
+    if (extraHulls.length) hulls.length -= extraHulls.length;
     const T = clearSpot(m, g, hx, hz, fx, fz, course > 3.5 ? Math.max(course, pace) : 0, q);
+    if (hulls.length < all) for (let j = 0; j < extraHulls.length; j++) hulls.push(extraHulls[j]);
+    if (apart && (g.on || T.x !== hx || T.z !== hz || (course <= 3.5 && (D.FPApart.dead > 0 && D.FPApart.onDead(hx, hz))))) {
+      const P = D.FPApart.spot(m, g, T.x, T.z, g.on ? g.x : hx, g.on ? g.z : hz, course > 3.5);
+      g.tx = T.x = P.x; g.tz = T.z = P.z;
+    }
     const tx = T.x, tz = T.z, off = Math.hypot(tx - hx, tz - hz);
     if (!g.on) {
       const x = q.px + m.x * c + m.z * sn, z = q.pz - m.x * sn + m.z * c;
-      let hit = off > 0.05;
+      let hit = off > 0.05 || (apart && D.FPApart.meets(m, q, x, z));
       if (!hit) for (const h of hulls) if (gap(h, x, z) < ROOM * 0.9) { hit = true; break; }
       if (!hit) return false;
       g.on = true; g.far = 0; g.cut = false; g.turnHull = null;
+      if (apart) { g.rock = false; if (m.apart) { m.apart.jam = false; m.apart.n = 0; m.apart.back = 0; } }
       if (fresh) { g.x = tx; g.z = tz; g.vx = g.vz = g.fx = g.fz = 0; g.sp = 0; g.go = false; }
       else { g.x = x - q.dx; g.z = z - q.dz; g.vx = g.fx = q.vx; g.vz = g.fz = q.vz; g.sp = pace; g.go = q.moving; g.yaw = 0; }
     }
@@ -2936,26 +2952,35 @@
     if (dt > 0) {
       // Left far behind in a jam, he cuts through rather than lose his squad.
       const lag = Math.hypot(tx - g.x, tz - g.z);
-      g.far = lag > 8 ? g.far + dt : Math.max(0, g.far - dt);
-      if (g.far > 1 || lag > 12) g.cut = true;
-      if (g.cut && lag < 1) { g.cut = false; g.far = 0; }
-      const W = g.cut ? ((way.x = tx), (way.z = tz), (way.round = false), (way.left = lag), way) : route(g, tx, tz);
+      g.far = lag > 8 + rimSlack ? g.far + dt : Math.max(0, g.far - dt);
+      let J = null;
+      if (apart) {
+        J = D.FPApart.dodge(m, q, g, T, dt, rimSlack);
+        if (g.cut && lag < 1) { g.cut = false; g.far = 0; }
+      } else {
+        if (g.far > 1 || lag > 12) g.cut = true;
+        if (g.cut && lag < 1) { g.cut = false; g.far = 0; }
+      }
+      const W = J && J.jam ? J : g.cut ? ((way.x = tx), (way.z = tz), (way.round = false), (way.left = lag), way) : route(g, tx, tz);
       let vx, vz;
-      const top = Math.max(8.8, pace + 2.4) + clamp(W.left - 4, 0, 5) * 0.7;
+      const rush = J ? J.rush : 0;
+      const top0 = Math.max(8.8, pace + 2.4) + clamp(W.left - 4, 0, 5) * 0.7, top = rush ? Math.max(top0, Math.min(13.5, top0 + Math.min(2, rush))) : top0;
       if (W.round) {
         const dx = W.x - g.x, dz = W.z - g.z, d = Math.hypot(dx, dz) || 1;
-        const v = Math.min(top, Math.max(pace + Math.min(3.5, W.left * 1.5), Math.min(7, W.left * 3)));
+        const v = Math.min(top, Math.max(pace + Math.min(3.5, W.left * 1.5), Math.min(7, W.left * 3)) + rush);
         vx = (dx / d) * v; vz = (dz / d) * v;
       } else {
         const ex = tx - q.vx * dt - g.x, ez = tz - q.vz * dt - g.z, e = Math.hypot(ex, ez);
         let k = 5;
-        if (!q.moving) k = e > 1e-6 ? Math.min(7 + clamp(e - 4, 0, 5) * 0.7, e * 3.5 + 0.8) / e : 0;
+        if (!q.moving) k = e > 1e-6 ? Math.min(7 + clamp(e - 4, 0, 5) * 0.7 + rush, e * 3.5 + 0.8) / e : 0;
         vx = q.vx + ex * k; vz = q.vz + ez * k;
         // A man standing still does not shuffle after every twitch of his spot.
-        if (!q.moving && e < (g.go || off <= 0.05 ? 0.04 : 0.6)) vx = vz = 0;
+        if (!q.moving && e < (g.go || off <= 0.05 ? 0.04 : 0.6) && !(apart && e > 0.04 && (D.FPApart.dead > 0 && D.FPApart.onDead(g.x, g.z, 0.6)))) vx = vz = 0;
       }
       // Keep a little room from other men while on the move.
-      if (Math.hypot(vx, vz) > 1) for (const f of folk) {
+      if (apart) { const P = D.FPApart.steer(m, g.x, g.z, vx, vz, W.left, dt, null, null, q.moving && !W.round && !g.lane ? q : null); vx = P.x; vz = P.z; }
+      if (apart && rush && !W.round && q.moving && lag > 3) { const l = Math.hypot(vx, vz) || 1, k = Math.min(1 + rush / l, top / l); if (k > 1) { vx *= k; vz *= k; } }
+      if (!(apart && rush > 2.2 && !W.round) && Math.hypot(vx, vz) > 1) for (const f of folk) {
         const dx = g.x - f.x, dz = g.z - f.z;
         if (dx > 1.2 || dx < -1.2 || dz > 1.2 || dz < -1.2 || f.m === m) continue;
         if (q.seen - f.at > 400 || f.m.gone) { folk.delete(f); continue; }
@@ -2981,15 +3006,18 @@
       if (a > lim) { ax *= lim / a; az *= lim / a; }
       g.vx += ax; g.vz += az;
       let sx = g.vx * dt, sz = g.vz * dt;
-      if (!q.moving && !W.round) {
+      if (!q.moving && !W.round && !(apart && Math.abs(m.apart.lat) > 0.3 && lag > 0.6)) {
         const e = Math.hypot(tx - g.x, tz - g.z);
         if (Math.hypot(sx, sz) > e) { sx = tx - g.x; sz = tz - g.z; }
       }
       g.x += sx; g.z += sz;
+      const still = apart && !g.go && !q.moving && v <= 0.5;
+      if (apart) D.FPApart.after(m, q, g, v, dt);
       // Hulls are solid. A hull that catches a man shoves him, but never throws him.
       let cx = g.x, cz = g.z, shove = 0;
+      const room = J ? J.skin : ROOM;
       if (!g.cut) for (let it = 0; it < 2; it++) for (const h of hulls) {
-        const o = evict(h, cx, cz, ROOM);
+        const o = evict(h, cx, cz, room);
         if (o.d > 0) { cx = o.x; cz = o.z; shove = Math.max(shove, Math.abs(h.v)); }
       }
       cx -= g.x; cz -= g.z;
@@ -3003,18 +3031,19 @@
         const ux = cx / Math.hypot(cx, cz), uz = cz / Math.hypot(cx, cz), into = g.vx * ux + g.vz * uz;
         if (into < 0) { g.vx -= ux * into; g.vz -= uz * into; }
       }
+      if (rimL && rimL.length) D.FPApart.rim(m, g, ox, oz, rimL, dt);
       const kf = 1 - Math.exp(-dt * 16);
       g.fx += ((g.x - ox) / dt - g.fx) * kf; g.fz += ((g.z - oz) / dt - g.fz) * kf;
       g.sp = Math.hypot(g.fx, g.fz);
       // Facing in root space: along the way he is going, or means to go.
       const hx2 = g.sp > 1.5 || q.moving ? g.fx : g.wx, hz2 = g.sp > 1.5 || q.moving ? g.fz : g.wz;
-      if (Math.hypot(hx2, hz2) > 0.3) g.yaw = Math.atan2(-(hx2 * c - hz2 * sn), -(hx2 * sn + hz2 * c));
+      if (Math.hypot(hx2, hz2) > 0.3 && !still) g.yaw = Math.atan2(-(hx2 * c - hz2 * sn), -(hx2 * sn + hz2 * c));
       const now = Math.hypot(g.x - ox, g.z - oz) / dt;
       if (g.go) { if (g.sp < 0.4 && now < 0.4 && !g.pivot) g.go = false; }
       else if (g.sp > 0.6 || (now > 1.2 && Math.hypot(g.vx, g.vz) > 1) || g.pivot) g.go = true;
     }
     const left = Math.hypot(g.x - hx, g.z - hz);
-    if (off <= 0.05 && left < 0.08 && Math.hypot(g.vx - q.vx, g.vz - q.vz) < 2.5) {
+    if (!rimL && off <= 0.05 && left < 0.08 && Math.hypot(g.vx - q.vx, g.vz - q.vz) < 2.5 && !(apart && D.FPApart.passing(m, dt))) {
       g.on = false; g.hull = null; g.side = 0; g.turnHull = null;
       m.x = m.tx = m.homeX; m.z = m.tz = m.homeZ; m.sp = 0;
       m.s.holder.position.x = m.x; m.s.holder.position.z = m.z;
@@ -3052,16 +3081,54 @@
     if (!W && !rockL.length) { if (rockN < 3) (rockMates[rockN * 2] = hx), (rockMates[rockN * 2 + 1] = hz), rockN++; return dodge(m, q, dt, fresh); }
     if (!W) W = m.rock = D.FPDetour.walker(Math.floor(m.ph));
     const g0 = m.dodge && m.dodge.on ? m.dodge : null;
-    if (fresh || (g0 && !g0.rock)) {
+    const apart = apartNow && apartOn() && D.FPApart.on;
+    if (apart && !fresh && !g0 && (W.ox || W.oz || W.tx || W.tz)) {
+      // Left over from before he went to cover or dodged home.
+      D.FPDetour.reset(W);
+      W.rx = W.rz = undefined;
+    }
+    const fromDodge = !!g0 && !g0.rock;
+    if (fresh || fromDodge) {
       D.FPDetour.reset(W);
       if (g0) (W.ox = g0.x - hx + q.dx), (W.oz = g0.z - hz + q.dz);
       else if (carried) { const X = m.x - m.homeX, Z = m.z - m.homeZ; W.ox = X * c + Z * sn; W.oz = -X * sn + Z * c; }
+    }
+    if (apart && !fresh && fromDodge) {
+      const most = rocks.K.roam * 1.4, far = Math.hypot(W.ox, W.oz);
+      if (far > most - 0.3 && !(hulls.length && far < most - 0.05 && Math.hypot(g0.tx - g0.x, g0.tz - g0.z) < 1)) {
+        // Further off than the way round stones reaches: he keeps dodging until he is within it.
+        W.ox *= (most - 0.3) / far; W.oz *= (most - 0.3) / far;
+        D.FPDetour.step(rocks, W, rockL, hx, hz, q.moving ? q.vx : 0, q.moving ? q.vz : 0, 0, false, rockMates, rockN);
+        if (rockN < 3) (rockMates[rockN * 2] = hx + W.tx), (rockMates[rockN * 2 + 1] = hz + W.tz), rockN++;
+        let ax = W.tx, az = W.tz;
+        rimSlack = 3;
+        if (hulls.length) {
+          // Among hulls he makes for a spot on his own side, so that the way round them is shorter.
+          const k = clamp((far - most) / 6, 0, 0.6);
+          ax += (W.ox - ax) * k; az += (W.oz - az) * k;
+          if (D.FPDetour.blocked(rockL, hx + ax, hz + az, 0.3)) { ax = W.tx; az = W.tz; }
+          rimSlack = Math.hypot(ax - W.ox, az - W.oz);
+        }
+        const X = m.homeX, Z = m.homeZ;
+        m.homeX = X + ax * c - az * sn; m.homeZ = Z + ax * sn + az * c;
+        rimL = hulls.length && far > 8 ? rockNone : D.FPDetour.about(rocks, g0.rim || (g0.rim = {}), g0.x, g0.z, 4);
+        if (m.apart) { if (!m.apart.back) D.FPApart.stats.handed++; m.apart.back += dt; }
+        dodge(m, q, dt, fresh);
+        rimL = null; rimSlack = 0;
+        m.homeX = X; m.homeZ = Z;
+        g0.rock = false;
+        return true;
+      }
+      if (m.apart) m.apart.back = 0;
+      // He carries on at the pace he had.
+      const wx = g0.vx - (q.moving ? q.vx : 0), wz = g0.vz - (q.moving ? q.vz : 0), wl = Math.hypot(wx, wz), k = wl > 5 ? 5 / wl : 1;
+      W.vx = wx * k; W.vz = wz * k;
     }
     const ox = W.ox, oz = W.oz;
     D.FPDetour.step(rocks, W, rockL, hx, hz, q.moving ? q.vx : 0, q.moving ? q.vz : 0, dt, fresh && !carried, rockMates, rockN);
     if (rockN < 3) (rockMates[rockN * 2] = hx + W.tx), (rockMates[rockN * 2 + 1] = hz + W.tz), rockN++;
     const off = W.ox !== 0 || W.oz !== 0;
-    if (hulls.length || (g0 && !g0.rock)) {
+    if (hulls.length || fromDodge) {
       if (!off) return dodge(m, q, dt, fresh);
       const X = m.homeX, Z = m.homeZ;
       m.homeX = X + W.ox * c - W.oz * sn; m.homeZ = Z + W.ox * sn + W.oz * c;
@@ -3069,7 +3136,8 @@
       m.homeX = X; m.homeZ = Z;
       if (aside) { m.dodge.rock = false; return true; }
     }
-    if (!off) {
+    if (!off && !hulls.length && apart && D.FPApart.meets(m, q, hx, hz)) W.ox = 0.001;
+    else if (!off) {
       if (g0 && g0.rock) {
         g0.on = g0.rock = false; g0.go = false;
         m.x = m.tx = m.homeX; m.z = m.tz = m.homeZ; m.sp = 0;
@@ -3081,6 +3149,7 @@
     const g = dodger(m);
     if (!g.on) { g.on = true; g.far = 0; g.cut = false; g.hull = g.turnHull = g.faceHull = null; g.go = q.moving; g.yaw = 0; g.sp = Math.hypot(q.vx, q.vz); g.fx = q.vx; g.fz = q.vz; }
     g.rock = true; g.pivot = false;
+    if (apart) { g.cut = false; g.far = 0; D.FPApart.skirt(m, q, W, hx, hz, dt); }
     g.x = hx + W.ox; g.z = hz + W.oz; g.tx = hx + W.tx; g.tz = hz + W.tz;
     if (dt > 0) {
       const svx = (W.ox - ox) / dt, svz = (W.oz - oz) / dt, side = Math.hypot(svx, svz);
@@ -3299,10 +3368,29 @@
       q.kept = kept;
       q.ter = terrain; q.dist = life;
       if (proneOn()) { if (fresh) { q.pseq = undefined; q.heat = 0; } underFire(ss, q, u, q.hurtNow, dt); }
+      apartNow = apartOn() && D.FPApart.squad(ss, q, hulls, rockL, folk, game);
       if (D.FPCover) D.FPCover.squad(ss, q, u, game, hulls, rockL, folk, dt, fresh, dodger, dist);
       if (D.FPShock) D.FPShock.squad(ss, q, u, game, hulls, rockL, folk, dt, fresh, SHOCK, dist);
       if (D.FPTrigger) D.FPTrigger.squad(ss, q, u, game, root, dt, fresh, TRIGGER);
       if (D.FPAbout) { D.FPAbout.squad(hulls, SHOCK); if (fresh) for (const s of ss) D.FPAbout.reset(s.idle); }
+      if (apartNow) {
+        if (fresh) for (const s of ss) D.FPApart.reset(s.idle);
+        const had0 = hulls.length;
+        for (let i = 0; i < ss.length; i++) {
+          const I = ss[i].idle, g = I.dodge;
+          if (!g || !g.on || Math.max(Math.abs(g.x - q.px), Math.abs(g.z - q.pz)) < 9 || I.plant || (I.cover && (I.cover.on || I.cover.back)) || (I.shock && I.shock.held)) continue;
+          probe.x = g.x; probe.z = g.z;
+          for (const h of D.FPIdle.hulls.gather(probe)) {
+            if (h.unit && h.unit.hp <= 0) continue;
+            let had = false;
+            for (let j = 0; j < hulls.length && !had; j++) had = hulls[j].id === h;
+            if (!had) obstacle(h, h.x, h.z, h.heading, h.hl, h.hw, h.type, h.speed || 0);
+          }
+        }
+        extraHulls.length = 0;
+        for (let j = had0; j < hulls.length; j++) extraHulls.push(hulls[j]);
+        hulls.length = had0;
+      } else extraHulls.length = 0;
       q.aside = false;
       let away = false;
       for (const s of ss) {
@@ -3316,7 +3404,9 @@
         }
         restore(m);
         const shel = (!!m.shock && D.FPShock.move(m, q, dt)) || (!!q.cover && D.FPCover.move(m, q, dt));
+        if (!shel && extraHulls.length) for (let j = 0; j < extraHulls.length; j++) hulls.push(extraHulls[j]);
         const aside = shel || skirt(m, q, dt, fresh, fresh && !!lead.afar && !!lead.afar.walked);
+        if (!shel && extraHulls.length) hulls.length -= extraHulls.length;
         // A way round stones rides along with the root, so distant squads keep their sparser pace.
         if (aside && m.dodge.go && !m.dodge.rock && !shel) q.aside = true;
         if (aside) away = true;
@@ -3450,6 +3540,7 @@
       if (D.FPCover) D.FPCover.reset(m);
       if (m.shock) D.FPShock.reset(m);
       if (D.FPAbout) D.FPAbout.reset(m);
+      if (apartOn()) { D.FPApart.fell(m); D.FPApart.reset(m); }
       if (m.folk) folk.delete(m.folk);
       easeOut(m); restore(m); unmount(m); calm(m);
       m.w = 0; m.low = 0;

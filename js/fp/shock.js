@@ -129,7 +129,9 @@
     for (let i = 0; i < hulls.length; i++) if (gap(hulls[i], x, z) < r) return false;
     return !(stones.length && D.FPDetour && D.FPDetour.room(stones, x, z, 1) < r * 0.7);
   }
+  const apartOn = () => !!D.FPApart && !!D.FPIdle.hulls && !D.FPIdle.held && D.FPApart.on;
   function crowded(m, q, x, z, r) {
+    if (apartOn() && (D.FPApart.dead > 0 && D.FPApart.onDead(x, z, 0.65))) return true;
     if (folk) for (const f of folk) {
       if (f.m === m || Math.abs(f.x - x) > r || Math.abs(f.z - z) > r || f.m.gone || q.seen - f.at > 800) continue;
       if (hyp(f.x - x, f.z - z) < r) return true;
@@ -322,7 +324,7 @@
     if (!g) return;
     g.vx = g.vz = g.fx = g.fz = g.sp = 0; g.go = false; g.turnHull = null;
     // Left a pace or two from his place in a fight, he holds the ground he landed on.
-    if (q && q.cover && q.fight && D.FPCover && D.FPCover.on && D.FPCover.steady && !S.cut && hyp(wxOf(q, m.homeX, m.homeZ) - g.x, wzOf(q, m.homeX, m.homeZ) - g.z) < 2 && open(g.x, g.z, 0.6)) m.plant = { x: g.x, z: g.z };
+    if (q && q.cover && q.fight && D.FPCover && D.FPCover.on && D.FPCover.steady && !S.cut && hyp(wxOf(q, m.homeX, m.homeZ) - g.x, wzOf(q, m.homeX, m.homeZ) - g.z) < 2 && open(g.x, g.z, 0.6) && !(apartOn() && D.FPApart.crowded(m, g.x, g.z))) m.plant = { x: g.x, z: g.z };
   }
 
   /** A spot clear of burning hull h for a man at (x, z). */
@@ -363,6 +365,7 @@
     if (q.moving && hyp(q.cx, q.cz) > 3) { S.flee = true; S.look = 0.8; return false; }
     if (!refuge(m, q, S, h, x, z)) { stats.stuck++; return false; }
     if (!S.held) take(m, q, S);
+    if (apartOn()) { const P = D.FPApart.refuge(m, m.dodge, S.tx, S.tz); if (open(P.x, P.z, 0.5) && !(D.FPApart.dead > 0 && D.FPApart.onDead(P.x, P.z, 0.6))) { S.tx = P.x; S.tz = P.z; } }
     if (S.shaded) { S.shaded = false; m.s.shade.scale.set(1, 1, 1); m.s.shade.position.z = -0.06; }
     S.fire = h.fire; S.phase = 'flee'; S.t = 0; S.ex = S.tx; S.ez = S.tz; S.stay = 0;
     S.hx = wxOf(q, m.homeX, m.homeZ); S.hz = wzOf(q, m.homeX, m.homeZ);
@@ -501,17 +504,24 @@
       const yaw = Math.atan2(-(dx * q.c - dz * q.sn), -(dx * q.sn + dz * q.c)), miss = Math.abs(wrap(yaw - m.yaw));
       let v = Math.min(5.5 * S.pace, d * 3.5 + 0.8);
       if (g.sp < 1.5 && d > 0.3) v *= 1 - 0.85 * ease((miss - 0.5) / 1);
-      let ax = (dx / d) * v - g.vx, az = (dz / d) * v - g.vz;
+      let wx = (dx / d) * v, wz = (dz / d) * v;
+      const apart = !!apartOn();
+      if (apart) { const P = D.FPApart.steer(m, g.x, g.z, wx, wz, d, dt); wx = P.x; wz = P.z; }
+      let ax = wx - g.vx, az = wz - g.vz;
       const a = hyp(ax, az), lim = 20 * dt;
       if (a > lim) { ax *= lim / a; az *= lim / a; }
       g.vx += ax; g.vz += az;
       const st = Math.min(d, hyp(g.vx, g.vz) * dt);
-      g.x += (dx / d) * st; g.z += (dz / d) * st;
-      g.fx = g.vx; g.fz = g.vz; g.sp = Math.max(0.7, hyp(g.vx, g.vz)); g.go = true; g.yaw = yaw; g.tx = S.tx; g.tz = S.tz;
+      if (apart && d > 0.4) {
+        const l = hyp(g.vx, g.vz) || 1, P = D.FPApart.part(m, g.x, g.z, dt, null, null, g);
+        g.x += (g.vx / l) * st + P.x; g.z += (g.vz / l) * st + P.z;
+      } else { g.x += (dx / d) * st; g.z += (dz / d) * st; }
+      g.fx = g.vx; g.fz = g.vz; g.sp = Math.max(0.7, hyp(g.vx, g.vz)); g.go = true; g.yaw = apart && d > 0.5 ? Math.atan2(-(g.vx * q.c - g.vz * q.sn), -(g.vx * q.sn + g.vz * q.c)) : yaw; g.tx = S.tx; g.tz = S.tz;
       place(m, q, g);
       return true;
     }
     if (!hot(S.fire) || S.fire.age > BURN - 2 + S.v1 * 2) { S.cut = true; end(m, S); return false; }
+    if (apartOn() && D.FPApart.crowded(m, g.x, g.z) && D.FPApart.stand(m, g, dt)) place(m, q, g);
     const X = g.x - q.px, Z = g.z - q.pz;
     if (Math.abs(X * q.c - Z * q.sn - m.x) + Math.abs(X * q.sn + Z * q.c - m.z) > 1e-5) place(m, q, g);
     return true;
